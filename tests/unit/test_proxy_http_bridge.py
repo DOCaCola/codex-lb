@@ -9728,7 +9728,6 @@ def test_http_bridge_request_text_rejects_installation_metadata_size_overflow(
     request_state.request_text = '{"type":"response.create","input":"x"}'
     assert len((request_state.request_text or "").encode("utf-8")) < max_bytes
 
-    monkeypatch.setattr(proxy_service, "_UPSTREAM_RESPONSE_CREATE_WARN_BYTES", max_bytes + 1, raising=False)
     monkeypatch.setattr(proxy_service, "_UPSTREAM_RESPONSE_CREATE_MAX_BYTES", max_bytes, raising=False)
     monkeypatch.setattr(response_create_module, "responses_body_limit_bytes", lambda: max_bytes)
 
@@ -9925,7 +9924,6 @@ def test_http_bridge_account_stamp_memoizes_fresh_text_and_size_check(
     # A size failure on the fresh text keeps the memo untouched so the next call re-checks.
     oversized_fresh = json.dumps({"type": "response.create", "input": "x" * 64}, separators=(",", ":"))
     request_state.fresh_upstream_request_text = oversized_fresh
-    monkeypatch.setattr(proxy_service, "_UPSTREAM_RESPONSE_CREATE_WARN_BYTES", 65, raising=False)
     monkeypatch.setattr(proxy_service, "_UPSTREAM_RESPONSE_CREATE_MAX_BYTES", 64, raising=False)
     monkeypatch.setattr(response_create_module, "responses_body_limit_bytes", lambda: 64)
     with pytest.raises(proxy_service.ProxyResponseError):

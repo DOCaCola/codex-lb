@@ -413,9 +413,6 @@ from app.modules.proxy._service.response_create import (
     _UPSTREAM_RESPONSE_CREATE_MAX_BYTES as _UPSTREAM_RESPONSE_CREATE_MAX_BYTES,
 )
 from app.modules.proxy._service.response_create import (
-    _UPSTREAM_RESPONSE_CREATE_WARN_BYTES as _UPSTREAM_RESPONSE_CREATE_WARN_BYTES,
-)
-from app.modules.proxy._service.response_create import (
     _count_external_image_urls as _count_external_image_urls,
 )
 from app.modules.proxy._service.response_create import (

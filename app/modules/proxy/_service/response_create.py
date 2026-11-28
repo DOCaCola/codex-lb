@@ -55,7 +55,6 @@ logger = logging.getLogger("app.modules.proxy.service")
 T = TypeVar("T")
 
 _UPSTREAM_RESPONSE_CREATE_MAX_BYTES = UPSTREAM_RESPONSE_CREATE_MAX_BYTES
-_UPSTREAM_RESPONSE_CREATE_WARN_BYTES = int(_UPSTREAM_RESPONSE_CREATE_MAX_BYTES * 0.8)
 _OVERSIZED_RESPONSE_CREATE_LARGEST_ITEMS = 10
 _RESPONSE_CREATE_HISTORY_OMISSION_NOTICE = (
     "[codex-lb omitted {count} historical input items to fit upstream websocket budget]"
@@ -86,11 +85,6 @@ def _service_global_or(name: str, fallback: T) -> T:
 
 def _upstream_response_create_max_bytes() -> int:
     return int(_service_global_or("_UPSTREAM_RESPONSE_CREATE_MAX_BYTES", _UPSTREAM_RESPONSE_CREATE_MAX_BYTES))
-
-
-def _upstream_response_create_warn_bytes() -> int:
-    fallback = int(_upstream_response_create_max_bytes() * 0.8)
-    return int(_service_global_or("_UPSTREAM_RESPONSE_CREATE_WARN_BYTES", fallback))
 
 
 def _oversized_response_create_largest_items() -> int:
@@ -586,19 +580,6 @@ def _enforce_response_create_size_limit(request_state: _WebSocketRequestState) -
 
     payload_bytes = request_text.encode("utf-8")
     payload_size = len(payload_bytes)
-    warn_bytes = _upstream_response_create_warn_bytes()
-    if payload_size > warn_bytes:
-        logger.warning(
-            (
-                "Large response.create prepared request_id=%s request_log_id=%s "
-                "transport=%s bytes=%s previous_response_id=%s"
-            ),
-            request_state.request_id,
-            request_state.request_log_id,
-            request_state.transport,
-            payload_size,
-            request_state.previous_response_id,
-        )
     # HTTP can carry frames beyond the WS ceiling. Bound fully expanded replay
     # bodies by the Responses HTTP budget, including injected metadata.
     max_bytes = responses_body_limit_bytes()
@@ -616,6 +597,22 @@ def _enforce_response_create_size_limit(request_state: _WebSocketRequestState) -
             ),
             failure_phase="validation",
             failure_detail=f"response.create_bytes={payload_size}",
+        )
+    # Frames beyond the WS ceiling move to HTTP, so only the body limit can refuse
+    # a request. Each stage of preparation re-checks its own copy; warn once.
+    if payload_size > max_bytes * 0.8 and not request_state.near_body_limit_warned:
+        request_state.near_body_limit_warned = True
+        logger.warning(
+            (
+                "Large response.create near the body limit request_id=%s request_log_id=%s "
+                "transport=%s bytes=%s limit=%s previous_response_id=%s"
+            ),
+            request_state.request_id,
+            request_state.request_log_id,
+            request_state.transport,
+            payload_size,
+            max_bytes,
+            request_state.previous_response_id,
         )
 
 

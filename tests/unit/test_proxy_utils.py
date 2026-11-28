@@ -6100,7 +6100,6 @@ def test_websocket_installation_metadata_stamping_rechecks_response_create_size(
     max_bytes = len(stamped_text.encode("utf-8")) - 1
     assert len((request_state.request_text or "").encode("utf-8")) < max_bytes
 
-    monkeypatch.setattr(proxy_service, "_UPSTREAM_RESPONSE_CREATE_WARN_BYTES", max_bytes + 1, raising=False)
     monkeypatch.setattr(proxy_service, "_UPSTREAM_RESPONSE_CREATE_MAX_BYTES", max_bytes, raising=False)
 
     # Crossing the WS ceiling is allowed; expanded HTTP bodies remain bounded.
@@ -26539,7 +26538,6 @@ async def test_prepare_websocket_response_create_request_releases_reservation_on
         trace_channels = frozenset()
 
     monkeypatch.setattr(proxy_service, "get_settings", lambda: Settings())
-    monkeypatch.setattr(proxy_service, "_UPSTREAM_RESPONSE_CREATE_WARN_BYTES", 64)
     monkeypatch.setattr(proxy_service, "_UPSTREAM_RESPONSE_CREATE_MAX_BYTES", 128)
     monkeypatch.setattr(service, "_reserve_websocket_api_key_usage", reserve_usage)
     monkeypatch.setattr(service, "_release_websocket_reservation", release_usage)
@@ -52806,7 +52804,6 @@ async def test_inline_http_bridge_image_urls_rechecks_expanded_payload_size(monk
     monkeypatch.setattr(proxy_service, "_inline_input_image_urls", fake_inline)
     monkeypatch.setattr(proxy_service, "lease_http_session", lambda: FakeSession())
     monkeypatch.setattr(proxy_service, "_as_image_fetch_session", lambda s: s)
-    monkeypatch.setattr(proxy_service, "_UPSTREAM_RESPONSE_CREATE_WARN_BYTES", 1)
     monkeypatch.setattr(
         proxy_service,
         "_UPSTREAM_RESPONSE_CREATE_MAX_BYTES",
