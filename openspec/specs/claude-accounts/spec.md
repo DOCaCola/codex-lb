@@ -632,7 +632,9 @@ Mixed shared and model rejection SHALL preserve both restrictions atomically wit
 - **THEN** account-wide protection is retained and missing usage is not interpreted as healthy
 
 ### Requirement: Manual Claude reset grants
-The dashboard SHALL discover cedar_ember grants for a specific authenticated Claude account and distinguish unavailable or malformed data from zero grants. Redemption SHALL require dashboard write authorization, explicit confirmation, a selected grant and operation UUID. New spends SHALL verify fresh eligibility, usability, remaining count, validity period and at-limit requirements. The organization SHALL derive from the credential's verified identity. No automatic spending or account failover SHALL occur.
+The dashboard SHALL discover cedar_ember grants for a specific authenticated Claude account and distinguish unavailable or malformed data from zero grants. Grant availability SHALL be read with the account's usage refresh; a malformed grant block SHALL make availability unknown without failing the usage read. Claude account responses SHALL report the count of banked grants (eligible, unpaused, with resets left and inside their validity period) and the nearest expiry, or unknown when no grant data was read. The dashboard card, list row, provider list, header badge and account page SHALL offer banked grants through the same reset controls as Codex reset credits. Grants SHALL be labelled by the windows they clear: a grant clearing the weekly window is a full reset, one clearing only the Fable weekly window a Fable reset, and one clearing only the five-hour window a five-hour reset.
+
+Manual redemption SHALL require dashboard write authorization, explicit confirmation, a selected grant and operation UUID. New spends SHALL verify fresh eligibility, usability, remaining count, validity period and at-limit requirements. The organization SHALL derive from the credential's verified identity. Automatic redemption SHALL occur only when the reset-credit auto-redeem setting and reset-credit polling are both enabled, only for the soonest-expiring banked grant of a ready, enabled and verified account within five minutes of its expiry, and only through one stable operation ID per account identity, grant and expiry. No account failover SHALL occur.
 
 Operation intent SHALL persist before POST. Concurrent attempts SHALL be serialized without holding database locks during network I/O. Identity mismatches SHALL be refused. Terminal results SHALL replay without another POST; unknown outcomes SHALL retain the operation ID and remain visible after reload/restart. Explicit same-ID retries SHALL be bounded to ten minutes from intent and respect an execution lease. New operations after expired uncertainty SHALL require a separate explicit risk acknowledgement and fresh grant eligibility. Cancellation, timeout, malformed answers and settlement-write failure MUST NOT be reported as proof that nothing was spent.
 
@@ -649,6 +651,26 @@ Confirmed reset results and cleared windows SHALL persist atomically with local 
 #### Scenario: Selective reset
 - **WHEN** a reset clears five_hour but not seven_day
 - **THEN** older five-hour evidence is invalidated while weekly, unrelated and newer restrictions remain effective
+
+#### Scenario: Malformed grant data
+- **WHEN** the usage answer contains a cedar_ember block that does not validate
+- **THEN** the usage snapshot is stored and grant availability is unknown rather than zero
+
+#### Scenario: Banked grants in shared surfaces
+- **WHEN** a Claude account has a grant with two resets left and one paused grant
+- **THEN** its response reports two grants with the nearest banked expiry, and the dashboard card, list row, provider list and header badge count them like Codex reset credits
+
+#### Scenario: Fable reset label
+- **WHEN** a grant clears five_hour and seven_day_overage_included but not seven_day
+- **THEN** the dialog labels it a Fable reset
+
+#### Scenario: Automatic redemption before expiry
+- **WHEN** auto-redeem and reset-credit polling are enabled and a banked grant expires in four minutes
+- **THEN** the leader spends it once under a stable operation ID, and later ticks reuse that settled operation without another POST
+
+#### Scenario: Automatic redemption disabled
+- **WHEN** the auto-redeem setting or reset-credit polling is disabled
+- **THEN** no Claude grant is spent automatically
 
 ### Requirement: Claude pool exhaustion diagnostics
 Selection SHALL apply binding-hold classification within the authorized model and owner scope. Quota-only refusal SHALL return 429 usage_limit_reached for Responses and rate_limit_error for native Messages, without plan_type. Other exclusions retain their terminal or retryable contract. Retry-After SHALL reflect admission recovery; reset fields require observed quota evidence. HTTP and WebSocket SHALL preserve status, ownership, blocking windows and timing without exposing account identities.
@@ -2085,3 +2107,26 @@ settlement SHALL apply.
 #### Scenario: Native Messages quota refusal
 - **WHEN** a native Messages request receives the same upstream quota refusal
 - **THEN** its native rate_limit_error contract is preserved
+
+### Requirement: Claude prompt processing before response headers
+A streamed Claude request SHALL wait up to 180 seconds for Anthropic's response headers before failing with
+`model_source_timeout`, independent of the Responses model-source header deadline. Connection establishment, the
+first-frame deadline after headers, the stream idle cap and client cancellation SHALL still apply. The timeout
+message SHALL state the deadline that applied.
+
+#### Scenario: Large prompt
+- **WHEN** Anthropic sends response headers 60 seconds after a streamed Claude request is sent
+- **THEN** the request continues and streams the response
+
+#### Scenario: Silent upstream
+- **WHEN** Anthropic sends no response headers within 180 seconds
+- **THEN** the request fails with `model_source_timeout` and a message naming 180s
+
+### Requirement: Claude first-frame timeout reporting
+When a streamed Claude request receives response headers but no SSE frame within the first-frame deadline, the request
+SHALL fail with `model_source_timeout` and a message naming the deadline that applied. A stream that ends or goes
+idle before its first frame SHALL fail with `invalid_upstream_response`.
+
+#### Scenario: Silent first frame
+- **WHEN** Anthropic sends response headers but no SSE frame within the first-frame deadline
+- **THEN** the request fails with `model_source_timeout` rather than `invalid_upstream_response`

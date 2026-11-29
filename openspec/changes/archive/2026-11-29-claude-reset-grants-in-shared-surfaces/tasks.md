@@ -10,4 +10,4 @@
 - [x] 2.1 Unit and integration tests for grant parsing, summary, automatic redemption and its gating; frontend tests for
   the dialog labels and dashboard reset button
 - [x] 2.2 ruff, ty, typecheck, lint, frontend suite and strict OpenSpec validation
-- [ ] 2.3 Archive after deployment
+- [x] 2.3 Archive after deployment
