@@ -32,6 +32,7 @@ from app.core.utils.shared_future import (
 from app.core.utils.shared_future import _await_task_deferring_cancellation
 from app.core.utils.sse import extract_sse_data
 from app.db.models import ModelSource
+from app.modules.model_sources.pooled_accounts import BILLING_EXHAUSTION_CODES, POOLED_KINDS
 from app.modules.openrouter.phase import assign_phases, project_phases
 from app.modules.openrouter.timing import has_generated_content
 from app.modules.openrouter.tool_names import ToolNames
@@ -98,6 +99,7 @@ class ModelSourceForwardingError(Exception):
         timeout_phase: TimeoutPhase | None = None,
         upstream_headers: Mapping[str, str] | None = None,
         pre_dispatch: bool = False,
+        in_stream_refusal: bool = False,
     ) -> None:
         super().__init__(str(payload))
         self.status_code = status_code
@@ -111,6 +113,10 @@ class ModelSourceForwardingError(Exception):
         # The connection failed before any request byte was sent (TLS excluded):
         # replaying it cannot duplicate an upstream generation.
         self.pre_dispatch = pre_dispatch
+        # The source accepted the stream (``upstream_status_code`` is its 2xx) but
+        # refused the request with an account refusal before any output: another
+        # account of the pool may serve it, exactly as after an HTTP 429.
+        self.in_stream_refusal = in_stream_refusal
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,6 +253,9 @@ _NON_CONTENT_EVENT_TYPES = frozenset({"response.created", "response.in_progress"
 _SUCCESS_TERMINAL_EVENT_TYPES = frozenset({"response.completed", "response.incomplete"})
 _FAILURE_TERMINAL_EVENT_TYPES = frozenset({"response.failed", "error"})
 _FAILURE_TERMINAL_KINDS = frozenset({"failed", "error"})
+# Account refusals a pooled source can deliver inside an accepted stream
+# (CLIProxyAPI #8527): the account's credit or rate limit, not the request.
+_IN_STREAM_ACCOUNT_REFUSAL_CODES = BILLING_EXHAUSTION_CODES | {"rate_limit_exceeded"}
 _SOURCE_STREAM_CHUNK_BYTES = 4096
 
 
@@ -622,6 +631,10 @@ async def stream_responses(
         scheduler=scheduler,
         clock=clock,
     )
+    if source.kind in POOLED_KINDS:
+        body = await _read_past_stream_bootstrap(
+            source, body, usage_holder, response.status, encryptor=encryptor, scheduler=scheduler
+        )
     if tool_names.rewrites_output:
         body = tool_names.restore_stream(body)
     if source.kind == "openrouter":
@@ -632,6 +645,66 @@ async def stream_responses(
         upstream_status_code=response.status,
         transport=transport,
     )
+
+
+async def _read_past_stream_bootstrap(
+    source: ModelSource,
+    body: AsyncGenerator[bytes, None],
+    usage_holder: SourceUsageHolder,
+    response_status: int,
+    *,
+    encryptor: TokenEncryptor | None,
+    scheduler: Scheduler,
+) -> AsyncGenerator[bytes, None]:
+    """Read a pooled account's stream past its bookkeeping frames before the client sees it.
+
+    An API-key account can accept a Responses stream and then refuse it with a
+    billing or rate-limit error after ``response.created`` / ``response.in_progress``
+    (CLIProxyAPI #8527). Until the first content frame or terminal, nothing has
+    reached the client, so such a refusal is raised as an in-stream account
+    refusal that the pool's failover handles like an HTTP 429; any other first
+    frame returns the stream with the frames read so far replayed in order.
+    """
+
+    read: list[bytes] = []
+    try:
+        async for chunk in body:
+            read.append(chunk)
+            if usage_holder.first_content_seen or usage_holder.terminal_kind is not None:
+                break
+        code = usage_holder.terminal_error_code
+        if (
+            not usage_holder.first_content_seen
+            and usage_holder.terminal_kind in _FAILURE_TERMINAL_KINDS
+            and code in _IN_STREAM_ACCOUNT_REFUSAL_CODES
+        ):
+            payload: dict[str, JsonValue] = {
+                "error": {
+                    "message": usage_holder.terminal_error_message or f"{source_label(source)} refused the request",
+                    "type": "insufficient_quota" if code in BILLING_EXHAUSTION_CODES else "rate_limit_error",
+                    "code": code,
+                }
+            }
+            raise ModelSourceForwardingError(
+                status_code=429,
+                payload=_redact_source_error_payload(payload, source, encryptor=encryptor),
+                upstream_status_code=response_status,
+                in_stream_refusal=True,
+            )
+    except BaseException:
+        await _await_cleanup_deferring_cancellation(body.aclose(), scheduler=scheduler)
+        raise
+    return _replay_read_frames(read, body)
+
+
+async def _replay_read_frames(read: list[bytes], body: AsyncGenerator[bytes, None]) -> AsyncGenerator[bytes, None]:
+    try:
+        for chunk in read:
+            yield chunk
+        async for chunk in body:
+            yield chunk
+    finally:
+        await body.aclose()
 
 
 class _SourceBudgetExpired(Exception):

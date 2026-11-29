@@ -406,3 +406,134 @@ async def test_v1_models_describe_image_model_parameters(async_client, monkeypat
     assert deselected.status_code == 200, deselected.text
     # An inactive redirect fails image requests, so the alias is not offered.
     assert "gpt-image-2" not in await listed()
+
+
+def _sse(*frames: dict) -> bytes:
+    return "".join(f"event: {frame['type']}\ndata: {json.dumps(frame)}\n\n" for frame in frames).encode()
+
+
+def _sse_upstream(calls: list[str], name: str, wire: bytes):
+    async def upstream(request):
+        calls.append(name)
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        await response.write(wire)
+        await response.write_eof()
+        return response
+
+    return upstream
+
+
+def _bootstrap(response_id: str) -> list[dict]:
+    envelope = {"id": response_id, "object": "response", "status": "in_progress", "output": []}
+    return [
+        {"type": "response.created", "sequence_number": 0, "response": envelope},
+        {"type": "response.in_progress", "sequence_number": 1, "response": envelope},
+    ]
+
+
+_CREDIT_EXHAUSTED = {
+    "type": "error",
+    "sequence_number": 2,
+    "error": {
+        "type": "insufficient_quota",
+        "code": "credit_balance_exhausted",
+        "message": "Your credit balance is too low to access the API.",
+        "param": None,
+    },
+}
+
+
+def _completed_stream(response_id: str) -> bytes:
+    return _sse(
+        *_bootstrap(response_id),
+        {"type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_1", "delta": "Hello"},
+        {
+            "type": "response.completed",
+            "sequence_number": 3,
+            "response": {
+                "id": response_id,
+                "object": "response",
+                "status": "completed",
+                "output": [],
+                "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+            },
+        },
+    )
+
+
+async def test_in_stream_billing_refusal_before_output_fails_over(async_client, platform):
+    calls: list[str] = []
+    async with stub_source_upstreams() as start:
+        first = await _account(
+            async_client,
+            "A",
+            await start(_sse_upstream(calls, "exhausted", _sse(*_bootstrap("resp_paid"), _CREDIT_EXHAUSTED))),
+            creditRenewsOn=1,
+        )
+        await _account(async_client, "B", await start(_sse_upstream(calls, "funded", _completed_stream("resp_ok"))))
+        result = await async_client.post("/v1/responses", json={"model": TEXT_MODEL, "input": "Hi", "stream": True})
+        assert result.status_code == 200, result.text
+        assert calls == ["exhausted", "funded"]
+        assert "resp_ok" in result.text
+        assert "resp_paid" not in result.text
+        assert "credit_balance_exhausted" not in result.text
+        async with SessionLocal() as session:
+            cooldown = (await session.scalars(select(SourceCooldown).where(SourceCooldown.source_id == first))).one()
+            refused = (await session.scalars(select(RequestLog).where(RequestLog.model_source_id == first))).one()
+        assert cooldown.model == "*"
+        assert (refused.status, refused.error_code) == ("error", "credit_balance_exhausted")
+
+
+async def test_in_stream_refusal_after_output_is_relayed(async_client, platform):
+    calls: list[str] = []
+    late_refusal = _sse(
+        *_bootstrap("resp_late"),
+        {"type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_1", "delta": "Hel"},
+        {**_CREDIT_EXHAUSTED, "sequence_number": 3},
+    )
+    async with stub_source_upstreams() as start:
+        await _account(async_client, "A", await start(_sse_upstream(calls, "late", late_refusal)))
+        await _account(async_client, "B", await start(_sse_upstream(calls, "funded", _completed_stream("resp_ok"))))
+        result = await async_client.post("/v1/responses", json={"model": TEXT_MODEL, "input": "Hi", "stream": True})
+        assert result.status_code == 200, result.text
+        assert calls == ["late"]
+        assert "resp_late" in result.text
+        assert "credit_balance_exhausted" in result.text
+
+
+async def test_in_stream_server_error_before_output_is_relayed(async_client, platform):
+    calls: list[str] = []
+    server_error = {**_CREDIT_EXHAUSTED, "error": {"type": "server_error", "code": "server_error", "message": "Boom"}}
+    async with stub_source_upstreams() as start:
+        await _account(
+            async_client, "A", await start(_sse_upstream(calls, "failing", _sse(*_bootstrap("resp_x"), server_error)))
+        )
+        await _account(async_client, "B", await start(_sse_upstream(calls, "funded", _completed_stream("resp_ok"))))
+        result = await async_client.post("/v1/responses", json={"model": TEXT_MODEL, "input": "Hi", "stream": True})
+        assert calls == ["failing"]
+        assert "resp_ok" not in result.text
+
+
+async def test_image_billing_refusal_with_402_fails_over(async_client, platform):
+    calls: list[str] = []
+
+    async def unpaid(request):
+        calls.append("unpaid")
+        return web.json_response(
+            {"error": {"message": "Payment required", "type": "billing", "code": "billing_hard_limit_reached"}},
+            status=402,
+        )
+
+    async def funded(request):
+        calls.append("funded")
+        return web.json_response(
+            {"created": 1, "data": [{"b64_json": "ZG9uZQ=="}], "usage": {"input_tokens": 4, "output_tokens": 8}}
+        )
+
+    async with stub_source_upstreams() as start:
+        await _account(async_client, "A", await start(unpaid))
+        await _account(async_client, "B", await start(funded))
+        result = await async_client.post("/v1/images/generations", json={"model": IMAGE_MODEL, "prompt": "Paid"})
+        assert result.status_code == 200, result.text
+        assert calls == ["unpaid", "funded"]

@@ -5383,9 +5383,11 @@ async def _source_responses_response(
                 )
             except ModelSourceForwardingError as exc:
                 error = exc
-                # Only explicit provider rejections permit another account.
+                # Only explicit provider rejections permit another account; an
+                # in-stream refusal before any output is the account's HTTP 429.
                 # Network failures may have already caused paid generation.
-                if source.kind not in POOLED_KINDS or exc.upstream_status_code not in (401, 402, 429):
+                refusal_status = 429 if exc.in_stream_refusal else exc.upstream_status_code
+                if source.kind not in POOLED_KINDS or refusal_status not in (401, 402, 429):
                     return _logged_error_json_response(
                         request,
                         exc.status_code,
@@ -5395,15 +5397,13 @@ async def _source_responses_response(
                 detail = exc.payload.get("error")
                 code = detail.get("code") if isinstance(detail, dict) else None
                 code = code if isinstance(code, str) else None
-                await record_failure(source.id, payload.model, exc.upstream_status_code, exc.retry_after, code)
+                await record_failure(source.id, payload.model, refusal_status, exc.retry_after, code)
                 rejection_reasons: dict[int, RoutingExclusion] = {
                     401: "authentication",
                     402: "balance",
                     429: "rate_limit",
                 }
-                exclusions.append(
-                    "balance" if code in BILLING_EXHAUSTION_CODES else rejection_reasons[exc.upstream_status_code]
-                )
+                exclusions.append("balance" if code in BILLING_EXHAUSTION_CODES else rejection_reasons[refusal_status])
         try:
             selected = await select_responses_model_source(
                 payload.model,

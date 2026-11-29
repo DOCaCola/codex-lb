@@ -216,7 +216,7 @@ async def image_response(
                 break
             error_payload = await _read_error_body(response, source=source, scheduler=REAL_SCHEDULER)
             refusal = _upstream_status_error(response, source, encryptor=None, error_payload=error_payload)
-            if response.status not in (401, 429):
+            if response.status not in (401, 402, 429):
                 raise refusal
             # An explicit refusal before any output: another account of the pool may serve the request.
             await pooled_accounts.record_failure(
