@@ -60,8 +60,8 @@ from app.modules.proxy.load_balancer import (
 )
 from app.modules.proxy.replay_output import ReplayOutputCollector
 from app.modules.proxy.replay_safety import (
+    account_neutral_fresh_replay_refusal,
     client_metadata_is_account_neutral,
-    responses_payload_is_account_neutral_fresh_replay,
 )
 from app.modules.proxy.tool_call_dedupe import ToolCallDedupeKey
 from app.modules.proxy.work_admission import AdmissionLease
@@ -1216,10 +1216,10 @@ class _WebSocketRequestState:
     account_stamp_fresh_text: str | None = None
     # Account-neutrality verdicts for the bodies this request currently holds,
     # keyed by ``str`` identity like the installation stamp memo above:
-    # ``(body, body-without-client_metadata verdict, client_metadata)``.
+    # ``(body, body-without-client_metadata refusal or None, client_metadata)``.
     # Maintained by the account-neutrality helpers below so routing never re-parses a
     # multi-megabyte body.
-    body_account_neutrality: list[tuple[str, bool, JsonValue]] = field(default_factory=list)
+    body_account_neutrality: list[tuple[str, str | None, JsonValue]] = field(default_factory=list)
     # Set only on the internally constructed one-shot request that replaces an
     # explicitly rejected stale anchor with a verified full-history payload.
     # It may bypass an older hard-key retry circuit without deleting that
@@ -2434,6 +2434,10 @@ class _InputFingerprints:
 # part carries over and the metadata part is recomputed from the stamped
 # metadata with the same function the stamp applies.
 #
+# The body part is the refusal reason (``account_neutral_fresh_replay_refusal``),
+# ``None`` when the body is neutral, so a request that fails closed on owner
+# loss can record why its history could not move.
+#
 # Entries live on ``_WebSocketRequestState.body_account_neutrality``, keyed by
 # ``str`` identity, and hold only bodies the request state still references,
 # so a superseded body is not kept alive. A body without an entry is parsed
@@ -2442,18 +2446,18 @@ class _InputFingerprints:
 _NEUTRALITY_VERDICT_EXCLUDED_FIELDS = frozenset({"type", "client_metadata"})
 
 
-def _split_account_neutrality_verdict(payload: Mapping[str, JsonValue]) -> tuple[bool, JsonValue]:
+def _split_account_neutrality_verdict(payload: Mapping[str, JsonValue]) -> tuple[str | None, JsonValue]:
     metadata = payload.get("client_metadata")
     event_type = payload.get("type")
     if event_type is not None and event_type != "response.create":
-        return False, metadata
+        return "event_type", metadata
     body = {key: value for key, value in payload.items() if key not in _NEUTRALITY_VERDICT_EXCLUDED_FIELDS}
-    return responses_payload_is_account_neutral_fresh_replay(body), metadata
+    return account_neutral_fresh_replay_refusal(body), metadata
 
 
 def _store_account_neutrality_verdicts(
     request_state: _WebSocketRequestState,
-    entries: list[tuple[str, bool, JsonValue]],
+    entries: list[tuple[str, str | None, JsonValue]],
 ) -> None:
     new_texts = [entry[0] for entry in entries]
     live_texts = (request_state.request_text, request_state.fresh_upstream_request_text, *new_texts)
@@ -2471,8 +2475,8 @@ def _record_request_body_account_neutrality(
     payload: Mapping[str, JsonValue],
 ) -> None:
     """Remember the verdict for ``text``, the serialization of ``payload``."""
-    body_neutral, metadata = _split_account_neutrality_verdict(payload)
-    _store_account_neutrality_verdicts(request_state, [(text, body_neutral, metadata)])
+    body_refusal, metadata = _split_account_neutrality_verdict(payload)
+    _store_account_neutrality_verdicts(request_state, [(text, body_refusal, metadata)])
 
 
 def _inherit_stamped_request_body_account_neutrality(
@@ -2485,33 +2489,44 @@ def _inherit_stamped_request_body_account_neutrality(
     Call after the stamped bodies are installed on the request state, so the
     sources they replaced are released.
     """
-    entries: list[tuple[str, bool, JsonValue]] = []
+    entries: list[tuple[str, str | None, JsonValue]] = []
     for source_text, stamped_text in stamps:
         if stamped_text is source_text:
             # The stamp left the body as it was; so is its verdict.
             continue
-        for entry_text, body_neutral, metadata in request_state.body_account_neutrality:
+        for entry_text, body_refusal, metadata in request_state.body_account_neutrality:
             if entry_text is source_text:
                 stamped: dict[str, JsonValue] = {"client_metadata": metadata}
                 apply_codex_installation_metadata(stamped, codex_installation_id)
-                entries.append((stamped_text, body_neutral, stamped.get("client_metadata")))
+                entries.append((stamped_text, body_refusal, stamped.get("client_metadata")))
                 break
     _store_account_neutrality_verdicts(request_state, entries)
 
 
 def _request_body_is_account_neutral_fresh_replay(request_state: _WebSocketRequestState, text: str | None) -> bool:
     """Return whether ``text``, a body of ``request_state``, may move accounts."""
+    return _request_body_account_neutral_refusal(request_state, text) is None
+
+
+def _request_body_account_neutral_refusal(request_state: _WebSocketRequestState, text: str | None) -> str | None:
+    """Return why ``text``, a body of ``request_state``, cannot move accounts, or ``None``."""
     if text is None:
-        return False
-    for entry_text, body_neutral, metadata in request_state.body_account_neutrality:
+        return "no_body"
+    for entry_text, body_refusal, metadata in request_state.body_account_neutrality:
         if entry_text is text:
-            return body_neutral and client_metadata_is_account_neutral(metadata)
+            return _combined_account_neutral_refusal(body_refusal, metadata)
     try:
         payload = json.loads(text)
     except json.JSONDecodeError:
-        return False
+        return "body_json"
     if not isinstance(payload, dict):
-        return False
-    body_neutral, metadata = _split_account_neutrality_verdict(cast(dict[str, JsonValue], payload))
-    _store_account_neutrality_verdicts(request_state, [(text, body_neutral, metadata)])
-    return body_neutral and client_metadata_is_account_neutral(metadata)
+        return "body_json"
+    body_refusal, metadata = _split_account_neutrality_verdict(cast(dict[str, JsonValue], payload))
+    _store_account_neutrality_verdicts(request_state, [(text, body_refusal, metadata)])
+    return _combined_account_neutral_refusal(body_refusal, metadata)
+
+
+def _combined_account_neutral_refusal(body_refusal: str | None, metadata: JsonValue) -> str | None:
+    if body_refusal is not None:
+        return body_refusal
+    return None if client_metadata_is_account_neutral(metadata) else "client_metadata"

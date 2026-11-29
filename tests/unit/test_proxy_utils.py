@@ -33285,7 +33285,7 @@ async def test_process_upstream_websocket_text_maps_previous_response_usage_limi
     assert error_payload["message"] == "Previous response owner account is unavailable; retry later."
     assert pending_request.upstream_error_code_override == "usage_limit_reached"
     assert pending_request.failure_phase_override == "upstream"
-    assert pending_request.failure_detail_override == "owner_account_unavailable"
+    assert pending_request.failure_detail_override == "owner_account_unavailable; replay_refusal=previous_response_id"
     assert upstream_control.reconnect_requested is False
     assert upstream_control.suppress_downstream_event is False
     assert upstream_control.replay_request_state is None

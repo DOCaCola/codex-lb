@@ -256,32 +256,36 @@ def _project_account_neutral_replay_item(
 
 
 def responses_input_items_are_self_contained_fresh_replay(input_items: list[JsonValue]) -> bool:
+    return _self_contained_replay_refusal(input_items) is None
+
+
+def _self_contained_replay_refusal(input_items: list[JsonValue]) -> str | None:
     unsettled_call_ids_by_type: dict[str, set[str]] = {item_type: set() for item_type in _TOOL_CALL_TYPES}
     seen_call_ids: set[str] = set()
     settled_call_ids: set[str] = set()
     for item in input_items:
         if not isinstance(item, dict):
-            return False
+            return "input_item"
         if "type" in item and not _is_nonblank_string(item.get("type")):
-            return False
-        if item.get("id") not in (None, ""):
-            return False
-        if not _internal_chat_message_metadata_is_account_neutral(item.get(_INTERNAL_CHAT_MESSAGE_METADATA_FIELD)):
-            return False
+            return "input_item"
         item_type_value = item.get("type")
         item_type = item_type_value if isinstance(item_type_value, str) else None
-        if not _input_item_has_only_known_fields(item, item_type):
-            return False
+        label = item_type or "message"
+        if item.get("id") not in (None, ""):
+            return f"item_id:{label}"
+        metadata = item.get(_INTERNAL_CHAT_MESSAGE_METADATA_FIELD)
+        if not _internal_chat_message_metadata_is_account_neutral(metadata):
+            keys = ",".join(sorted(metadata)) if isinstance(metadata, dict) else type(metadata).__name__
+            return f"metadata:{label}:{keys}"
+        if (field_refusal := _input_item_field_refusal(item, item_type)) is not None:
+            return field_refusal
         call_id_value = item.get("call_id")
         call_id = call_id_value if isinstance(call_id_value, str) and call_id_value else None
         if item_type in _TOOL_CALL_TYPES:
-            if (
-                call_id is None
-                or call_id in seen_call_ids
-                or not _caller_is_self_contained(item)
-                or not _tool_call_is_self_contained(item_type, item)
-            ):
-                return False
+            if call_id is None or call_id in seen_call_ids:
+                return f"call_id:{label}"
+            if not _caller_is_self_contained(item) or not _tool_call_is_self_contained(item_type, item):
+                return f"tool_call:{label}"
             seen_call_ids.add(call_id)
             unsettled_call_ids_by_type[item_type].add(call_id)
             continue
@@ -291,13 +295,15 @@ def responses_input_items_are_self_contained_fresh_replay(input_items: list[Json
                 call_id is None
                 or call_id not in unsettled_call_ids_by_type[call_item_type]
                 or call_id in settled_call_ids
-                or not _caller_is_self_contained(item)
-                or not _tool_output_is_self_contained(item_type or "", item)
             ):
-                return False
+                return f"unmatched_output:{label}"
+            if not _caller_is_self_contained(item) or not _tool_output_is_self_contained(item_type or "", item):
+                return f"tool_output:{label}"
             unsettled_call_ids_by_type[call_item_type].remove(call_id)
             settled_call_ids.add(call_id)
-    return all(not call_ids for call_ids in unsettled_call_ids_by_type.values())
+    if any(call_ids for call_ids in unsettled_call_ids_by_type.values()):
+        return "unsettled_call"
+    return None
 
 
 def _internal_chat_message_metadata_is_account_neutral(value: JsonValue | None) -> bool:
@@ -685,6 +691,11 @@ def _caller_is_self_contained(item: Mapping[str, JsonValue]) -> bool:
 
 
 def _input_item_has_only_known_fields(item: Mapping[str, JsonValue], item_type: str | None) -> bool:
+    return _input_item_field_refusal(item, item_type) is None
+
+
+def _input_item_field_refusal(item: Mapping[str, JsonValue], item_type: str | None) -> str | None:
+    label = item_type or "message"
     if item_type in (None, "message"):
         allowed_fields = _ACCOUNT_NEUTRAL_MESSAGE_FIELDS
     elif item_type in _ACCOUNT_NEUTRAL_CONTENT_FIELDS:
@@ -692,11 +703,14 @@ def _input_item_has_only_known_fields(item: Mapping[str, JsonValue], item_type: 
     else:
         allowed_fields = _ACCOUNT_NEUTRAL_INPUT_ITEM_FIELDS.get(item_type or "")
         if allowed_fields is None:
-            return False
+            return f"fields:{label}"
+    unknown_fields = sorted(key for key in item if key not in allowed_fields)
+    if unknown_fields:
+        return f"fields:{label}:{','.join(unknown_fields)}"
     status = item.get("status")
-    return not any(key not in allowed_fields for key in item) and (
-        status is None or (isinstance(status, str) and status in _ACCOUNT_NEUTRAL_ITEM_STATUSES)
-    )
+    if status is None or (isinstance(status, str) and status in _ACCOUNT_NEUTRAL_ITEM_STATUSES):
+        return None
+    return f"status:{label}"
 
 
 def _apply_patch_operation_is_self_contained(operation: JsonValue | None) -> bool:
@@ -743,23 +757,39 @@ def _is_one_of(value: JsonValue | None, options: Container[str]) -> bool:
 
 def responses_payload_is_account_neutral_fresh_replay(payload: Mapping[str, JsonValue]) -> bool:
     """Return whether a full request can move accounts without stored upstream state."""
+    return account_neutral_fresh_replay_refusal(payload) is None
 
-    if payload.get("conversation") not in (None, ""):
-        return False
-    if payload.get("previous_response_id") not in (None, ""):
-        return False
-    if payload.get("prompt") not in (None, ""):
-        return False
-    if any(key not in _RESPONSES_PAYLOAD_FIELDS_WITH_DEDICATED_VALIDATION for key in payload):
-        return False
+
+def owner_loss_failure_detail(reason: str, refusal: str | None) -> str:
+    """Request-log detail for a turn that failed closed when its owner was lost.
+
+    ``refusal`` is why the turn's history could not move to another account;
+    ``none`` means it could have moved, so the failure was not a replay-safety refusal.
+    """
+    return f"{reason}; replay_refusal={refusal or 'none'}"
+
+
+def account_neutral_fresh_replay_refusal(payload: Mapping[str, JsonValue]) -> str | None:
+    """Return why a full request cannot move accounts, or ``None`` when it can.
+
+    The reason names the first failed rule by field names, item types and
+    roles only; it never contains request content.
+    """
+
+    for handle in ("conversation", "previous_response_id", "prompt"):
+        if payload.get(handle) not in (None, ""):
+            return handle
+    unknown_fields = sorted(key for key in payload if key not in _RESPONSES_PAYLOAD_FIELDS_WITH_DEDICATED_VALIDATION)
+    if unknown_fields:
+        return f"field:{','.join(unknown_fields)}"
     if not _reasoning_config_is_account_neutral(payload.get("reasoning")):
-        return False
+        return "reasoning"
     if not _tool_choice_is_account_neutral(payload.get("tool_choice")):
-        return False
+        return "tool_choice"
     if not _text_controls_are_account_neutral(payload.get("text")):
-        return False
+        return "text"
     if not client_metadata_is_account_neutral(payload.get("client_metadata")):
-        return False
+        return "client_metadata"
 
     input_value = payload.get("input")
     if input_value is None or isinstance(input_value, str):
@@ -767,31 +797,35 @@ def responses_payload_is_account_neutral_fresh_replay(payload: Mapping[str, Json
     elif isinstance(input_value, list):
         input_items = cast(list[JsonValue], input_value)
     else:
-        return False
+        return "input"
     # ``extract_input_file_ids`` tests item types by set membership; a list or
     # object in the ``type`` slot is not a replayable item and must not raise.
     if any(isinstance(item, dict) and "type" in item and not isinstance(item["type"], str) for item in input_items):
-        return False
+        return "input_item"
     if extract_input_file_ids(input_items):
-        return False
-    if any(
-        isinstance(item, dict)
-        and isinstance(item.get("type"), str)
-        and item.get("type") not in _ACCOUNT_NEUTRAL_INPUT_ITEM_TYPES
-        for item in input_items
-    ):
-        return False
-    if not responses_input_items_are_self_contained_fresh_replay(input_items):
-        return False
-    if not _input_items_have_valid_account_neutral_shape(input_items):
-        return False
+        return "input_file_id"
+    unknown_types = sorted(
+        {
+            item_type
+            for item in input_items
+            if isinstance(item, dict)
+            and isinstance(item_type := item.get("type"), str)
+            and item_type not in _ACCOUNT_NEUTRAL_INPUT_ITEM_TYPES
+        }
+    )
+    if unknown_types:
+        return f"input_type:{','.join(unknown_types)}"
+    if (refusal := _self_contained_replay_refusal(input_items)) is not None:
+        return refusal
+    if (refusal := _account_neutral_shape_refusal(input_items)) is not None:
+        return refusal
     if _contains_account_scoped_input_state(input_items):
-        return False
+        return "account_scoped_input"
 
     tools = payload.get("tools")
     if tools is None:
-        return True
-    return _tools_are_account_neutral(tools)
+        return None
+    return _tools_refusal(tools, prefix="tool")
 
 
 def _reasoning_config_is_account_neutral(reasoning: JsonValue | None) -> bool:
@@ -855,6 +889,16 @@ def _tools_are_account_neutral(tools: JsonValue) -> bool:
     return isinstance(tools, list) and all(
         isinstance(tool, dict) and _tool_declaration_is_account_neutral(tool) for tool in tools
     )
+
+
+def _tools_refusal(tools: JsonValue, *, prefix: str) -> str | None:
+    if not isinstance(tools, list):
+        return prefix
+    for tool in tools:
+        if not isinstance(tool, dict) or not _tool_declaration_is_account_neutral(tool):
+            tool_type = tool.get("type") if isinstance(tool, dict) else None
+            return f"{prefix}:{tool_type}" if isinstance(tool_type, str) else prefix
+    return None
 
 
 def _tool_declaration_is_account_neutral(tool: Mapping[str, JsonValue]) -> bool:
@@ -975,24 +1019,27 @@ def _contains_account_scoped_tool_state(value: JsonValue) -> bool:
     return False
 
 
-def _input_items_have_valid_account_neutral_shape(input_items: list[JsonValue]) -> bool:
+def _account_neutral_shape_refusal(input_items: list[JsonValue]) -> str | None:
     for item in input_items:
         if not isinstance(item, dict):
-            return False
+            return "input_item"
         item_type = item.get("type")
         if _is_one_of(item_type, {"input_file", "input_image", "input_text"}):
             if not _input_content_part_is_self_contained(item, allow_output=False):
-                return False
+                return f"input_part:{item_type}"
             continue
         if item_type == "additional_tools":
-            if item.get("role") != "developer" or not _tools_are_account_neutral(item.get("tools")):
-                return False
+            if item.get("role") != "developer":
+                return "additional_tools_role"
+            if (refusal := _tools_refusal(item.get("tools"), prefix="additional_tools")) is not None:
+                return refusal
             continue
         if item_type not in (None, "message"):
             continue
         if not _message_has_valid_account_neutral_content(item):
-            return False
-    return True
+            role = item.get("role")
+            return f"message_content:{role}" if isinstance(role, str) else "message_content"
+    return None
 
 
 def _message_has_valid_account_neutral_content(item: Mapping[str, JsonValue]) -> bool:

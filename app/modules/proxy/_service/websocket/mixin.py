@@ -476,6 +476,7 @@ from app.modules.proxy._service.websocket.helpers import (
     _websocket_full_resend_conflicts_with_visible_pending,
     _websocket_input_items_are_self_contained_fresh_replay,
     _websocket_owner_bound_only_by_client_anchor,
+    _websocket_owner_loss_failure_detail,
     _websocket_owner_switch_has_other_pending_requests,
     _websocket_precreated_auth_error_code,
     _websocket_precreated_replay_fallback_error,
@@ -4658,6 +4659,7 @@ class _WebSocketMixin:
             )
             message = owner_quota_loss_message(owner_quota_loss)
             reason = "owner_quota_exhausted"
+        request_state.failure_detail_override = _websocket_owner_loss_failure_detail(request_state, reason)
         _record_continuity_fail_closed(
             surface="websocket_connect",
             reason=reason,

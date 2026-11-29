@@ -113,7 +113,11 @@ from app.modules.proxy.http_continuation import http_continuation_signal
 from app.modules.proxy.load_balancer import AccountLease, AccountSelection
 from app.modules.proxy.native_history import project_native_history
 from app.modules.proxy.owner_quota_loss import OwnerQuotaLoss, load_owner_quota_loss, owner_quota_loss_message
-from app.modules.proxy.replay_safety import responses_payload_is_account_neutral_fresh_replay
+from app.modules.proxy.replay_safety import (
+    account_neutral_fresh_replay_refusal,
+    owner_loss_failure_detail,
+    responses_payload_is_account_neutral_fresh_replay,
+)
 from app.modules.proxy.selection_errors import USAGE_LIMIT_REACHED, selection_failure_response
 
 _REQUEST_TRANSPORT_HTTP = "http"
@@ -196,6 +200,20 @@ def _verified_cross_transport_fresh_replay(
     if not responses_payload_is_account_neutral_fresh_replay(fresh_payload.to_replay_safety_payload()):
         return None
     return fresh_payload
+
+
+def _http_owner_loss_failure_detail(
+    reason: str,
+    payload: ResponsesRequest,
+    verified_fresh_replay_payload: ResponsesRequest | None,
+) -> str:
+    """Request-log detail naming why a turn that lost its owner could not move accounts.
+
+    Judges the body another account would have received: the verified
+    full-history replacement when one exists, otherwise the client's request.
+    """
+    candidate = verified_fresh_replay_payload or payload
+    return owner_loss_failure_detail(reason, account_neutral_fresh_replay_refusal(candidate.to_replay_safety_payload()))
 
 
 def _effective_http_downstream_transport_policy(
@@ -1419,6 +1437,9 @@ class _StreamingRetryMixin:
                             status="error",
                             error_code="previous_response_owner_unavailable",
                             error_message=message,
+                            failure_detail=_http_owner_loss_failure_detail(
+                                "owner_account_unavailable", payload, verified_fresh_replay_payload
+                            ),
                             reasoning_effort=payload.reasoning.effort if payload.reasoning else None,
                             transport=request_transport,
                             upstream_transport=upstream_stream_transport,
@@ -1874,6 +1895,9 @@ class _StreamingRetryMixin:
                             status="error",
                             error_code=error_code,
                             error_message=message,
+                            failure_detail=_http_owner_loss_failure_detail(
+                                reason, payload, verified_fresh_replay_payload
+                            ),
                             reasoning_effort=payload.reasoning.effort if payload.reasoning else None,
                             transport=request_transport,
                             upstream_transport=upstream_stream_transport,
@@ -2039,6 +2063,9 @@ class _StreamingRetryMixin:
                             status="error",
                             error_code=error_code,
                             error_message=message,
+                            failure_detail=_http_owner_loss_failure_detail(
+                                reason, payload, verified_fresh_replay_payload
+                            ),
                             reasoning_effort=payload.reasoning.effort if payload.reasoning else None,
                             transport=request_transport,
                             upstream_transport=upstream_stream_transport,

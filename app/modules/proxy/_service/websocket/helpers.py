@@ -291,6 +291,7 @@ from app.modules.proxy._service.support import (
     _DeferredKeyedStreamHealthPenalty,
     _event_type_from_payload,
     _InputFingerprints,
+    _request_body_account_neutral_refusal,
     _request_body_is_account_neutral_fresh_replay,
     _websocket_request_can_replay_before_visible_output,
     _WebSocketContinuityAnchor,
@@ -357,6 +358,7 @@ from app.modules.proxy.http_bridge_forwarding import (
     OwnerForwardRelayFailure as OwnerForwardRelayFailure,
 )
 from app.modules.proxy.owner_quota_loss import OwnerQuotaLoss, owner_quota_loss_message
+from app.modules.proxy.replay_safety import owner_loss_failure_detail
 from app.modules.proxy.selection_errors import USAGE_LIMIT_REACHED
 
 
@@ -1341,6 +1343,21 @@ def _websocket_auth_request_can_switch_account(request_state: _WebSocketRequestS
     return _request_body_is_account_neutral_fresh_replay(request_state, request_state.fresh_upstream_request_text)
 
 
+def _websocket_owner_loss_failure_detail(request_state: _WebSocketRequestState, reason: str) -> str:
+    """Request-log detail naming why a turn that lost its owner could not move accounts.
+
+    Judges the body another account would have received: the held full-history
+    replacement when one is retry-safe, otherwise the client's own request.
+    """
+    fresh_request_text = request_state.fresh_upstream_request_text
+    candidate = (
+        fresh_request_text
+        if request_state.fresh_upstream_request_is_retry_safe and fresh_request_text
+        else request_state.request_text
+    )
+    return owner_loss_failure_detail(reason, _request_body_account_neutral_refusal(request_state, candidate))
+
+
 def _prepare_websocket_request_state_for_auth_replay(
     request_state: _WebSocketRequestState,
     *,
@@ -1894,9 +1911,12 @@ def _rewrite_websocket_previous_response_owner_unavailable_event(
     owner refusal is reported as the owner being unavailable.
     """
     request_state.failure_phase_override = "upstream"
-    request_state.failure_detail_override = "owner_account_unavailable"
     request_state.upstream_error_code_override = upstream_error_code
     quota_loss_applies = owner_quota_loss is not None and upstream_error_code not in MODEL_ADMISSION_LIMIT_CODES
+    request_state.failure_detail_override = _websocket_owner_loss_failure_detail(
+        request_state,
+        "owner_quota_exhausted" if quota_loss_applies else "owner_account_unavailable",
+    )
     _record_continuity_fail_closed(
         surface="websocket_stream",
         reason="owner_quota_exhausted" if quota_loss_applies else "owner_account_unavailable",
