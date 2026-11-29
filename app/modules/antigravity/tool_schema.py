@@ -252,7 +252,9 @@ def compile_tool_schema(
                     notes.append("items may be any JSON value")
             enum = [node["const"]] if "const" in node else node.get("enum")
             if isinstance(enum, list):
-                if kind == "string" and all(isinstance(item, str) for item in enum):
+                # Cloud Code rejects a blank enum value ("enum[N]: cannot be empty"); such a list is
+                # described instead, so the blank value stays a valid choice.
+                if kind == "string" and all(isinstance(item, str) and item.strip() for item in enum):
                     result["enum"] = enum
                 else:
                     notes.append("allowed values: " + ", ".join(_literal(item) for item in enum))

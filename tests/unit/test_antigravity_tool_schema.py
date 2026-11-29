@@ -61,6 +61,25 @@ def test_openapi_dialect_with_nullable_and_formats() -> None:
     }
 
 
+def test_blank_enum_values_are_described_instead_of_declared() -> None:
+    parameters, _ = _compile(
+        {
+            "type": "object",
+            "properties": {
+                "scope": {"type": "string", "enum": ["", "all"], "description": "Scope"},
+                "mode": {"type": "string", "enum": ["a", " "]},
+            },
+        }
+    )
+    assert parameters == {
+        "type": "OBJECT",
+        "properties": {
+            "mode": {"type": "STRING", "description": '(allowed values: "a", " ")'},
+            "scope": {"type": "STRING", "description": 'Scope (allowed values: "", "all")'},
+        },
+    }
+
+
 def test_refs_and_all_of_are_inlined() -> None:
     parameters, _ = _compile(
         {
