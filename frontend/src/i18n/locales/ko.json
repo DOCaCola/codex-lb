@@ -1256,7 +1256,6 @@
   "formatters.now": "지금",
   "formatters.relative.days": "{{count}}일 후",
   "formatters.relative.daysHours": "{{days}}일 {{hours}}시간 후",
-  "formatters.relative.hours": "{{count}}시간 후",
   "formatters.relative.hoursMinutes": "{{hours}}시간 {{minutes}}분 후",
   "formatters.relative.minutes": "{{count}}분 후",
   "formatters.resetting": "reset 중...",

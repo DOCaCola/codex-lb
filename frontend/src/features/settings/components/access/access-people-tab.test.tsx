@@ -558,7 +558,8 @@ describe("AccessPeopleTab", () => {
     await user.click(screen.getByRole("button", { name: "Pending invites (1)" }));
     const sheet = await screen.findByRole("dialog", { name: "Pending invites" });
     expect(within(sheet).getByText("lee")).toBeInTheDocument();
-    expect(sheet).toHaveTextContent(/Viewer · Expires in 1d/);
+    // The reissued link expires 24 hours after issue, so slightly less than a day remains.
+    expect(sheet).toHaveTextContent(/Viewer · Expires in 23h 59m/);
     await user.click(within(sheet).getByRole("button", { name: "Revoke invite" }));
 
     expect(await within(sheet).findByText("No pending invites.")).toBeInTheDocument();

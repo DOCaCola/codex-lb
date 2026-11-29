@@ -1256,7 +1256,6 @@
   "formatters.now": "现在",
   "formatters.relative.days": "{{count}} 天后",
   "formatters.relative.daysHours": "{{days}} 天 {{hours}} 小时后",
-  "formatters.relative.hours": "{{count}} 小时后",
   "formatters.relative.hoursMinutes": "{{hours}} 小时 {{minutes}} 分后",
   "formatters.relative.minutes": "{{count}} 分后",
   "formatters.resetting": "重置中...",

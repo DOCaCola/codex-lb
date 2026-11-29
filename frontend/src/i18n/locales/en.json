@@ -1256,7 +1256,6 @@
   "formatters.now": "now",
   "formatters.relative.days": "in {{count}}d",
   "formatters.relative.daysHours": "in {{days}}d {{hours}}h",
-  "formatters.relative.hours": "in {{count}}h",
   "formatters.relative.hoursMinutes": "in {{hours}}h {{minutes}}m",
   "formatters.relative.minutes": "in {{count}}m",
   "formatters.resetting": "Resetting...",

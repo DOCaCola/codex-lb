@@ -23,9 +23,9 @@ import {
   formatQuotaResetLabel,
   formatRate,
   formatResetRelative,
+  formatExpiryRelative,
   formatTimeRemaining,
   formatRefreshTokenLabel,
-  formatRelative,
   formatTimeLong,
   formatWindowLabel,
   formatWindowMinutes,
@@ -166,9 +166,10 @@ it("formats elapsed latency values", () => {
   });
 
   it("formats relative and countdown values", () => {
-    expect(formatRelative(30 * 60_000)).toBe("in 30m");
-    expect(formatRelative(90 * 60_000)).toBe("in 2h");
-    expect(formatRelative(30 * 60 * 60_000)).toBe("in 2d");
+    expect(formatExpiryRelative(30 * 60_000)).toBe("in 30m");
+    expect(formatExpiryRelative(90 * 60_000)).toBe("in 1h 30m");
+    expect(formatExpiryRelative(30 * 60 * 60_000)).toBe("in 1d 6h");
+    expect(formatExpiryRelative((3 * 24 + 18) * 60 * 60_000)).toBe("in 3d");
     expect(formatResetRelative(30 * 60_000)).toBe("in 30m");
     expect(formatResetRelative((4 * 60 + 13) * 60_000)).toBe("in 4h 13m");
     expect(formatResetRelative(7 * 60 * 60_000)).toBe("in 7h 0m");
@@ -219,7 +220,7 @@ it("formats elapsed latency values", () => {
   });
 
   it("formats auth token status labels", () => {
-    const future = new Date(Date.now() + 2 * 60 * 60_000).toISOString();
+    const future = new Date(Date.now() + 2 * 60 * 60_000 + 30_000).toISOString();
 
     expect(formatAccessTokenLabel(null)).toBe("Missing");
     expect(
@@ -236,7 +237,7 @@ it("formats elapsed latency values", () => {
       formatAccessTokenLabel({
         access: { expiresAt: future },
       }),
-    ).toBe("Valid (in 2h)");
+    ).toBe("Valid (in 2h 0m)");
 
     expect(
       formatRefreshTokenLabel({

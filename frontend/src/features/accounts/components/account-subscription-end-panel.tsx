@@ -14,7 +14,7 @@ import {
   type AccountSubscriptionTarget,
 } from "@/features/accounts/account-subscriptions";
 import { useDateDisplayFormatStore } from "@/hooks/use-date-format";
-import { formatDateTimeInline, formatRelative } from "@/utils/formatters";
+import { formatDateTimeInline, formatExpiryRelative } from "@/utils/formatters";
 
 /** Operator-set end of a cancelled subscription. It only informs quota projections and never acts on the account. */
 export function AccountSubscriptionEndPanel({
@@ -123,7 +123,9 @@ export function AccountSubscriptionEndPanel({
             time: formatDateTimeInline(endsAt, dateDisplayFormat),
             zone: timeZone,
           })}
-          {remainingMs > 0 ? <span className="ml-1.5 text-muted-foreground">{formatRelative(remainingMs)}</span> : null}
+          {remainingMs > 0 ? (
+            <span className="ml-1.5 text-muted-foreground">{formatExpiryRelative(remainingMs)}</span>
+          ) : null}
         </p>
       ) : (
         <p className="text-xs text-muted-foreground">{t("accounts.detail.subscriptionEnd.empty")}</p>

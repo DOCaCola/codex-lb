@@ -383,23 +383,10 @@ export function formatElapsed(ms: number | null | undefined): string {
   return `${(ms / 1000).toFixed(1)} s`;
 }
 
-export function formatRelative(ms: number): string {
-  const minutes = Math.ceil(ms / 60_000);
-  if (minutes < 60) {
-    return t("formatters.relative.minutes", { count: minutes });
-  }
-  const hours = Math.ceil(minutes / 60);
-  if (hours < 24) {
-    return t("formatters.relative.hours", { count: hours });
-  }
-  const days = Math.ceil(hours / 24);
-  return t("formatters.relative.days", { count: days });
-}
-
 /** Relative time until `iso`, or `null` once it has passed. */
 export function formatExpiresIn(iso: string): string | null {
   const remaining = new Date(iso).getTime() - Date.now();
-  return remaining > 0 ? formatRelative(remaining) : null;
+  return remaining > 0 ? formatExpiryRelative(remaining) : null;
 }
 
 /**
@@ -432,6 +419,11 @@ function formatTwoUnits(ms: number, prefix: "formatters.relative" | "formatters.
 /** Time until a quota window comes back, for example "in 2h 40m" or "in 6d 13h". */
 export function formatResetRelative(ms: number): string {
   return formatTwoUnits(ms, "formatters.relative", "cooldown");
+}
+
+/** Time until something runs out, for example "in 2h 40m", "in 1d 15h" or "in 3d". */
+export function formatExpiryRelative(ms: number): string {
+  return formatTwoUnits(ms, "formatters.relative", "expiry");
 }
 
 /** A bare countdown, for example "2h 40m", "1d 15h", or "6d" for an expiry. */
@@ -502,7 +494,7 @@ export function formatAccessTokenLabel(auth: AccountAuthStatus | null | undefine
   if (diffMs <= 0) {
     return t("formatters.token.expired");
   }
-  return t("formatters.token.valid", { relative: formatRelative(diffMs) });
+  return t("formatters.token.valid", { relative: formatExpiryRelative(diffMs) });
 }
 
 export function formatRefreshTokenLabel(auth: AccountAuthStatus | null | undefined): string {
