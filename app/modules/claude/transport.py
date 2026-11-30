@@ -20,6 +20,7 @@ from app.core.clock import REAL_CLOCK, REAL_SCHEDULER, Clock, Scheduler
 from app.core.types import JsonValue
 from app.core.utils.sse import format_sse_event, parse_sse_data_json
 from app.modules.claude.cache_lineage import CACHE_LINEAGE, report_cache_diagnosis
+from app.modules.claude.capabilities import served_model_substituted
 from app.modules.claude.credentials import ClaudeError
 from app.modules.claude.dispatch import PreparedClaudeRequest
 from app.modules.claude.failover import classify_refusals
@@ -203,6 +204,17 @@ async def _open_responses(
                         start_transformations = message.get("input_transformations")
                         start_message_id = message.get("id")
                         start_diagnostics = message.get("diagnostics")
+                        served = message.get("model")
+                        requested = cast(str, payload["model"])
+                        if isinstance(served, str) and served_model_substituted(requested, served):
+                            logger.warning(
+                                "claude_served_model_substituted source_id=%s conversation_id=%s "
+                                "requested_model=%s served_model=%s",
+                                prepared.source.id,
+                                prepared.conversation_id,
+                                requested,
+                                served,
+                            )
                     if isinstance(message, dict) and message.get("content", []) == []:
                         usage = message.get("usage", {})
                         if isinstance(usage, dict) and usage.get("output_tokens", 0) == 0:

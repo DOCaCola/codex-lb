@@ -89,6 +89,7 @@ def install_upstream(
     drop=None,
     transformations=None,
     start_diagnostics=None,
+    served_model=None,
 ):
     from app.modules.claude import transport
 
@@ -111,6 +112,8 @@ def install_upstream(
             start["input_transformations"] = transformations
         if start_diagnostics is not None:
             start["diagnostics"] = start_diagnostics
+        if served_model is not None:
+            start["model"] = served_model
         events = [
             {"type": "message_start", "message": start},
             {"type": "ping"},
@@ -1093,6 +1096,33 @@ async def test_translated_turns_send_the_previous_message_for_cache_diagnosis(as
     assert second[0][2]["diagnostics"] == {"previous_message_id": "msg_first"}
     [line] = [record.getMessage() for record in caplog.records if "claude_cache_diagnosis" in record.getMessage()]
     assert f"source_id={second[0][0]} type=tools_changed missed_input_tokens=1234" in line
+
+
+@pytest.mark.parametrize("path", ["/v1/messages", "/v1/responses"])
+@pytest.mark.parametrize(
+    ("served", "reported"), [("claude-sonnet-5", True), ("claude-opus-5-20261101", False), (None, False)]
+)
+async def test_served_model_substitution_is_logged(async_client, pool, monkeypatch, caplog, path, served, reported):
+    import logging
+
+    captured, _ = install_upstream(monkeypatch, served_model=served)
+    body = {"model": MODEL, "stream": True}
+    body.update(
+        {"messages": [{"role": "user", "content": "Hi"}], "max_tokens": 100}
+        if path.endswith("messages")
+        else {"input": "Hi"}
+    )
+    with caplog.at_level(logging.WARNING, logger="app.modules.claude.transport"):
+        response = await async_client.post(path, json=body)
+    assert response.status_code == 200, response.text
+    assert "Hello from Claude" in response.text
+    lines = [
+        record.getMessage() for record in caplog.records if "claude_served_model_substituted" in record.getMessage()
+    ]
+    expected = f"source_id={captured[0][0]} conversation_id="
+    assert [
+        expected in line and "requested_model=claude-opus-5 served_model=claude-sonnet-5" in line for line in lines
+    ] == ([True] if reported else [])
 
 
 async def test_unfinished_translated_turn_is_not_a_cache_diagnosis_reference(async_client, pool, monkeypatch):

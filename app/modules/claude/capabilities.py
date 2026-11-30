@@ -99,6 +99,20 @@ def _base_model(model: str) -> str:
     return re.sub(r"-\d{8}$", "", model.removeprefix("anthropic/"))
 
 
+def served_model_substituted(requested: str, served: str) -> bool:
+    """Whether Anthropic answered with another model than the one sent (agent-lb 554f733).
+
+    Anthropic resolves an undated or ``-latest`` name to a dated snapshot of it; only a request
+    that already names a snapshot must be answered by exactly that snapshot.
+    """
+    if served == requested:
+        return False
+    alias = requested.removesuffix("-latest")
+    if _base_model(alias) != alias:
+        return True
+    return _base_model(served) != alias
+
+
 def model_policy(model: str) -> ModelPolicy | None:
     return _POLICIES.get(_base_model(model))
 

@@ -9,7 +9,7 @@ from pydantic import JsonValue
 from app.core.crypto import TokenEncryptor
 from app.core.openai.exceptions import ClientPayloadError
 from app.core.openai.memory_citation import OPEN
-from app.modules.claude.capabilities import ReasoningSpec, reasoning_spec
+from app.modules.claude.capabilities import ReasoningSpec, reasoning_spec, served_model_substituted
 from app.modules.claude.credentials import ClaudeError
 from app.modules.claude.opaque import ClaudeOpaqueState, OpaqueScope
 from app.modules.claude.protocol import project_responses
@@ -1811,3 +1811,22 @@ def test_presented_update_replays_its_signed_block_before_the_tool_call():
     assistant = at(body, "messages", 1, "content")
     assert [block["type"] for block in array(assistant)] == ["thinking", "tool_use"]
     assert at(assistant, 0) == UPDATE
+
+
+@pytest.mark.parametrize(
+    ("requested", "served", "substituted"),
+    [
+        ("claude-opus-5", "claude-opus-5", False),
+        ("claude-haiku-4-5", "claude-haiku-4-5-20251001", False),
+        ("claude-haiku-4-5-latest", "claude-haiku-4-5-20251001", False),
+        ("claude-haiku-4-5-latest", "claude-haiku-4-5", False),
+        ("claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", False),
+        ("claude-haiku-4-5-20251001", "claude-haiku-4-5-20260101", True),
+        ("claude-haiku-4-5-20251001", "claude-haiku-4-5", True),
+        ("claude-opus-5", "claude-sonnet-5", True),
+        ("claude-opus-5", "claude-opus-5-5", True),
+        ("claude-opus-5-latest", "claude-sonnet-5-20261101", True),
+    ],
+)
+def test_served_model_substitution(requested, served, substituted):
+    assert served_model_substituted(requested, served) is substituted
