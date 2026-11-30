@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 
 import anyio
@@ -78,10 +79,12 @@ print(json.dumps({
 
 
 def _write_helper(path: Path, source: str) -> None:
+    # Run fake helpers on the test interpreter: a version-manager shim on PATH can take longer to start under
+    # parallel load than the helper handshake allows.
     if source.startswith("#!/usr/bin/env python3\n"):
         source = source.replace(
             "#!/usr/bin/env python3\n",
-            f"#!/usr/bin/env python3\n{_HELPER_PROTOCOL_PREAMBLE}\n",
+            f"#!{sys.executable}\n{_HELPER_PROTOCOL_PREAMBLE}\n",
             1,
         )
     path.write_text(source, encoding="utf-8")

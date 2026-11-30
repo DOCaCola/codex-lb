@@ -49,7 +49,13 @@ from app.core.config.settings import Settings
 from app.core.errors import HTTP_BRIDGE_EVENTLESS_TIMEOUT_CODE, openai_error
 from app.core.openai.models import OpenAIError, OpenAIResponsePayload
 from app.core.openai.requests import ResponsesRequest
-from app.core.utils.request_id import get_request_id, reset_request_scope_id, set_request_scope_id
+from app.core.utils.request_id import (
+    get_request_id,
+    reset_request_id,
+    reset_request_scope_id,
+    set_request_id,
+    set_request_scope_id,
+)
 from app.db.models import AccountStatus, Base, DashboardSettings, HttpBridgeSessionState
 from app.modules.proxy import affinity as proxy_affinity
 from app.modules.proxy import api as proxy_api
@@ -9675,12 +9681,7 @@ def test_http_bridge_request_text_replaces_client_installation_id() -> None:
             },
         }
     )
-    request_state, text_data = service._prepare_http_bridge_request(
-        payload,
-        {},
-        api_key=None,
-        api_key_reservation=None,
-    )
+    request_state, text_data = _prepare_in_request(service, payload, {})
     request_state.fresh_upstream_request_text = json.dumps(
         {
             "type": "response.create",
@@ -9774,6 +9775,20 @@ def _count_json_loads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return decoded
 
 
+def _prepare_in_request(
+    service: proxy_service.ProxyService,
+    payload: proxy_service.ResponsesRequest,
+    headers: dict[str, str],
+) -> tuple[proxy_service._WebSocketRequestState, str]:
+    # Preparation runs inside a request whose ID the middleware set; outside one it would mint an ID for the
+    # whole test process.
+    token = set_request_id("req-bridge-preparation")
+    try:
+        return service._prepare_http_bridge_request(payload, headers, api_key=None, api_key_reservation=None)
+    finally:
+        reset_request_id(token)
+
+
 def _prepare_stamp_fixture(
     service: proxy_service.ProxyService,
 ) -> tuple[proxy_service._WebSocketRequestState, str]:
@@ -9784,11 +9799,10 @@ def _prepare_stamp_fixture(
             "input": [{"role": "user", "content": [{"type": "input_text", "text": "hi " * 2000}]}],
         }
     )
-    return service._prepare_http_bridge_request(
+    return _prepare_in_request(
+        service,
         payload,
         {"x-codex-turn-metadata": '{"installation_id":"client-installation","turn_id":"payload-turn"}'},
-        api_key=None,
-        api_key_reservation=None,
     )
 
 

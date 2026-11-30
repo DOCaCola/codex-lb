@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 import socket
+import sys
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -234,7 +235,7 @@ async def test_buffered_native_burst_preserves_responses_result(
     body = json.dumps(error if response_kind == "error" else terminal["response"])
     helper = tmp_path / "buffered-helper"
     helper.write_text(
-        "#!/usr/bin/env python3\n"
+        f"#!{sys.executable}\n"
         "import base64, json, sys\n"
         f"handshake = {handshake!r}\n"
         "assert json.loads(sys.stdin.readline()) == handshake['client_hello']\n"

@@ -15,6 +15,10 @@ from sqlalchemy import text
 TEST_DB_DIR = Path(tempfile.mkdtemp(prefix="codex-lb-tests-"))
 TEST_DB_PATH = TEST_DB_DIR / "codex-lb.db"
 
+# File-backed state (encryption key, replay and checkpoint stores, conversation archive) lives under the data
+# directory. Each test process gets its own, so parallel workers never share it and the suite never touches
+# the developer's ~/.codex-lb.
+os.environ["CODEX_LB_DATA_DIR"] = str(TEST_DB_DIR)
 os.environ["CODEX_LB_DATABASE_URL"] = os.environ.get(
     "CODEX_LB_TEST_DATABASE_URL", f"sqlite+aiosqlite:///{TEST_DB_PATH}"
 )

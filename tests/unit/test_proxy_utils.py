@@ -1692,15 +1692,22 @@ async def _raise_proxy_response_error_after_timeout() -> AsyncIterator[str]:
     yield ""
 
 
-async def _collect_unhandled_loop_exceptions() -> tuple[
+async def _collect_unretrieved_probe_errors() -> tuple[
     asyncio.AbstractEventLoop,
     list[dict[str, Any]],
     Callable[[asyncio.AbstractEventLoop, dict[str, Any]], object] | None,
 ]:
+    # Garbage collection in this test can also finalize tasks other tests abandoned; only the probe's own
+    # startup error is under test.
     loop = asyncio.get_running_loop()
     captured: list[dict[str, Any]] = []
     previous_handler = loop.get_exception_handler()
-    loop.set_exception_handler(lambda _loop, context: captured.append(context))
+
+    def capture(_loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+        if isinstance(context.get("exception"), proxy_module.ProxyResponseError):
+            captured.append(context)
+
+    loop.set_exception_handler(capture)
     return loop, captured, previous_handler
 
 
@@ -1712,7 +1719,7 @@ async def _finish_unobserved_task_cleanup() -> None:
 
 @pytest.mark.asyncio
 async def test_responses_startup_probe_timeout_consumes_abandoned_first_task_exception():
-    loop, captured, previous_handler = await _collect_unhandled_loop_exceptions()
+    loop, captured, previous_handler = await _collect_unretrieved_probe_errors()
     try:
         stream, startup_error = await proxy_api._probe_stream_startup_error(
             _raise_proxy_response_error_after_timeout(),
@@ -1729,7 +1736,7 @@ async def test_responses_startup_probe_timeout_consumes_abandoned_first_task_exc
 
 @pytest.mark.asyncio
 async def test_chat_startup_probe_timeout_consumes_abandoned_first_task_exception():
-    loop, captured, previous_handler = await _collect_unhandled_loop_exceptions()
+    loop, captured, previous_handler = await _collect_unretrieved_probe_errors()
     try:
         stream, startup_error = await proxy_api._probe_chat_stream_startup_error(
             _raise_proxy_response_error_after_timeout(),

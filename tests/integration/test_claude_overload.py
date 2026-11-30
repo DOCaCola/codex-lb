@@ -226,5 +226,6 @@ async def test_stalled_startup_closes_without_retry(async_client, pool, monkeypa
 
     monkeypatch.setattr(transport, "_iter_sse_events", events)
     response = await async_client.post("/v1/responses", json={"model": MODEL, "input": "Hi", "stream": True})
-    assert response.status_code == 502
+    assert response.status_code == 504
+    assert response.json()["error"]["code"] == "model_source_timeout"
     assert len(captured) == len(closed) == 1

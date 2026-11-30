@@ -405,10 +405,11 @@ async def test_compaction_preserves_signed_history_on_any_route(async_client, po
         assert any("Web search: test" in str(block.get("text", "")) for block in sent[0])
     elif search:
         assert any(block.get("type") == "web_search_tool_result" for block in sent[0])
-    elif state == "available":
+    elif state in ("available", "paused"):
+        # Opus 5 thinking is readable on any account, so it stays signed when the owner is paused.
         assert signed in sent[0]
     else:
-        # Another route, or a rejected signature: the summarizer reads the thinking.
+        # Another model, or a rejected signature: the summarizer reads the thinking.
         assert readable in sent[-1]
         assert signed not in sent[-1]
         if state == "signature_rejected":

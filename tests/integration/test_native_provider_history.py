@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from app.core.crypto import TokenEncryptor
 from app.core.openai.models import OpenAIResponsePayload
 from app.core.openai.requests import ResponsesRequest, sanitize_native_responses_input
+from app.core.utils.request_id import reset_request_id, set_request_id
 from app.db.session import SessionLocal
 from app.modules.api_keys.repository import ApiKeysRepository
 from app.modules.api_keys.service import ApiKeysService
@@ -153,7 +154,13 @@ async def test_source_owned_websocket_keeps_claude_state(async_client, monkeypat
 def test_http_bridge_request_preparation_projects_native_history():
     service = proxy_service.ProxyService(_repo_factory(_RequestLogsRecorder()))
     payload = ResponsesRequest.model_validate({"model": "gpt-6.1-sol", "instructions": "Continue", "input": history()})
-    _, frame = service._prepare_http_bridge_request(payload, HEADERS, api_key=None, api_key_reservation=None)
+    # Preparation runs inside a request whose ID the middleware set; outside one it would mint an ID for the
+    # whole test process.
+    token = set_request_id("req_native_history")
+    try:
+        _, frame = service._prepare_http_bridge_request(payload, HEADERS, api_key=None, api_key_reservation=None)
+    finally:
+        reset_request_id(token)
     assert_native(json.loads(frame)["input"])
     assert payload.input[0]["encrypted_content"].startswith("claude-v1.")
 
