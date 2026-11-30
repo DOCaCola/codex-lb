@@ -22,6 +22,10 @@ services:
       - "1455:1455"
     volumes:
       - codex-lb-data:/var/lib/codex-lb
+    # Docker's default 10 s stop timeout SIGKILLs the app mid-drain. Cover the drain
+    # (CODEX_LB_SHUTDOWN_DRAIN_TIMEOUT_SECONDS, default 30) plus the launcher's 25 s
+    # cleanup bound and process exit; raise it with the drain timeout.
+    stop_grace_period: 65s
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:2455/health/ready')"]
       interval: 30s

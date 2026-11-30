@@ -90,6 +90,7 @@ from app.modules.account_colors import api as account_colors_api
 from app.modules.account_notes import api as account_notes_api
 from app.modules.account_subscriptions import api as account_subscriptions_api
 from app.modules.accounts import api as accounts_api
+from app.modules.accounts.auth_manager import drain_token_refreshes as drain_codex_token_refreshes
 from app.modules.accounts.deletion import build_account_deletion_scheduler
 from app.modules.accounts.repository import AccountsRepository
 from app.modules.accounts.usage_rollup_scheduler import build_account_usage_rollup_scheduler
@@ -104,6 +105,7 @@ from app.modules.automations import api as automations_api
 from app.modules.automations.scheduler import build_automations_scheduler
 from app.modules.cache_isolation_probe import api as cache_isolation_probe_api
 from app.modules.claude import api as claude_api
+from app.modules.claude.auth import drain_token_refreshes as drain_claude_token_refreshes
 from app.modules.claude.scheduler import build_claude_refresh_scheduler
 from app.modules.conversation_archive import api as conversation_archive_api
 from app.modules.dashboard import api as dashboard_api
@@ -330,11 +332,16 @@ async def _drain_detached_control_plane_tasks(timeout_seconds: float) -> bool:
         results = await asyncio.gather(
             drain_audit_log_tasks(remaining),
             fleet_api.drain_background_refresh_tasks(remaining),
+            # A rotated refresh token must reach the database before the engines close.
+            drain_codex_token_refreshes(remaining),
+            drain_claude_token_refreshes(remaining),
             return_exceptions=True,
         )
 
         clean_pass = True
-        for task_kind, result in zip(("audit log", "fleet refresh"), results, strict=True):
+        for task_kind, result in zip(
+            ("audit log", "fleet refresh", "Codex token refresh", "Claude token refresh"), results, strict=True
+        ):
             if isinstance(result, BaseException):
                 clean_pass = False
                 logger.warning(

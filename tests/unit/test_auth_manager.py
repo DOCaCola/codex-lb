@@ -6,6 +6,7 @@ import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import datetime
+from importlib import import_module
 from types import SimpleNamespace
 from typing import cast
 
@@ -741,6 +742,61 @@ async def test_ensure_fresh_old_failure_cannot_replace_successor(monkeypatch):
 
 async def _identity(value):
     return value
+
+
+@pytest.mark.asyncio
+async def test_shutdown_drains_dispatched_refreshes_and_refuses_new_ones(monkeypatch):
+    """A rotated refresh token must persist before shutdown; nothing starts an exchange after the cutoff."""
+    encryptor = TokenEncryptor()
+    stale_refresh = utcnow().replace(year=utcnow().year - 1)
+
+    def stale_account(account_id: str) -> Account:
+        return Account(
+            id=account_id,
+            email="user@example.com",
+            plan_type="plus",
+            access_token_encrypted=encryptor.encrypt("access-old"),
+            refresh_token_encrypted=encryptor.encrypt(f"refresh-{account_id}"),
+            id_token_encrypted=encryptor.encrypt("id-old"),
+            last_refresh=stale_refresh,
+            status=AccountStatus.ACTIVE,
+            deactivation_reason=None,
+        )
+
+    dispatched = stale_account("acc_shutdown_dispatched")
+    manager = AuthManager(cast(AccountsRepositoryPort, _DummyRepo()))
+    monkeypatch.setattr(manager, "_ensure_chatgpt_account_id", lambda value: _identity(value))
+    started = asyncio.Event()
+    release = asyncio.Event()
+    runs: list[str] = []
+
+    async def fake_run(account):
+        runs.append(account.id)
+        started.set()
+        await release.wait()
+        return account
+
+    monkeypatch.setattr(manager, "_run_refresh", fake_run)
+
+    caller = asyncio.create_task(manager.ensure_fresh(dispatched, force=True))
+    await started.wait()
+    monkeypatch.setattr(import_module("app.core.shutdown"), "_control_plane_task_admission_open", False)
+
+    with pytest.raises(RefreshError) as refused:
+        await manager.ensure_fresh(stale_account("acc_shutdown_late"), force=True)
+    assert refused.value.code == "refresh_claim_timeout"
+    assert refused.value.transport_error and not refused.value.is_permanent
+
+    joined = asyncio.create_task(manager.ensure_fresh(dispatched, force=True))
+    drain = asyncio.create_task(auth_manager_module.drain_token_refreshes(1))
+    await asyncio.sleep(0)
+    assert not drain.done()
+
+    release.set()
+    assert await drain is True
+    assert await caller is dispatched
+    assert await joined is dispatched
+    assert runs == ["acc_shutdown_dispatched"]
 
 
 @pytest.mark.asyncio

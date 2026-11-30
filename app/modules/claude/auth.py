@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from app.core.crypto import TokenEncryptor
+from app.core.shutdown import is_control_plane_task_admission_open, wait_for_tasks_to_drain
 from app.core.utils.shared_future import wait_on_shared_future
 from app.db.session import get_background_session
 from app.modules.claude.client import ClaudeClient, TokenOutcomeUncertain, TokenRejected
@@ -14,6 +16,8 @@ from app.modules.claude.credentials import ClaudeError, decrypt_credentials, enc
 from app.modules.claude.identity import bind_identity
 from app.modules.claude.repository import ClaudeRepository
 from app.modules.claude.schemas import Credentials
+
+logger = logging.getLogger(__name__)
 
 
 def grant_fingerprint(credentials: Credentials) -> str:
@@ -30,6 +34,23 @@ class CredentialSnapshot:
 # session: Anthropic rotates the refresh token, so a dispatched refresh must settle even when every waiting caller
 # is cancelled (OmniRoute #20789; Codex AuthManager._run_refresh). Callers in this process share it.
 _REFRESHES: dict[tuple[str, int], asyncio.Task[Credentials]] = {}
+
+
+class ClaudeRefreshDeferred(ClaudeError):
+    code = "claude_refresh_deferred"
+    status_code = 503
+
+    def __init__(self) -> None:
+        super().__init__("Claude token refresh was not started because the server is shutting down; retry shortly")
+
+
+async def drain_token_refreshes(timeout_seconds: float) -> bool:
+    """Wait for dispatched refreshes to settle, so shutdown never strands a refresh intent whose rotated token
+    upstream already issued."""
+    pending = await wait_for_tasks_to_drain(_REFRESHES.values(), timeout_seconds)
+    for task in sorted(pending, key=lambda pending_task: pending_task.get_name()):
+        logger.warning("Claude token refresh did not persist before shutdown: %s", task.get_name())
+    return not pending
 
 
 def _settled(key: tuple[str, int], task: asyncio.Task[Credentials]) -> None:
@@ -71,7 +92,11 @@ class ClaudeAuth:
                 return CredentialSnapshot(credentials, generation)
             if row.retry_at is not None and row.retry_at > now.replace(tzinfo=None):
                 raise ClaudeError("Claude refresh is cooling down; retry later")
-            task = asyncio.create_task(self._refresh(source_id, generation, credentials))
+            if not is_control_plane_task_admission_open():
+                raise ClaudeRefreshDeferred()
+            task = asyncio.create_task(
+                self._refresh(source_id, generation, credentials), name=f"claude-token-refresh-{source_id}"
+            )
             _REFRESHES[key] = task
             task.add_done_callback(lambda done: _settled(key, done))
         updated = await wait_on_shared_future(task)

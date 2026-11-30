@@ -29,6 +29,7 @@ from app.core.auth.refresh import (
 from app.core.balancer import PERMANENT_FAILURE_CODES, account_status_for_permanent_failure
 from app.core.crypto import TokenEncryptor
 from app.core.plan_types import coerce_account_plan_type
+from app.core.shutdown import is_control_plane_task_admission_open, wait_for_tasks_to_drain
 from app.core.upstream_proxy import UpstreamProxyRouteError, resolve_upstream_route
 from app.core.utils.shared_future import wait_on_shared_future
 from app.core.utils.time import utcnow
@@ -212,7 +213,16 @@ class _RefreshSingleflight:
             if task is not None and task.done() and not task.cancelled() and task.exception() is None:
                 pass
             elif task is None or task.done():
-                task = asyncio.create_task(factory())
+                if not is_control_plane_task_admission_open():
+                    # Shutdown waits for dispatched refreshes to persist their rotated tokens; one started
+                    # after that drain could be cut off between the exchange and the write.
+                    raise RefreshError(
+                        "refresh_claim_timeout",
+                        f"Token refresh for account {account_id} was not started because the server is shutting down",
+                        False,
+                        transport_error=True,
+                    )
+                task = asyncio.create_task(factory(), name=f"codex-token-refresh-{account_id}")
                 self._inflight[key] = task
                 task.add_done_callback(lambda done, *, cache_key=key: self._schedule_complete(cache_key, done))
         assert task is not None
@@ -275,8 +285,20 @@ class _RefreshSingleflight:
         self._inflight.clear()
         self._recent_failures.clear()
 
+    async def drain(self, timeout_seconds: float) -> bool:
+        pending = await wait_for_tasks_to_drain(self._inflight.values(), timeout_seconds)
+        for task in sorted(pending, key=lambda pending_task: pending_task.get_name()):
+            logger.warning("Token refresh did not persist before shutdown: %s", task.get_name())
+        return not pending
+
 
 _REFRESH_SINGLEFLIGHT = _RefreshSingleflight()
+
+
+async def drain_token_refreshes(timeout_seconds: float) -> bool:
+    """Wait for dispatched refreshes to persist: OpenAI rotates the refresh token, so a refresh cut off after the
+    exchange leaves only the consumed token behind and the account needs a new sign-in."""
+    return await _REFRESH_SINGLEFLIGHT.drain(timeout_seconds)
 
 
 class AuthManager:

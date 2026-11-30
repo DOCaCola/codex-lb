@@ -1,5 +1,6 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
 from unittest.mock import AsyncMock
 
 import pytest
@@ -7,7 +8,7 @@ import pytest
 from app.core.crypto import TokenEncryptor
 from app.db.models import ClaudeAccount
 from app.db.session import SessionLocal
-from app.modules.claude.auth import ClaudeAuth
+from app.modules.claude.auth import ClaudeAuth, ClaudeRefreshDeferred, drain_token_refreshes
 from app.modules.claude.client import ClaudeClient, TokenOutcomeUncertain, TokenRejected
 from app.modules.claude.credentials import ClaudeError, decrypt_credentials
 from app.modules.claude.repository import ClaudeRepository
@@ -282,3 +283,41 @@ async def test_shutdown_during_refresh_retains_intent(pool):
     async with SessionLocal() as session:
         row = await session.get(ClaudeAccount, pool[0])
         assert row.refresh_intent is not None and row.generation == 1
+
+
+async def test_shutdown_drain_persists_dispatched_refresh_and_refuses_new_ones(pool, monkeypatch):
+    entered, release = asyncio.Event(), asyncio.Event()
+    client = ClaudeClient()
+
+    async def refresh(credentials):
+        entered.set()
+        await release.wait()
+        return rotated(credentials)
+
+    client.refresh = AsyncMock(side_effect=refresh)
+
+    async def recover(source_id):
+        async with SessionLocal() as session:
+            return await ClaudeAuth(ClaudeRepository(session), client, TokenEncryptor()).snapshot(
+                source_id, rejected_generation=1
+            )
+
+    caller = asyncio.create_task(recover(pool[0]))
+    await asyncio.wait_for(entered.wait(), 5)
+    monkeypatch.setattr(import_module("app.core.shutdown"), "_control_plane_task_admission_open", False)
+
+    with pytest.raises(ClaudeRefreshDeferred):
+        await recover(pool[1])
+    drain = asyncio.create_task(drain_token_refreshes(5))
+    await asyncio.sleep(0)
+    assert not drain.done()
+
+    release.set()
+    assert await drain is True
+    assert (await caller).generation == 2
+    client.refresh.assert_awaited_once()
+    async with SessionLocal() as session:
+        settled = await session.get(ClaudeAccount, pool[0])
+        assert settled.refresh_intent is None and settled.generation == 2 and settled.credential_status == "ready"
+        untouched = await session.get(ClaudeAccount, pool[1])
+        assert untouched.refresh_intent is None and untouched.generation == 1
