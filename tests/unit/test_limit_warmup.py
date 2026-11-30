@@ -437,6 +437,7 @@ class _WarmupAccountsRepoContext:
 async def test_streaming_limit_warmup_sender_passes_resolved_route(monkeypatch: pytest.MonkeyPatch) -> None:
     account = _account()
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),
@@ -541,6 +542,7 @@ async def test_streaming_limit_warmup_sender_resolves_route_with_owned_repo_fact
     primary_session = object()
     owned_session = object()
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),
@@ -585,6 +587,7 @@ async def test_streaming_limit_warmup_sender_returns_route_metadata(
 ) -> None:
     account = _account()
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),

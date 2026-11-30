@@ -203,6 +203,7 @@ async def test_warmup_compact_keeps_local_account_and_upstream_route_separate(as
     await _add_primary_usage(eligible_id, used_percent=0.0, window_minutes=300)
     _, key = await _create_api_key(async_client, name="warmup-route")
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),
@@ -300,6 +301,7 @@ async def test_warmup_compact_omits_filtered_upstream_account_header(async_clien
     await _add_primary_usage(eligible_id, used_percent=0.0, window_minutes=300)
     _, key = await _create_api_key(async_client, name="warmup-local-filter")
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),

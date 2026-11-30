@@ -671,6 +671,7 @@ async def _direct_connect_failure(
             "access-token",
             "account-123",
             allow_direct_egress=True,
+            codex_lb_account_id=None,
         )
     return exc_info.value
 
@@ -680,6 +681,7 @@ async def _routed_connect_failure(
     failure: CodexTransportError,
 ) -> ProxyResponseError:
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),
@@ -702,6 +704,7 @@ async def _routed_connect_failure(
             "account-123",
             route=route,
             codex_client=cast(Any, _FailingCodexClient()),
+            codex_lb_account_id=None,
         )
     return exc_info.value
 
@@ -1225,6 +1228,7 @@ async def test_budget_exhausted_in_routed_connector_does_not_arm_marker(
     service = _StallingOpenService(
         stall_admission=False,
         route=ResolvedUpstreamRoute(
+            account_id=None,
             mode="account_bound",
             pool_id="pool_1",
             endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),
@@ -1336,6 +1340,7 @@ async def test_routed_open_success_does_not_clear_transport_failure_marker(
     service = _StallingOpenService(
         stall_admission=False,
         route=ResolvedUpstreamRoute(
+            account_id=None,
             mode="account_bound",
             pool_id="pool_1",
             endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),

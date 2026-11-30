@@ -106,6 +106,7 @@ async def unclosed_connection_events() -> AsyncIterator[list[dict[str, Any]]]:
 
 async def _collect_routed_stream(port: int) -> list[str]:
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "127.0.0.1", port),

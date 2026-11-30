@@ -34,6 +34,7 @@ class _FakeSession:
 
 def _route() -> ResolvedUpstreamRoute:
     return ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool-1",
         endpoint=ResolvedProxyEndpoint(id="ep-1", scheme="http", host="proxy.internal", port=8080),

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -8,6 +9,7 @@ use codex_lb_responses::stream::interpret;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::output::EventBatch;
+use crate::roots::NativeRoots;
 use crate::runtime::{Output, RequestError, emit};
 use crate::sse::{SseEventTooLarge, SseFramer, text_fragments};
 
@@ -31,29 +33,43 @@ impl std::error::Error for StreamIdleTimeout {}
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct ClientKey {
+    /// Each account gets its own clients and therefore its own HTTP/2
+    /// connections, so a connection fault only ends that account's streams.
+    pub(crate) account_id: Option<String>,
     pub(crate) proxy_url: Option<String>,
     pub(crate) connect_timeout_ms: Option<u64>,
     pub(crate) decode_response: bool,
 }
 
-#[derive(Default)]
 pub(crate) struct ClientPool {
+    roots: Arc<NativeRoots>,
     pub(crate) clients: HashMap<ClientKey, reqwest::Client>,
 }
 
 impl ClientPool {
+    pub(crate) fn new(roots: Arc<NativeRoots>) -> Self {
+        Self {
+            roots,
+            clients: HashMap::new(),
+        }
+    }
+
     pub(crate) fn get(&mut self, key: &ClientKey) -> Result<reqwest::Client, reqwest::Error> {
         if let Some(client) = self.clients.get(key) {
             return Ok(client.clone());
         }
         let mut builder = reqwest::Client::builder()
             .use_rustls_tls()
+            .tls_built_in_root_certs(false)
             .http2_initial_stream_window_size(CODEX_H2_INITIAL_STREAM_WINDOW_SIZE)
             .http2_initial_connection_window_size(CODEX_H2_INITIAL_CONNECTION_WINDOW_SIZE)
             .http2_max_frame_size(CODEX_H2_MAX_FRAME_SIZE)
             .http2_max_header_list_size(CODEX_H2_MAX_HEADER_LIST_SIZE)
             .pool_idle_timeout(Duration::from_secs(120))
             .pool_max_idle_per_host(8);
+        for certificate in self.roots.certificates() {
+            builder = builder.add_root_certificate(reqwest::Certificate::from_der(certificate)?);
+        }
         if !key.decode_response {
             builder = builder.no_brotli().no_deflate().no_gzip().no_zstd();
         }

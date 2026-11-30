@@ -128,7 +128,9 @@ async def test_unopted_client_and_live_do_not_forward_hint(monkeypatch: pytest.M
                 allow_direct_egress=True,
             )
         else:
-            upstream = await client.connect_responses_websocket(headers, "test-api-key", None, allow_direct_egress=True)
+            upstream = await client.connect_responses_websocket(
+                headers, "test-api-key", None, allow_direct_egress=True, codex_lb_account_id=None
+            )
         await upstream.close()
 
     # Then inbound hints remain stripped and account-id alone is not opt-in.

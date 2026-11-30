@@ -160,6 +160,7 @@ class _SocksConnector:
 @pytest.fixture
 def route() -> ResolvedUpstreamRoute:
     return ResolvedUpstreamRoute(
+        account_id="acct_route",
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "https", "proxy.test", 8080, "u", "p"),
@@ -236,6 +237,7 @@ async def test_routed_request_prefers_native_single_endpoint_attempt(
     assert request.connect_timeout_seconds == 7
     assert request.response_head_timeout_seconds == 30
     assert request.sse is native_sse
+    assert request.account_id == "acct_route"
 
 
 @pytest.mark.asyncio
@@ -318,6 +320,7 @@ async def test_routed_native_confirmed_connect_failure_uses_next_endpoint(
         _route_basic_auth_url("u", "p", "proxy.test:8080"),
         "http://proxy-two.test:8081",
     ]
+    assert [request.account_id for request in native.request_calls] == ["acct_route", "acct_route"]
 
 
 @pytest.mark.asyncio
@@ -462,6 +465,7 @@ async def test_credentialed_route_requires_tls_target_for_ws_open_with_fallback(
 @pytest.mark.asyncio
 async def test_credential_free_route_allows_plaintext_target() -> None:
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "https", "proxy.test", 8080),
@@ -931,6 +935,7 @@ async def test_socks_websocket_uses_proxy_connector_and_closes_session(
     scheme: str,
 ) -> None:
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", scheme, "proxy.test", 1080),
@@ -970,6 +975,7 @@ async def test_socks_websocket_cancel_during_enter_closes_local_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "socks5h", "proxy.test", 1080),

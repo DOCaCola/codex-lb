@@ -385,6 +385,7 @@ async def _fetch_models_with_transport_recovery(
         return await fetch_models_for_plan(
             access_token,
             account_id,
+            codex_lb_account_id=account.id,
             route=route,
             allow_direct_egress=route is None,
         )
@@ -400,6 +401,7 @@ async def _fetch_models_with_transport_recovery(
         return await fetch_models_for_plan(
             access_token,
             account_id,
+            codex_lb_account_id=account.id,
             route=route,
             allow_direct_egress=route is None,
         )

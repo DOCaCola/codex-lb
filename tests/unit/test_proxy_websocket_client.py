@@ -566,6 +566,7 @@ async def test_connect_responses_websocket_uses_websockets_transport(monkeypatch
         "access-token",
         "account-123",
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
 
     await websocket.send_text("hello")
@@ -619,6 +620,7 @@ async def test_connect_responses_websocket_prefers_native_direct_transport(monke
         "access-token",
         "account-123",
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
     await websocket.send_text("turn")
     message = await websocket.receive()
@@ -692,6 +694,7 @@ async def test_native_direct_websocket_falls_back_only_when_helper_is_unavailabl
         "access-token",
         "account-123",
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
     await websocket.send_text("fallback")
 
@@ -732,6 +735,7 @@ async def test_native_direct_websocket_denial_does_not_open_python_transport(mon
             "access-token",
             "account-123",
             allow_direct_egress=True,
+            codex_lb_account_id=None,
         )
 
     assert exc_info.value.status_code == 502
@@ -770,6 +774,7 @@ async def test_direct_websocket_network_send_and_receive_are_typed_and_rotate_wi
         "access-token",
         "account-123",
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
 
     with pytest.raises(UpstreamWebSocketTransportError) as exc_info:
@@ -787,6 +792,7 @@ async def test_direct_websocket_network_send_and_receive_are_typed_and_rotate_wi
 @pytest.mark.asyncio
 async def test_connect_responses_websocket_routed_codex_call_preserves_size_limit(monkeypatch):
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),
@@ -813,6 +819,7 @@ async def test_connect_responses_websocket_routed_codex_call_preserves_size_limi
         "account-123",
         route=route,
         codex_client=cast(Any, codex_client),
+        codex_lb_account_id=None,
     )
     await websocket.close()
 
@@ -832,6 +839,7 @@ async def test_connect_responses_websocket_routed_codex_call_preserves_size_limi
 @pytest.mark.asyncio
 async def test_connect_responses_websocket_wraps_native_routed_result(monkeypatch) -> None:
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),
@@ -871,6 +879,7 @@ async def test_connect_responses_websocket_wraps_native_routed_result(monkeypatc
         "account-123",
         route=route,
         codex_client=cast(Any, codex_client),
+        codex_lb_account_id=None,
     )
     await websocket.send_text("turn")
     message = await websocket.receive()
@@ -885,6 +894,7 @@ async def test_connect_responses_websocket_wraps_native_routed_result(monkeypatc
 @pytest.mark.asyncio
 async def test_connect_live_websocket_routed_call_disables_denial_replay_and_enables_heartbeat(monkeypatch):
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),
@@ -939,6 +949,7 @@ def test_routed_live_websocket_exposes_unoffered_raw_subprotocol_for_rejection()
 @pytest.mark.asyncio
 async def test_connect_live_websocket_closes_owned_client_when_handshake_is_cancelled(monkeypatch):
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),
@@ -993,6 +1004,7 @@ async def test_connect_live_websocket_closes_owned_client_when_handshake_is_canc
 @pytest.mark.asyncio
 async def test_connect_live_websocket_preserves_handshake_status_without_endpoint_disclosure(monkeypatch):
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_secret", "http", "proxy.test", 8080),
@@ -1136,6 +1148,7 @@ async def test_connect_live_websocket_redacts_generic_direct_failures(
 @pytest.mark.asyncio
 async def test_connect_responses_websocket_routed_transport_error_maps_proxy_error(monkeypatch):
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),
@@ -1158,6 +1171,7 @@ async def test_connect_responses_websocket_routed_transport_error_maps_proxy_err
             "account-123",
             route=route,
             codex_client=cast(Any, _FailingCodexClient()),
+            codex_lb_account_id=None,
         )
 
     assert exc_info.value.status_code == 502
@@ -1170,6 +1184,7 @@ async def test_connect_responses_websocket_routed_transport_error_maps_proxy_err
 @pytest.mark.asyncio
 async def test_connect_responses_websocket_routed_pre_dispatch_failure_carries_provenance(monkeypatch):
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),
@@ -1207,6 +1222,7 @@ async def test_connect_responses_websocket_routed_pre_dispatch_failure_carries_p
             "account-123",
             route=route,
             codex_client=cast(Any, _PreDispatchFailingCodexClient()),
+            codex_lb_account_id=None,
         )
 
     assert exc_info.value.status_code == 502
@@ -1220,6 +1236,7 @@ async def test_connect_responses_websocket_routed_pre_dispatch_failure_carries_p
 @pytest.mark.asyncio
 async def test_connect_responses_websocket_routed_tls_verification_failure_is_not_replayable(monkeypatch):
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),
@@ -1258,6 +1275,7 @@ async def test_connect_responses_websocket_routed_tls_verification_failure_is_no
             "account-123",
             route=route,
             codex_client=cast(Any, _TLSFailingCodexClient()),
+            codex_lb_account_id=None,
         )
 
     assert exc_info.value.retryable_same_contract is False
@@ -1292,6 +1310,7 @@ async def test_connect_responses_websocket_appends_required_beta_header(monkeypa
         "access-token",
         None,
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
 
     kwargs = cast(dict[str, object], seen["kwargs"])
@@ -1340,6 +1359,7 @@ async def test_connect_responses_websocket_drops_http_responses_beta_and_encodin
         "access-token",
         None,
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
 
     kwargs = cast(dict[str, object], seen["kwargs"])
@@ -1393,6 +1413,7 @@ async def test_connect_responses_websocket_maps_invalid_status(monkeypatch):
             "access-token",
             "account-123",
             allow_direct_egress=True,
+            codex_lb_account_id=None,
         )
 
     assert exc_info.value.status_code == 403
@@ -1438,6 +1459,7 @@ async def test_connect_responses_websocket_marks_cloudflare_challenge(monkeypatc
             "access-token",
             "account-123",
             allow_direct_egress=True,
+            codex_lb_account_id=None,
         )
 
     assert exc_info.value.status_code == 403
@@ -1477,6 +1499,7 @@ async def test_connect_responses_websocket_can_opt_in_to_env_proxy(monkeypatch):
         "access-token",
         None,
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
 
     kwargs = cast(dict[str, object], seen["kwargs"])
@@ -1524,6 +1547,7 @@ async def test_connect_responses_websocket_disables_proxy_when_env_proxy_is_unse
         "access-token",
         None,
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
 
     kwargs = cast(dict[str, object], seen["kwargs"])
@@ -1533,6 +1557,7 @@ async def test_connect_responses_websocket_disables_proxy_when_env_proxy_is_unse
 @pytest.mark.asyncio
 async def test_connect_responses_websocket_sanitizes_ws_error_payload(monkeypatch):
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),
@@ -1559,6 +1584,7 @@ async def test_connect_responses_websocket_sanitizes_ws_error_payload(monkeypatc
         route=route,
         codex_client=cast(Any, codex_client),
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
     message = await websocket.receive()
     await websocket.close()
@@ -1621,6 +1647,7 @@ async def test_connect_responses_websocket_uses_all_proxy_fallback(monkeypatch):
         "access-token",
         None,
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
 
     kwargs = cast(dict[str, object], seen["kwargs"])
@@ -1665,6 +1692,7 @@ async def test_connect_responses_websocket_uses_socks_proxy_before_all_proxy(mon
         "access-token",
         None,
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
 
     kwargs = cast(dict[str, object], seen["kwargs"])
@@ -1709,6 +1737,7 @@ async def test_connect_responses_websocket_uses_socks_proxy_before_https_proxy(m
         "access-token",
         None,
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
 
     kwargs = cast(dict[str, object], seen["kwargs"])
@@ -1747,6 +1776,7 @@ async def test_connect_responses_websocket_normalizes_http_socks_env_proxy(monke
         "access-token",
         None,
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
 
     kwargs = cast(dict[str, object], seen["kwargs"])
@@ -1787,6 +1817,7 @@ async def test_connect_responses_websocket_uses_settings_proxy_env(monkeypatch):
         "access-token",
         None,
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
 
     kwargs = cast(dict[str, object], seen["kwargs"])
@@ -1830,6 +1861,7 @@ async def test_connect_responses_websocket_respects_settings_no_proxy(monkeypatc
         "access-token",
         None,
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
 
     kwargs = cast(dict[str, object], seen["kwargs"])
@@ -1872,6 +1904,7 @@ async def test_connect_responses_websocket_uses_https_proxy_fallback_for_ws(monk
         "access-token",
         None,
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
 
     kwargs = cast(dict[str, object], seen["kwargs"])
@@ -1946,7 +1979,9 @@ async def test_connect_responses_websocket_reuses_system_tls_across_client_lifec
         await connection.send('{"type":"response.completed"}')
 
     async def exchange():
-        websocket = await connect_responses_websocket({}, "access-token", None, allow_direct_egress=True)
+        websocket = await connect_responses_websocket(
+            {}, "access-token", None, allow_direct_egress=True, codex_lb_account_id=None
+        )
         try:
             await websocket.send_text("hello")
             message = await websocket.receive()
@@ -2037,6 +2072,7 @@ async def test_connect_responses_websocket_traverses_http_proxy_smoke(monkeypatc
                 "access-token",
                 None,
                 allow_direct_egress=True,
+                codex_lb_account_id=None,
             )
             await websocket.send_text("hello")
             message = await websocket.receive()
@@ -2091,6 +2127,7 @@ async def test_connect_responses_websocket_ignores_cgi_http_proxy(monkeypatch):
         "access-token",
         None,
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
 
     kwargs = cast(dict[str, object], seen["kwargs"])
@@ -2123,6 +2160,7 @@ async def test_connect_responses_websocket_maps_generic_invalid_handshake(monkey
             "access-token",
             "account-123",
             allow_direct_egress=True,
+            codex_lb_account_id=None,
         )
 
     assert exc_info.value.status_code == 502
@@ -2162,6 +2200,7 @@ async def test_connect_responses_websocket_maps_invalid_proxy(monkeypatch, caplo
             "access-token",
             "account-123",
             allow_direct_egress=True,
+            codex_lb_account_id=None,
         )
 
     assert exc_info.value.status_code == 502

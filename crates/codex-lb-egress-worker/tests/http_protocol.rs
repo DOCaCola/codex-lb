@@ -106,6 +106,7 @@ fn sse_request(
         timeout_ms: Some(2_000),
         connect_timeout_ms: Some(2_000),
         proxy_url: None,
+        account_id: Some("account-a".to_owned()),
         sse: Some(NativeSseOptions {
             idle_timeout_ms,
             max_event_bytes,
@@ -182,6 +183,7 @@ async fn gzip_response_relay_crosses_native_helper_boundary() {
             timeout_ms: Some(2_000),
             connect_timeout_ms: Some(2_000),
             proxy_url: None,
+            account_id: Some("account-a".to_owned()),
             sse: None,
         }),
     )
@@ -290,6 +292,7 @@ async fn request_without_accept_encoding_reaches_origin_without_accept_encoding(
             timeout_ms: Some(2_000),
             connect_timeout_ms: Some(2_000),
             proxy_url: None,
+            account_id: Some("account-a".to_owned()),
             sse: None,
         }),
     )
@@ -657,6 +660,7 @@ async fn framed_request_bodies_reach_origin_byte_exact() {
             timeout_ms: Some(2_000),
             connect_timeout_ms: Some(2_000),
             proxy_url: None,
+            account_id: Some("account-a".to_owned()),
             sse: None,
         });
         frames.extend(command_frame(&command, body));

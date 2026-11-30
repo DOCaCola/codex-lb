@@ -1189,7 +1189,10 @@ async def test_backend_files_routed_transport_failover(async_client, monkeypatch
 
     async def route(self, account, **kwargs):
         return ResolvedUpstreamRoute(
-            "pool", "files-pool", ResolvedProxyEndpoint(f"timeout-{account.id}", "http", "proxy.invalid", 8080)
+            "pool",
+            "files-pool",
+            ResolvedProxyEndpoint(f"timeout-{account.id}", "http", "proxy.invalid", 8080),
+            account.id,
         )
 
     async def fresh(self, account, **kwargs):
@@ -1262,7 +1265,10 @@ async def test_backend_files_late_finalize_connect_failure_stays_with_first_acco
 
     async def route(self, account, **kwargs):
         return ResolvedUpstreamRoute(
-            "pool", "files-pool", ResolvedProxyEndpoint(f"timeout-{account.id}", "http", "proxy.invalid", 8080)
+            "pool",
+            "files-pool",
+            ResolvedProxyEndpoint(f"timeout-{account.id}", "http", "proxy.invalid", 8080),
+            account.id,
         )
 
     async def fresh(self, account, **kwargs):

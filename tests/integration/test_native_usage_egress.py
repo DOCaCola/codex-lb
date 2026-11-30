@@ -65,6 +65,7 @@ async def _fetch(url: str, *, retries: int = 0, timeout: float = 2.0):
         max_retries=retries,
         timeout_seconds=timeout,
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
 
 
@@ -134,6 +135,7 @@ async def test_native_usage_matches_python_payload_and_error_mapping(
                         timeout_seconds=2,
                         allow_direct_egress=True,
                         client=client,
+                        codex_lb_account_id=None,
                     )
                 ).model_dump()
             except usage.UsageFetchError as exc:

@@ -8,6 +8,7 @@ use tokio::task::{AbortHandle, JoinSet};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::http::{ClientKey, ClientPool, classify_error, error_chain_detail, execute_request};
+use crate::roots::NativeRoots;
 use crate::websocket::{
     WebSocketCommand, emit_websocket_error, emit_websocket_setup_error, execute_websocket,
 };
@@ -72,7 +73,8 @@ pub async fn run_stdio() -> Result<(), RequestError> {
 
     let output = crate::output::stdout();
     let active: ActiveRequests = Arc::new(Mutex::new(HashMap::new()));
-    let mut clients = ClientPool::default();
+    let roots = Arc::new(NativeRoots::load());
+    let mut clients = ClientPool::new(roots.clone());
     let mut tasks = JoinSet::new();
     let mut frames = spawn_command_reader();
     let mut handshake_complete = false;
@@ -146,6 +148,7 @@ pub async fn run_stdio() -> Result<(), RequestError> {
                             continue;
                         }
                         let key = ClientKey {
+                            account_id: request.account_id.clone(),
                             proxy_url: request.proxy_url.clone(),
                             connect_timeout_ms: request.connect_timeout_ms,
                             decode_response: request
@@ -237,10 +240,12 @@ pub async fn run_stdio() -> Result<(), RequestError> {
                         let task_output = output.clone();
                         let task_active = active.clone();
                         let task_request_id = request_id.clone();
+                        let task_roots = roots.clone();
                         let abort = tasks.spawn(async move {
                             let _ = start_rx.await;
                             if let Err(error) =
-                                execute_websocket(request, command_rx, &task_output).await
+                                execute_websocket(request, command_rx, &task_output, &task_roots)
+                                    .await
                             {
                                 let _ = emit_websocket_error(
                                     &task_output,
@@ -428,7 +433,7 @@ async fn emit_error(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Once;
+    use std::sync::{Arc, Once};
 
     use futures_util::SinkExt;
     use futures_util::StreamExt;
@@ -444,6 +449,7 @@ mod tests {
     };
     use codex_lb_protocol::NativeWebSocketRequest;
 
+    use crate::roots::NativeRoots;
     use crate::websocket::{connect_native_websocket, native_websocket_config};
 
     static INSTALL_PROVIDER: Once = Once::new();
@@ -459,8 +465,9 @@ mod tests {
     #[test]
     fn compatible_requests_share_one_client_pool_entry() {
         install_provider();
-        let mut pool = ClientPool::default();
+        let mut pool = ClientPool::new(Arc::new(NativeRoots::load()));
         let key = ClientKey {
+            account_id: Some("account-a".to_owned()),
             proxy_url: None,
             connect_timeout_ms: Some(10_000),
             decode_response: true,
@@ -475,8 +482,9 @@ mod tests {
     #[test]
     fn response_decode_policy_partitions_client_pool_entries() {
         install_provider();
-        let mut pool = ClientPool::default();
+        let mut pool = ClientPool::new(Arc::new(NativeRoots::load()));
         let decoding = ClientKey {
+            account_id: Some("account-a".to_owned()),
             proxy_url: None,
             connect_timeout_ms: Some(10_000),
             decode_response: true,
@@ -496,22 +504,49 @@ mod tests {
     #[test]
     fn connector_policy_partitions_client_pool_entries() {
         install_provider();
-        let mut pool = ClientPool::default();
+        let mut pool = ClientPool::new(Arc::new(NativeRoots::load()));
         let direct = ClientKey {
+            account_id: Some("account-a".to_owned()),
             proxy_url: None,
             connect_timeout_ms: Some(10_000),
             decode_response: true,
         };
         let proxied = ClientKey {
             proxy_url: Some("http://127.0.0.1:18080".to_owned()),
-            connect_timeout_ms: Some(10_000),
-            decode_response: true,
+            ..direct.clone()
         };
 
         pool.get(&direct).expect("direct client");
         pool.get(&proxied).expect("proxied client");
 
         assert_eq!(pool.clients.len(), 2);
+    }
+
+    #[test]
+    fn accounts_partition_client_pool_entries() {
+        install_provider();
+        let mut pool = ClientPool::new(Arc::new(NativeRoots::load()));
+        let account_a = ClientKey {
+            account_id: Some("account-a".to_owned()),
+            proxy_url: None,
+            connect_timeout_ms: Some(10_000),
+            decode_response: true,
+        };
+        let account_b = ClientKey {
+            account_id: Some("account-b".to_owned()),
+            ..account_a.clone()
+        };
+        let no_account = ClientKey {
+            account_id: None,
+            ..account_a.clone()
+        };
+
+        pool.get(&account_a).expect("account A client");
+        pool.get(&account_b).expect("account B client");
+        pool.get(&no_account).expect("accountless client");
+        pool.get(&account_a).expect("reused account A client");
+
+        assert_eq!(pool.clients.len(), 3);
     }
 
     #[test]
@@ -590,7 +625,7 @@ mod tests {
             proxy_url: None,
             interpret_responses: false,
         };
-        let (mut websocket, response) = connect_native_websocket(&request)
+        let (mut websocket, response) = connect_native_websocket(&request, &NativeRoots::load())
             .await
             .expect("connect native websocket");
 

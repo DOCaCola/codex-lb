@@ -5311,6 +5311,7 @@ class _WebSocketMixin:
                 access_token,
                 account_id,
                 optional_kwargs={
+                    "codex_lb_account_id": account.id,
                     "route": route,
                     "allow_direct_egress": route is None,
                     "initial_request_text": request_state.request_text if request_state is not None else None,

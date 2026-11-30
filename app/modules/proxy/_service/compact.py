@@ -1166,6 +1166,7 @@ class _CompactMixin:
                                     "chatgpt_account_id": account_id,
                                     "synthesize_routing_hint": True,
                                     "cyber_access_program": cyber_access_program_for_account(target, payload.model),
+                                    "codex_lb_account_id": target.id,
                                     # ``target.id`` is the load-balancer account
                                     # id; ``account_id`` above is the wire one.
                                     # The scope token hashes the LB id in both

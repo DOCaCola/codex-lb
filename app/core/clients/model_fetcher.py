@@ -133,6 +133,7 @@ async def fetch_models_for_plan(
     access_token: str,
     account_id: str | None,
     *,
+    codex_lb_account_id: str | None,
     route: ResolvedUpstreamRoute | None = None,
     codex_client: CodexClient | None = None,
     allow_direct_egress: bool = False,
@@ -186,6 +187,7 @@ async def fetch_models_for_plan(
                             method="GET",
                             url=url,
                             headers=headers,
+                            account_id=codex_lb_account_id,
                             timeout_seconds=_FETCH_TIMEOUT_SECONDS,
                             proxy_url=resolve_http_proxy_from_env(url),
                         )

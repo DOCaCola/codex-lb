@@ -139,7 +139,13 @@ async def _resolve_pool(
     ]
     if not endpoints:
         raise UpstreamProxyRouteError("pool_has_no_active_endpoints", account_id=account_id, pool_id=pool_id)
-    return ResolvedUpstreamRoute(mode=mode, pool_id=pool_id, endpoint=endpoints[0], fallbacks=tuple(endpoints[1:]))
+    return ResolvedUpstreamRoute(
+        mode=mode,
+        pool_id=pool_id,
+        endpoint=endpoints[0],
+        account_id=account_id,
+        fallbacks=tuple(endpoints[1:]),
+    )
 
 
 def _warn_plaintext_credentials_once(endpoint: ProxyEndpoint, scheme: str) -> None:

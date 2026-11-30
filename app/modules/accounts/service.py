@@ -318,6 +318,7 @@ class AccountsService:
             return await fetch_usage(
                 access_token=access_token,
                 account_id=account.chatgpt_account_id,
+                codex_lb_account_id=account.id,
                 route=route,
                 allow_direct_egress=route is None,
             )
@@ -337,6 +338,7 @@ class AccountsService:
             return await fetch_usage(
                 access_token=access_token,
                 account_id=account.chatgpt_account_id,
+                codex_lb_account_id=account.id,
                 route=retry_route,
                 allow_direct_egress=retry_route is None,
             )

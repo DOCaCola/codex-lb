@@ -27,6 +27,7 @@ def route_cache_ttl(monkeypatch):
 
 def _route(endpoint_id: str = "ep-1") -> ResolvedUpstreamRoute:
     return ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool-1",
         endpoint=ResolvedProxyEndpoint(id=endpoint_id, scheme="http", host="proxy.internal", port=8080),

@@ -387,6 +387,7 @@ class _WarmupMixin:
                     "route_trace": route_trace,
                     "chatgpt_account_id": account_header_id,
                     "cyber_access_program": cyber_access_program_for_account(live_account, payload.model),
+                    "codex_lb_account_id": live_account.id,
                 },
             )
             if route_trace.mode is not None:

@@ -295,6 +295,7 @@ class CodexClient:
                                 method=method,
                                 url=native_request.url,
                                 headers=native_request.headers,
+                                account_id=route.account_id,
                                 body=native_request.body,
                                 timeout_seconds=native_request.timeout_seconds,
                                 connect_timeout_seconds=native_request.connect_timeout_seconds,

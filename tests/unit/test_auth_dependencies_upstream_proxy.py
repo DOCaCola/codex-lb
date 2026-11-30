@@ -144,6 +144,7 @@ async def test_validate_codex_usage_identity_passes_resolved_route(monkeypatch: 
         state=SimpleNamespace(),
     )
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),
@@ -204,11 +205,13 @@ async def test_validate_codex_usage_identity_reresolves_route_for_workspace_acco
         state=SimpleNamespace(),
     )
     owner_route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="owner_pool",
         endpoint=ResolvedProxyEndpoint("owner_ep", "http", "owner-proxy.test", 8080),
     )
     workspace_route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="workspace_pool",
         endpoint=ResolvedProxyEndpoint("workspace_ep", "http", "workspace-proxy.test", 8080),
@@ -271,11 +274,13 @@ async def test_validate_codex_usage_identity_reresolves_route_for_limited_worksp
         state=SimpleNamespace(),
     )
     owner_route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="owner_pool",
         endpoint=ResolvedProxyEndpoint("owner_ep", "http", "owner-proxy.test", 8080),
     )
     workspace_route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="workspace_pool",
         endpoint=ResolvedProxyEndpoint("workspace_ep", "http", "workspace-proxy.test", 8080),
@@ -336,6 +341,7 @@ async def test_validate_codex_usage_identity_rejects_inactive_workspace_account(
         state=SimpleNamespace(),
     )
     owner_route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="owner_pool",
         endpoint=ResolvedProxyEndpoint("owner_ep", "http", "owner-proxy.test", 8080),

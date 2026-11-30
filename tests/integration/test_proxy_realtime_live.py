@@ -587,6 +587,7 @@ async def test_realtime_call_location_drives_supported_account_bound_sideband_ro
             return refreshed
 
     malicious_route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound_live_secret_mode",
         pool_id="pool_live_secret",
         endpoint=ResolvedProxyEndpoint(
@@ -851,6 +852,7 @@ async def test_realtime_sideband_failure_log_is_content_free(
     call_id = "rtc_private_failure"
     account_id = "acc_live_private_failure"
     malicious_route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound_failure_secret_mode",
         pool_id="pool_failure_secret",
         endpoint=ResolvedProxyEndpoint(

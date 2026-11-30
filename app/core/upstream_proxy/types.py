@@ -86,6 +86,9 @@ class ResolvedUpstreamRoute:
     mode: str
     pool_id: str
     endpoint: ResolvedProxyEndpoint
+    # codex-lb account this route was resolved for; None for service and
+    # bootstrap routes that act for no account.
+    account_id: str | None
     fallbacks: tuple[ResolvedProxyEndpoint, ...] = ()
 
     @property
@@ -101,4 +104,4 @@ class ResolvedUpstreamRoute:
         endpoint: ResolvedProxyEndpoint,
         fallbacks: tuple[ResolvedProxyEndpoint, ...],
     ) -> "ResolvedUpstreamRoute":
-        return ResolvedUpstreamRoute(self.mode, self.pool_id, endpoint, fallbacks)
+        return ResolvedUpstreamRoute(self.mode, self.pool_id, endpoint, self.account_id, fallbacks)

@@ -389,6 +389,7 @@ class _AutoFallbackCodexClient:
 @pytest.fixture
 def route() -> ResolvedUpstreamRoute:
     return ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),
@@ -1523,6 +1524,7 @@ async def test_responses_websocket_uses_codex_client_when_route_is_resolved(rout
         base_url="https://chatgpt.test/backend-api",
         route=route,
         codex_client=cast(Any, client),
+        codex_lb_account_id=None,
     )
 
     await websocket.send_text('{"type":"response.create"}')
@@ -1564,6 +1566,7 @@ async def test_responses_websocket_preserves_routed_process_network_failures(
             base_url="https://chatgpt.test/backend-api",
             route=route,
             codex_client=client,
+            codex_lb_account_id=None,
         )
 
     error = exc_info.value.payload["error"]
@@ -1587,6 +1590,7 @@ async def test_responses_websocket_keeps_missing_proxy_hostname_endpoint_scoped(
             base_url="https://chatgpt.test/backend-api",
             route=route,
             codex_client=client,
+            codex_lb_account_id=None,
         )
 
     error = exc_info.value.payload["error"]
@@ -1607,6 +1611,7 @@ async def test_responses_websocket_receive_errors_do_not_expose_proxy_credential
         base_url="https://chatgpt.test/backend-api",
         route=route,
         codex_client=cast(Any, client),
+        codex_lb_account_id=None,
     )
 
     message = await websocket.receive()
@@ -1633,6 +1638,7 @@ async def test_responses_websocket_send_errors_do_not_expose_proxy_credentials(
         base_url="https://chatgpt.test/backend-api",
         route=route,
         codex_client=cast(Any, client),
+        codex_lb_account_id=None,
     )
 
     with pytest.raises(RuntimeError) as exc_info:
@@ -1677,6 +1683,7 @@ async def test_responses_websocket_post_connect_network_failures_preserve_safe_c
         base_url="https://chatgpt.test/backend-api",
         route=route,
         codex_client=cast(Any, client),
+        codex_lb_account_id=None,
     )
 
     with pytest.raises(UpstreamWebSocketTransportError) as exc_info:

@@ -7,6 +7,7 @@
 
 mod http;
 mod output;
+mod roots;
 mod runtime;
 mod sse;
 mod websocket;

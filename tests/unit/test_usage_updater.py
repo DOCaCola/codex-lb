@@ -928,6 +928,7 @@ def _make_account(account_id: str, chatgpt_account_id: str, email: str = "a@exam
 
 def _route() -> ResolvedUpstreamRoute:
     return ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),

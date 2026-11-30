@@ -119,12 +119,14 @@ async def test_direct_websocket_connect_egress_uses_selected_installation_metada
         route: object,
         allow_direct_egress: bool,
         initial_request_text: str | None,
+        codex_lb_account_id: str,
         routing_hint: tuple[str, str | None] | None = None,
     ) -> object:
         assert initial_request_text is None
         captured["headers"] = dict(headers)
         captured["access_token"] = access_token
         captured["account_id"] = account_id
+        captured["codex_lb_account_id"] = codex_lb_account_id
         captured["route"] = route
         captured["allow_direct_egress"] = allow_direct_egress
         captured["routing_hint"] = routing_hint
@@ -146,6 +148,7 @@ async def test_direct_websocket_connect_egress_uses_selected_installation_metada
     account = cast(
         Any,
         SimpleNamespace(
+            id="acct-local",
             access_token_encrypted=service._encryptor.encrypt("access-token"),
             chatgpt_account_id="account-123",
             codex_installation_id="account-installation",
@@ -163,6 +166,7 @@ async def test_direct_websocket_connect_egress_uses_selected_installation_metada
     assert upstream is expected_upstream
     assert captured["access_token"] == "access-token"
     assert captured["account_id"] == "account-123"
+    assert captured["codex_lb_account_id"] == "acct-local"
     assert captured["route"] is None
     assert captured["allow_direct_egress"] is True
     assert captured["routing_hint"] is None

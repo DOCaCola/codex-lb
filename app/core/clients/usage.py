@@ -83,6 +83,7 @@ async def fetch_usage(
     *,
     access_token: str,
     account_id: str | None,
+    codex_lb_account_id: str | None,
     base_url: str | None = None,
     timeout_seconds: float | None = None,
     max_retries: int | None = None,
@@ -124,6 +125,7 @@ async def fetch_usage(
                     client=native_client,
                     url=url,
                     headers=headers,
+                    codex_lb_account_id=codex_lb_account_id,
                     timeout_seconds=timeout_seconds or USAGE_FETCH_TIMEOUT_SECONDS,
                     retries=retries,
                 )
@@ -153,6 +155,7 @@ async def _fetch_usage_via_native(
     client: NativeEgressClient,
     url: str,
     headers: dict[str, str],
+    codex_lb_account_id: str | None,
     timeout_seconds: float,
     retries: int,
 ) -> UsagePayload:
@@ -166,6 +169,7 @@ async def _fetch_usage_via_native(
             "Accept-Encoding": aiohttp.ClientRequest.DEFAULT_HEADERS[aiohttp.hdrs.ACCEPT_ENCODING],
             **headers,
         },
+        account_id=codex_lb_account_id,
         timeout_seconds=timeout_seconds,
         proxy_url=resolve_http_proxy_from_env(url),
     )

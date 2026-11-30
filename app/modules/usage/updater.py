@@ -620,6 +620,7 @@ class UsageUpdater:
             payload = await fetch_usage(
                 access_token=access_token,
                 account_id=usage_account_id,
+                codex_lb_account_id=account.id,
                 route=route,
                 allow_direct_egress=route is None,
                 supports_luna_reserve=True,
@@ -654,6 +655,7 @@ class UsageUpdater:
                 payload = await fetch_usage(
                     access_token=access_token,
                     account_id=usage_account_id,
+                    codex_lb_account_id=account.id,
                     route=route,
                     allow_direct_egress=route is None,
                     supports_luna_reserve=True,

@@ -55,7 +55,7 @@ async def test_oversized_turn_uses_same_account_http_and_next_small_turn_uses_ws
     monkeypatch.setattr(ws_client, "_connect_upstream_websocket", connect)
     calls = []
     route = (
-        ResolvedUpstreamRoute("required", "pool", ResolvedProxyEndpoint("endpoint", "https", "proxy.test", 443))
+        ResolvedUpstreamRoute("required", "pool", ResolvedProxyEndpoint("endpoint", "https", "proxy.test", 443), None)
         if routed
         else None
     )
@@ -86,6 +86,7 @@ async def test_oversized_turn_uses_same_account_http_and_next_small_turn_uses_ws
         initial_request_text=text,
         allow_direct_egress=not routed,
         route=route,
+        codex_lb_account_id=None,
     )
     try:
         connect.assert_not_awaited()

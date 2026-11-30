@@ -16,6 +16,7 @@ pub const CAPABILITIES: &[&str] = &[
     "framed_payload_v1",
     "http",
     "http2_profile_v1",
+    "http_account_pools_v1",
     "http_compact_collect_v1",
     "http_compact_sse_v1",
     "http_sse_v1",
@@ -85,6 +86,12 @@ pub struct NativeRequest {
     pub timeout_ms: Option<u64>,
     pub connect_timeout_ms: Option<u64>,
     pub proxy_url: Option<String>,
+    /// codex-lb account the request acts for. With `http_account_pools_v1`,
+    /// requests for different accounts never share an upstream connection,
+    /// matching the one-account-per-process Codex client. Absent for requests
+    /// made on behalf of no account, such as an OAuth code exchange.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sse: Option<NativeSseOptions>,
 }

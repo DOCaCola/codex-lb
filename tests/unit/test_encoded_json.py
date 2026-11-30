@@ -218,6 +218,7 @@ async def test_http_handoff_sends_the_body_a_full_serialization_would_send(
         "account-id",
         initial_request_text=text,
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
     try:
         await transport.send_text(text)

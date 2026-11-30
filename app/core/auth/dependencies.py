@@ -646,6 +646,7 @@ async def validate_codex_usage_identity(request: Request) -> ApiKeyData | None:
         usage_payload = await fetch_usage(
             access_token=token,
             account_id=account_id,
+            codex_lb_account_id=local_account_id,
             route=route,
             allow_direct_egress=route is None,
         )

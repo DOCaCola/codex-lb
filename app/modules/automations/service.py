@@ -1227,6 +1227,7 @@ class AutomationsService:
                         route=route,
                         allow_direct_egress=route is None,
                         cyber_access_program=cyber_access_program_for_account(account, ping_request.model),
+                        codex_lb_account_id=account.id,
                     ),
                     timeout=_automation_compact_request_timeout_seconds(run),
                 )

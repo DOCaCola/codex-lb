@@ -1837,6 +1837,7 @@ async def test_codex_realtime_call_failure_request_log_is_content_free_for_publi
     malicious_bridge_stage = "private_call_create_bridge"
     malicious_sdp = b"v=0\r\na=ice-pwd:private-sdp-credential-secret\r\n"
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode=malicious_route_mode,
         pool_id=malicious_pool_id,
         endpoint=ResolvedProxyEndpoint(

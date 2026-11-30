@@ -256,6 +256,7 @@ async def test_fetch_usage_retries_and_returns_payload(usage_server):
         timeout_seconds=2.0,
         client=cast(Any, client),
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
     assert data.plan_type == "plus"
     assert state.calls == 2
@@ -272,7 +273,10 @@ async def test_reserve_capability_reaches_each_egress(usage_server, monkeypatch,
     codex = StubCodexClient()
     monkeypatch.setattr("app.core.clients.usage.discover_native_egress_client", lambda: native)
     route = ResolvedUpstreamRoute(
-        mode="account_bound", pool_id="pool", endpoint=ResolvedProxyEndpoint("endpoint", "http", "proxy.test", 8080)
+        account_id=None,
+        mode="account_bound",
+        pool_id="pool",
+        endpoint=ResolvedProxyEndpoint("endpoint", "http", "proxy.test", 8080),
     )
     await fetch_usage(
         access_token="token",
@@ -283,6 +287,7 @@ async def test_reserve_capability_reaches_each_egress(usage_server, monkeypatch,
         route=route if egress == "proxy" else None,
         codex_client=cast(Any, codex),
         allow_direct_egress=egress != "proxy",
+        codex_lb_account_id=None,
     )
     if egress == "direct":
         assert state.reserve_capability == "1"
@@ -309,6 +314,7 @@ async def test_fetch_usage_prefers_native_direct_egress(
         max_retries=0,
         timeout_seconds=timeout_seconds,
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
 
     assert data.plan_type == "plus"
@@ -339,6 +345,7 @@ async def test_fetch_usage_explicit_retry_client_bypasses_native_discovery(
         max_retries=0,
         client=cast(Any, client),
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
 
     assert data.plan_type == "plus"
@@ -362,6 +369,7 @@ async def test_fetch_usage_direct_egress_gate_runs_before_native_discovery(
             access_token="access-token",
             account_id=None,
             base_url="http://usage.test",
+            codex_lb_account_id=None,
         )
 
     assert discovered is False
@@ -388,6 +396,7 @@ async def test_fetch_usage_initial_native_unavailable_falls_back_to_python(
         base_url="http://usage.test",
         max_retries=2,
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
 
     assert data.plan_type == "plus"
@@ -427,6 +436,7 @@ async def test_fetch_usage_later_native_unavailable_is_terminal(
             base_url="http://usage.test",
             max_retries=2,
             allow_direct_egress=True,
+            codex_lb_account_id=None,
         )
 
     assert exc_info.value.status_code == 0
@@ -459,6 +469,7 @@ async def test_fetch_usage_native_transport_retries_use_exponential_retry_delays
         base_url="http://usage.test",
         max_retries=2,
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
 
     assert data.plan_type == "plus"
@@ -486,6 +497,7 @@ async def test_fetch_usage_native_protocol_error_does_not_retry(
             base_url="http://usage.test",
             max_retries=2,
             allow_direct_egress=True,
+            codex_lb_account_id=None,
         )
 
     assert exc_info.value.status_code == 0
@@ -517,6 +529,7 @@ async def test_fetch_usage_native_retry_status_closes_without_reading_body(
         base_url="http://usage.test",
         max_retries=1,
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
 
     assert data.plan_type == "plus"
@@ -549,6 +562,7 @@ async def test_fetch_usage_native_error_body_matches_python_safe_json_semantics(
             base_url="http://usage.test",
             max_retries=0,
             allow_direct_egress=True,
+            codex_lb_account_id=None,
         )
 
     assert exc_info.value.status_code == 503
@@ -584,6 +598,7 @@ async def test_fetch_usage_native_body_failure_is_not_retried_or_fallen_back(
             base_url="http://usage.test",
             max_retries=2,
             allow_direct_egress=True,
+            codex_lb_account_id=None,
         )
 
     assert exc_info.value.status_code == 0
@@ -607,6 +622,7 @@ async def test_fetch_usage_native_cancellation_closes_response_without_helper_sh
             base_url="http://usage.test",
             max_retries=2,
             allow_direct_egress=True,
+            codex_lb_account_id=None,
         )
 
     assert len(native.requests) == 1
@@ -617,6 +633,7 @@ async def test_fetch_usage_native_cancellation_closes_response_without_helper_sh
 @pytest.mark.asyncio
 async def test_fetch_usage_uses_resolved_codex_route(monkeypatch: pytest.MonkeyPatch) -> None:
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),
@@ -636,6 +653,7 @@ async def test_fetch_usage_uses_resolved_codex_route(monkeypatch: pytest.MonkeyP
         route=route,
         codex_client=cast(Any, client),
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
 
     assert data.plan_type == "plus"
@@ -676,6 +694,7 @@ async def test_consume_rate_limit_reset_credit_posts_payload_direct() -> None:
 @pytest.mark.asyncio
 async def test_consume_rate_limit_reset_credit_uses_resolved_codex_route() -> None:
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),
@@ -714,6 +733,7 @@ async def test_fetch_usage_retries_resolved_codex_route_retryable_status(monkeyp
 
     monkeypatch.setattr("app.core.clients.usage.asyncio.sleep", no_sleep)
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),
@@ -734,6 +754,7 @@ async def test_fetch_usage_retries_resolved_codex_route_retryable_status(monkeyp
         route=route,
         codex_client=cast(Any, client),
         allow_direct_egress=True,
+        codex_lb_account_id=None,
     )
 
     assert data.plan_type == "plus"
@@ -754,6 +775,7 @@ async def test_fetch_usage_raises_after_retries(failing_usage_server):
             timeout_seconds=1.0,
             client=cast(Any, client),
             allow_direct_egress=True,
+            codex_lb_account_id=None,
         )
     exc = excinfo.value
     assert isinstance(exc, UsageFetchError)
@@ -786,6 +808,7 @@ async def test_fetch_usage_preserves_error_code():
             timeout_seconds=1.0,
             client=cast(Any, client),
             allow_direct_egress=True,
+            codex_lb_account_id=None,
         )
 
     exc = excinfo.value

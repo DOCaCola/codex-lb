@@ -617,6 +617,7 @@ class QuotaWarmupService:
             access_token,
             upstream_account_id,
             raise_for_status=True,
+            codex_lb_account_id=account.id,
             # The probe's own live signals must not pre-write fresh usage
             # rows: _record_warmup_effect measures the post-probe window via
             # its controlled refresh, which would otherwise skip as fresh

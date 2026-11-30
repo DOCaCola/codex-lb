@@ -7824,7 +7824,9 @@ async def test_http_provider_413_is_terminal_context_overflow(monkeypatch, raise
     response.status = 413
     session = _SseSession(response)
     route = (
-        ResolvedUpstreamRoute("account_bound", "pool", ResolvedProxyEndpoint("endpoint", "https", "proxy.test", 443))
+        ResolvedUpstreamRoute(
+            "account_bound", "pool", ResolvedProxyEndpoint("endpoint", "https", "proxy.test", 443), None
+        )
         if routed
         else None
     )
@@ -9246,6 +9248,7 @@ async def test_stream_responses_routed_http_tls_connect_failure_is_not_retryable
         lambda **kwargs: completions.append(dict(kwargs)),
     )
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_tls",
         endpoint=ResolvedProxyEndpoint("ep_tls", "http", "proxy.test", 8080),
@@ -9592,6 +9595,7 @@ async def test_stream_responses_direct_http_prefers_native_egress(monkeypatch: p
             session=cast(proxy_module.aiohttp.ClientSession, session),
             native_egress_client=cast(Any, native_client),
             upstream_stream_transport_override="http",
+            codex_lb_account_id="acct_lb",
         )
     ]
 
@@ -9601,6 +9605,7 @@ async def test_stream_responses_direct_http_prefers_native_egress(monkeypatch: p
     assert len(native_client.calls) == 1
     native_request = native_client.calls[0]
     assert getattr(native_request, "method") == "POST"
+    assert getattr(native_request, "account_id") == "acct_lb"
     assert getattr(native_request, "url") == "https://chatgpt.com/backend-api/codex/responses"
     assert json.loads(zstandard.ZstdDecompressor().decompress(getattr(native_request, "body"))) == payload.to_payload()
     assert getattr(native_request, "headers")["Content-Encoding"] == "zstd"
@@ -13368,6 +13373,7 @@ async def test_compact_responses_preserves_stream_event_too_large_from_routed_ss
     monkeypatch.setattr(proxy_module, "_maybe_log_upstream_request_complete", lambda **kwargs: None)
 
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_compact",
         endpoint=ResolvedProxyEndpoint("ep_compact", "http", "proxy.test", 8080),
@@ -41135,6 +41141,7 @@ async def test_stream_early_route_failure_logs_resolved_route_metadata(monkeypat
     service = proxy_service.ProxyService(_repo_factory(request_logs))
     account = _make_account("acc_stream_early_route_failure")
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),
@@ -41184,6 +41191,7 @@ async def test_transcribe_persists_conversation_id_and_resolved_route_metadata(m
     service = proxy_service.ProxyService(_repo_factory(request_logs))
     account = _make_account("acc_transcribe_early_route_failure")
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),
@@ -48445,6 +48453,7 @@ async def test_codex_control_failed_routed_call_logs_actual_fallback_endpoint(mo
     account = _make_account("acc_control_routed_error")
     fallback_endpoint = ResolvedProxyEndpoint("ep_control_b", "http", "fallback.proxy.test", 8081)
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_control",
         endpoint=ResolvedProxyEndpoint("ep_control_a", "http", "primary.proxy.test", 8080),

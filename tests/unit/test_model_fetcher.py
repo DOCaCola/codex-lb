@@ -116,7 +116,7 @@ async def test_fetch_models_for_plan_maps_read_timeout_to_model_fetch_error(monk
     monkeypatch.setattr("app.core.clients.model_fetcher.lease_http_session", lease_session)
 
     with pytest.raises(ModelFetchError) as exc_info:
-        await fetch_models_for_plan("access-token", "account-id", allow_direct_egress=True)
+        await fetch_models_for_plan("access-token", "account-id", allow_direct_egress=True, codex_lb_account_id=None)
 
     assert exc_info.value.status_code == 504
     assert exc_info.value.message == "Upstream models API timed out"
@@ -133,13 +133,16 @@ async def test_fetch_models_for_plan_uses_resolved_codex_route(monkeypatch: pyte
         lambda: _VersionCache(),
     )
     route = ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),
     )
     client = _CodexClient()
 
-    models = await fetch_models_for_plan("access-token", "account-id", route=route, codex_client=cast(Any, client))
+    models = await fetch_models_for_plan(
+        "access-token", "account-id", route=route, codex_client=cast(Any, client), codex_lb_account_id=None
+    )
 
     assert [model.slug for model in models] == ["gpt-5.2"]
     assert client.calls[0]["route"] is route
@@ -189,7 +192,7 @@ async def test_fetch_models_for_plan_direct_uses_codex_control_identity(monkeypa
     with pytest.raises(ModelFetchError):
         # The timeout response is intentional; headers are captured before its
         # JSON decoder raises so this test stays independent of model fixtures.
-        await fetch_models_for_plan("access-token", "account-id", allow_direct_egress=True)
+        await fetch_models_for_plan("access-token", "account-id", allow_direct_egress=True, codex_lb_account_id=None)
 
     headers = cast(dict[str, str], session.calls[0]["headers"])
     assert headers["Accept"] == "*/*"
@@ -220,6 +223,7 @@ async def test_fetch_models_for_plan_direct_prefers_native_egress(monkeypatch: p
         "account-id",
         allow_direct_egress=True,
         native_egress_client=cast(Any, client),
+        codex_lb_account_id=None,
     )
 
     assert [model.slug for model in models] == ["gpt-5.2"]
@@ -251,6 +255,7 @@ async def test_fetch_models_for_plan_falls_back_only_when_native_is_unavailable(
             "account-id",
             allow_direct_egress=True,
             native_egress_client=cast(Any, _NativeModelClient(unavailable=True)),
+            codex_lb_account_id=None,
         )
 
     assert len(session.calls) == 1

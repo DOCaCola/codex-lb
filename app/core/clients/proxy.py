@@ -4163,6 +4163,7 @@ async def _stream_responses_with_session(
                             method="POST",
                             url=url,
                             headers=current_headers,
+                            account_id=codex_lb_account_id,
                             body=request_body,
                             timeout_seconds=current_timeout.total or request_total_timeout,
                             connect_timeout_seconds=current_timeout.sock_connect,
@@ -4953,6 +4954,7 @@ async def compact_responses(
     synthesize_routing_hint: bool = False,
     thread_cache_identity: ThreadCacheIdentity | None = None,
     cyber_access_program: str | None = None,
+    codex_lb_account_id: str | None = None,
 ) -> CompactResponsePayload:
     async with lease_http_session(session) as client_session:
 
@@ -4971,6 +4973,7 @@ async def compact_responses(
                 synthesize_routing_hint=synthesize_routing_hint,
                 thread_cache_identity=thread_cache_identity,
                 cyber_access_program=cyber_access_program,
+                codex_lb_account_id=codex_lb_account_id,
             )
 
         try:
@@ -5002,6 +5005,7 @@ class _CompactCommandTransport:
     synthesize_routing_hint: bool = False
     thread_cache_identity: ThreadCacheIdentity | None = None
     cyber_access_program: str | None = None
+    codex_lb_account_id: str | None = None
 
     async def execute(self) -> CompactResponsePayload:
         settings = with_dashboard_overrides(get_settings())
@@ -5132,6 +5136,7 @@ class _CompactCommandTransport:
                             method="POST",
                             url=url,
                             headers=upstream_headers,
+                            account_id=self.codex_lb_account_id,
                             body=request_body,
                             timeout_seconds=compact_timeout_seconds,
                             connect_timeout_seconds=effective_connect_timeout,

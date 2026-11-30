@@ -71,6 +71,7 @@ class _StubAuthManager:
 
 def _route() -> ResolvedUpstreamRoute:
     return ResolvedUpstreamRoute(
+        account_id=None,
         mode="account_bound",
         pool_id="pool_1",
         endpoint=ResolvedProxyEndpoint("ep_1", "http", "proxy.test", 8080),
@@ -100,7 +101,9 @@ async def test_fetch_models_for_plan_marks_transport_errors(monkeypatch: pytest.
     )
 
     with pytest.raises(model_fetcher_module.ModelFetchError) as excinfo:
-        await model_fetcher_module.fetch_models_for_plan("access-token", "account-1", allow_direct_egress=True)
+        await model_fetcher_module.fetch_models_for_plan(
+            "access-token", "account-1", allow_direct_egress=True, codex_lb_account_id=None
+        )
 
     exc = excinfo.value
     assert exc.status_code == 0
@@ -265,6 +268,7 @@ async def test_fetch_models_with_transport_recovery_passes_resolved_route(
     fetch_models_for_plan.assert_awaited_once_with(
         "access-token",
         "chatgpt-account-1",
+        codex_lb_account_id="account-1",
         route=route,
         allow_direct_egress=False,
     )

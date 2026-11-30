@@ -85,6 +85,18 @@ async def _finish_chunks(writer: asyncio.StreamWriter) -> None:
     await writer.drain()
 
 
+def _refused_local_port() -> int:
+    """Return a loopback port with no socket bound to it.
+
+    The port must be released, not merely left unlistened: Linux refuses a
+    connection to a bound socket that is not listening, but macOS and the BSDs
+    silently drop it, which turns a refused connect into a connect timeout.
+    """
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
 @asynccontextmanager
 async def _serve_http(handler: _HttpHandler) -> AsyncGenerator[str]:
     connections: set[asyncio.StreamWriter] = set()
@@ -178,6 +190,7 @@ def _stream(
     session = _UnexpectedPythonSession()
     route = (
         ResolvedUpstreamRoute(
+            account_id=None,
             mode="account_bound",
             pool_id="sse-probe",
             endpoint=ResolvedProxyEndpoint("sse-proxy", "http", "127.0.0.1", urlsplit(base_url).port or 80),
@@ -647,44 +660,41 @@ async def test_routed_native_selection_stops_after_response_head(
         await _finish_chunks(writer)
 
     async with _serve_http(selected_handler) as selected_url, _serve_http(replay_handler) as replay_url:
-        with socket.socket() as unavailable:
-            # Reserve a non-listening port: a deterministic refused connection
-            # proves pre-dispatch fallback without relying on external hosts.
-            unavailable.bind(("127.0.0.1", 0))
-            dead_port = unavailable.getsockname()[1]
-            for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
-                monkeypatch.setenv(name, f"http://127.0.0.1:{dead_port}")
-            monkeypatch.setenv("NO_PROXY", "*")
-            monkeypatch.setenv("no_proxy", "*")
-            route = ResolvedUpstreamRoute(
-                mode="account_bound",
-                pool_id="fallback-pool",
-                endpoint=ResolvedProxyEndpoint("refused", "http", "127.0.0.1", dead_port),
-                fallbacks=(
-                    ResolvedProxyEndpoint("selected", "http", "127.0.0.1", urlsplit(selected_url).port or 80),
-                    ResolvedProxyEndpoint("no-replay", "http", "127.0.0.1", urlsplit(replay_url).port or 80),
+        dead_port = _refused_local_port()
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+            monkeypatch.setenv(name, f"http://127.0.0.1:{dead_port}")
+        monkeypatch.setenv("NO_PROXY", "*")
+        monkeypatch.setenv("no_proxy", "*")
+        route = ResolvedUpstreamRoute(
+            account_id=None,
+            mode="account_bound",
+            pool_id="fallback-pool",
+            endpoint=ResolvedProxyEndpoint("refused", "http", "127.0.0.1", dead_port),
+            fallbacks=(
+                ResolvedProxyEndpoint("selected", "http", "127.0.0.1", urlsplit(selected_url).port or 80),
+                ResolvedProxyEndpoint("no-replay", "http", "127.0.0.1", urlsplit(replay_url).port or 80),
+            ),
+        )
+        trace = proxy_module.UpstreamProxyRouteTrace()
+        with override_stream_timeouts(idle_timeout_seconds=0.15):
+            events = await asyncio.wait_for(
+                _collect(
+                    stream_responses(
+                        _request("selected-endpoint"),
+                        {},
+                        "test-access-token",
+                        "test-account",
+                        base_url="http://upstream.invalid",
+                        route=route,
+                        route_trace=trace,
+                        session=cast(aiohttp.ClientSession, session),
+                        upstream_stream_transport_override="http",
+                        suppress_live_usage=True,
+                        native_egress_client=native_worker,
+                    )
                 ),
+                timeout=3,
             )
-            trace = proxy_module.UpstreamProxyRouteTrace()
-            with override_stream_timeouts(idle_timeout_seconds=0.15):
-                events = await asyncio.wait_for(
-                    _collect(
-                        stream_responses(
-                            _request("selected-endpoint"),
-                            {},
-                            "test-access-token",
-                            "test-account",
-                            base_url="http://upstream.invalid",
-                            route=route,
-                            route_trace=trace,
-                            session=cast(aiohttp.ClientSession, session),
-                            upstream_stream_transport_override="http",
-                            suppress_live_usage=True,
-                            native_egress_client=native_worker,
-                        )
-                    ),
-                    timeout=3,
-                )
 
     assert len(accepted_heads) == 1
     assert accepted_heads[0].startswith(b"POST http://upstream.invalid/codex/responses ")
@@ -729,6 +739,7 @@ async def test_routed_missing_helper_uses_python_parser_on_resolved_proxy(
 
     async with _serve_http(handler) as proxy_url, aiohttp.ClientSession(trust_env=False) as session:
         route = ResolvedUpstreamRoute(
+            account_id=None,
             mode="account_bound",
             pool_id="python-fallback",
             endpoint=ResolvedProxyEndpoint("python-proxy", "http", "127.0.0.1", urlsplit(proxy_url).port or 80),
@@ -822,6 +833,7 @@ async def _compact(
     session = session if session is not None else cast(aiohttp.ClientSession, _UnexpectedPythonSession())
     route = selected_route or (
         ResolvedUpstreamRoute(
+            account_id=None,
             mode="account_bound",
             pool_id="compact-probe",
             endpoint=ResolvedProxyEndpoint("compact-proxy", "http", "127.0.0.1", urlsplit(base_url).port or 80),
@@ -1419,28 +1431,28 @@ async def test_native_compact_routed_fallback_keeps_metadata_and_never_replays_a
         await _finish_chunks(writer)
 
     async with _serve_http(selected) as selected_url, _serve_http(replay) as replay_url:
-        with socket.socket() as refused:
-            refused.bind(("127.0.0.1", 0))  # reserved port without a listener
-            route = ResolvedUpstreamRoute(
-                mode="account_bound",
-                pool_id="compact-fallback",
-                endpoint=ResolvedProxyEndpoint("refused", "http", "127.0.0.1", refused.getsockname()[1]),
-                fallbacks=(
-                    ResolvedProxyEndpoint("selected", "http", "127.0.0.1", urlsplit(selected_url).port or 80),
-                    ResolvedProxyEndpoint("replay", "http", "127.0.0.1", urlsplit(replay_url).port or 80),
-                ),
-            )
-            trace = proxy_module.UpstreamProxyRouteTrace()
-            request = _compact(
-                selected_url, native_worker, monkeypatch, routed=True, selected_route=route, route_trace=trace
-            )
-            if outcome == "complete":
-                assert (await request).id == "resp_compact"
-            else:
-                with pytest.raises(ProxyResponseError) as caught:
-                    await request
-                assert caught.value.failure_phase == "body_read"
-                assert not caught.value.retryable_same_contract
+        refused_port = _refused_local_port()
+        route = ResolvedUpstreamRoute(
+            account_id=None,
+            mode="account_bound",
+            pool_id="compact-fallback",
+            endpoint=ResolvedProxyEndpoint("refused", "http", "127.0.0.1", refused_port),
+            fallbacks=(
+                ResolvedProxyEndpoint("selected", "http", "127.0.0.1", urlsplit(selected_url).port or 80),
+                ResolvedProxyEndpoint("replay", "http", "127.0.0.1", urlsplit(replay_url).port or 80),
+            ),
+        )
+        trace = proxy_module.UpstreamProxyRouteTrace()
+        request = _compact(
+            selected_url, native_worker, monkeypatch, routed=True, selected_route=route, route_trace=trace
+        )
+        if outcome == "complete":
+            assert (await request).id == "resp_compact"
+        else:
+            with pytest.raises(ProxyResponseError) as caught:
+                await request
+            assert caught.value.failure_phase == "body_read"
+            assert not caught.value.retryable_same_contract
     assert len(accepted) == 1
     assert not replays
     assert trace == proxy_module.UpstreamProxyRouteTrace("account_bound", "compact-fallback", "selected", True)
@@ -1474,6 +1486,7 @@ async def test_native_stream_interpretation_matches_public_python_result(
     async def outcome(base_url: str, worker: SubprocessNativeEgressClient, session: aiohttp.ClientSession) -> list[str]:
         route = (
             ResolvedUpstreamRoute(
+                account_id=None,
                 mode="account_bound",
                 pool_id="stream-parity",
                 endpoint=ResolvedProxyEndpoint("stream-proxy", "http", "127.0.0.1", urlsplit(base_url).port or 80),
@@ -1608,6 +1621,7 @@ async def test_native_http_terminal_releases_upstream_without_python_cancel(
         session = _UnexpectedPythonSession()
         route = (
             ResolvedUpstreamRoute(
+                account_id=None,
                 mode="account_bound",
                 pool_id="terminal-parity",
                 endpoint=ResolvedProxyEndpoint("terminal-proxy", "http", "127.0.0.1", urlsplit(base_url).port or 80),

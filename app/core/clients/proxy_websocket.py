@@ -1347,6 +1347,7 @@ async def connect_responses_websocket(
     access_token: str,
     account_id: str | None,
     *,
+    codex_lb_account_id: str | None,
     base_url: str | None = None,
     route: ResolvedUpstreamRoute | None = None,
     codex_client: CodexClient | None = None,
@@ -1395,6 +1396,7 @@ async def connect_responses_websocket(
                 enforce_openai_sdk_contract=False,
                 synthesize_routing_hint=routing_hint is not None,
                 request_body_source=frame,
+                codex_lb_account_id=codex_lb_account_id,
             )
         ) as events:
             async for event in events:

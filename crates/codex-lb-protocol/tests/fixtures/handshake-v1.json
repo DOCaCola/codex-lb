@@ -12,6 +12,7 @@
       "framed_payload_v1",
       "http",
       "http2_profile_v1",
+      "http_account_pools_v1",
       "http_compact_collect_v1",
       "http_compact_sse_v1",
       "http_sse_v1",

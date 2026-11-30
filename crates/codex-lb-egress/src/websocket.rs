@@ -5,7 +5,7 @@ use base64::Engine as _;
 use codex_lb_protocol::{NativeEvent, NativeWebSocketRequest};
 use codex_lb_responses::stream::interpret_websocket;
 use futures_util::{SinkExt, StreamExt};
-use rustls::{ClientConfig, RootCertStore};
+use rustls::ClientConfig;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
@@ -28,6 +28,7 @@ use tungstenite::extensions::compression::deflate::DeflateConfig;
 use url::Url;
 
 use crate::http::{error_chain_has_invalid_certificate, variant_name};
+use crate::roots::NativeRoots;
 use crate::runtime::{Output, emit};
 
 pub(crate) trait AsyncIo: AsyncRead + AsyncWrite + Send + Unpin {}
@@ -88,13 +89,15 @@ pub(crate) async fn execute_websocket(
     request: NativeWebSocketRequest,
     mut commands: mpsc::Receiver<WebSocketCommand>,
     output: &Output,
+    roots: &NativeRoots,
 ) -> Result<(), NativeWebSocketFailure> {
     let request_id = request.request_id.clone();
     let connect_timeout = Duration::from_millis(request.connect_timeout_ms);
-    let connected = tokio::time::timeout(connect_timeout, connect_native_websocket(&request))
-        .await
-        .map_err(|_| NativeWebSocketFailure::Timeout)?
-        .map_err(NativeWebSocketFailure::Connect)?;
+    let connected =
+        tokio::time::timeout(connect_timeout, connect_native_websocket(&request, roots))
+            .await
+            .map_err(|_| NativeWebSocketFailure::Timeout)?
+            .map_err(NativeWebSocketFailure::Connect)?;
     let (mut websocket, response) = connected;
     let response_headers = websocket_headers(response.headers());
     emit(
@@ -285,6 +288,7 @@ pub(crate) async fn execute_websocket(
 
 pub(crate) async fn connect_native_websocket(
     native_request: &NativeWebSocketRequest,
+    roots: &NativeRoots,
 ) -> Result<(NativeWebSocket, WebSocketResponse), WebSocketError> {
     let mut request = native_request.url.as_str().into_client_request()?;
     for (name, value) in &native_request.headers {
@@ -309,7 +313,7 @@ pub(crate) async fn connect_native_websocket(
         })
         .ok_or(tokio_tungstenite::tungstenite::error::UrlError::UnsupportedUrlScheme)?;
 
-    let tls_config = native_tls_config()?;
+    let tls_config = native_tls_config(roots)?;
     let stream: Box<dyn AsyncIo> = match native_request.proxy_url.as_deref() {
         None => Box::new(TcpStream::connect(host_port(&host, port)).await?),
         Some(proxy_url) => {
@@ -351,18 +355,15 @@ pub(crate) fn native_websocket_config(max_message_bytes: usize) -> WebSocketConf
     config
 }
 
-fn native_tls_config() -> Result<Arc<ClientConfig>, WebSocketError> {
-    let certificates = rustls_native_certs::load_native_certs();
-    let mut roots = RootCertStore::empty();
-    roots.add_parsable_certificates(certificates.certs);
-    if roots.is_empty() {
+fn native_tls_config(roots: &NativeRoots) -> Result<Arc<ClientConfig>, WebSocketError> {
+    if roots.store().is_empty() {
         return Err(WebSocketError::Io(std::io::Error::other(
             "native certificate store is empty",
         )));
     }
     Ok(Arc::new(
         ClientConfig::builder()
-            .with_root_certificates(roots)
+            .with_root_certificates(roots.store().clone())
             .with_no_client_auth(),
     ))
 }

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import stat
 from pathlib import Path
@@ -61,6 +62,7 @@ print(json.dumps({
         "framed_payload_v1",
         "http",
         "http2_profile_v1",
+        "http_account_pools_v1",
         "http_compact_collect_v1",
         "http_compact_sse_v1",
         "http_sse_v1",
@@ -122,6 +124,7 @@ async def test_subprocess_native_egress_reuses_process_and_streams_response(tmp_
     _write_helper(helper, _echo_helper_source())
     client = SubprocessNativeEgressClient(helper)
     request = NativeEgressRequest(
+        account_id=None,
         method="POST",
         url="https://example.test/codex/one",
         headers={"accept": "text/event-stream"},
@@ -138,6 +141,7 @@ async def test_subprocess_native_egress_reuses_process_and_streams_response(tmp_
 
     second = await client.request(
         NativeEgressRequest(
+            account_id=None,
             method="POST",
             url="https://example.test/codex/two",
             headers={"accept": "text/event-stream"},
@@ -150,6 +154,42 @@ async def test_subprocess_native_egress_reuses_process_and_streams_response(tmp_
 
     await client.aclose()
     assert process.returncode is not None
+
+
+@pytest.mark.asyncio
+async def test_subprocess_native_egress_sends_the_request_account(tmp_path: Path) -> None:
+    helper = tmp_path / "native-helper"
+    _write_helper(
+        helper,
+        """#!/usr/bin/env python3
+import base64
+import json
+for command in commands():
+    request_id = command["request_id"]
+    print(json.dumps({
+        "type": "head",
+        "request_id": request_id,
+        "status": 200,
+        "http_version": "HTTP/2.0",
+        "headers": [],
+    }), flush=True)
+    print(json.dumps({
+        "type": "chunk",
+        "request_id": request_id,
+        "data": base64.b64encode(json.dumps(command["account_id"]).encode()).decode(),
+    }), flush=True)
+    print(json.dumps({"type": "end", "request_id": request_id}), flush=True)
+""",
+    )
+    client = SubprocessNativeEgressClient(helper)
+    try:
+        for account_id in ("acct_a", None):
+            response = await client.request(
+                NativeEgressRequest(method="GET", url="https://example.test", headers={}, account_id=account_id)
+            )
+            assert await response.read() == json.dumps(account_id).encode()
+    finally:
+        await client.aclose()
 
 
 @pytest.mark.asyncio
@@ -174,7 +214,7 @@ sys.stdin.read()
     client = SubprocessNativeEgressClient(helper)
 
     with pytest.raises(NativeEgressProtocolError, match="unsupported protocol version"):
-        await client.request(NativeEgressRequest(method="GET", url="https://example.test", headers={}))
+        await client.request(NativeEgressRequest(account_id=None, method="GET", url="https://example.test", headers={}))
 
     assert client._process is None
 
@@ -216,8 +256,10 @@ for command in commands():
     client = SubprocessNativeEgressClient(helper)
 
     left, right = await asyncio.gather(
-        client.request(NativeEgressRequest(method="GET", url="https://example.test/left", headers={})),
-        client.request(NativeEgressRequest(method="GET", url="https://example.test/right", headers={})),
+        client.request(NativeEgressRequest(account_id=None, method="GET", url="https://example.test/left", headers={})),
+        client.request(
+            NativeEgressRequest(account_id=None, method="GET", url="https://example.test/right", headers={})
+        ),
     )
     left_body, right_body = await asyncio.gather(left.read(), right.read())
 
@@ -254,11 +296,15 @@ for command in commands():
 """,
     )
     client = SubprocessNativeEgressClient(helper)
-    slow = await client.request(NativeEgressRequest(method="GET", url="https://example.test/slow", headers={}))
+    slow = await client.request(
+        NativeEgressRequest(account_id=None, method="GET", url="https://example.test/slow", headers={})
+    )
     process = client._process
 
     await asyncio.wait_for(slow.aclose(), timeout=2.0)
-    fast = await client.request(NativeEgressRequest(method="GET", url="https://example.test/fast", headers={}))
+    fast = await client.request(
+        NativeEgressRequest(account_id=None, method="GET", url="https://example.test/fast", headers={})
+    )
 
     assert await fast.read() == b"fast"
     assert client._process is process
@@ -304,15 +350,15 @@ for command in commands():
     client = SubprocessNativeEgressClient(helper)
 
     failures = await asyncio.gather(
-        client.request(NativeEgressRequest(method="POST", url="https://example.test/one", headers={})),
-        client.request(NativeEgressRequest(method="POST", url="https://example.test/two", headers={})),
+        client.request(NativeEgressRequest(account_id=None, method="POST", url="https://example.test/one", headers={})),
+        client.request(NativeEgressRequest(account_id=None, method="POST", url="https://example.test/two", headers={})),
         return_exceptions=True,
     )
     assert all(isinstance(result, NativeEgressError) for result in failures)
     old_generation = client._generation
 
     restarted = await client.request(
-        NativeEgressRequest(method="GET", url="https://example.test/restarted", headers={})
+        NativeEgressRequest(account_id=None, method="GET", url="https://example.test/restarted", headers={})
     )
 
     assert await restarted.read() == b"restarted"
@@ -326,7 +372,7 @@ async def test_subprocess_native_egress_rejects_missing_helper(tmp_path: Path) -
     client = SubprocessNativeEgressClient(tmp_path / "missing")
 
     with pytest.raises(NativeEgressUnavailable):
-        await client.request(NativeEgressRequest(method="GET", url="https://example.test", headers={}))
+        await client.request(NativeEgressRequest(account_id=None, method="GET", url="https://example.test", headers={}))
 
 
 @pytest.mark.asyncio
@@ -347,7 +393,7 @@ for command in commands():
     client = SubprocessNativeEgressClient(helper)
 
     with pytest.raises(NativeEgressProtocolError, match="head event"):
-        await client.request(NativeEgressRequest(method="GET", url="https://example.test", headers={}))
+        await client.request(NativeEgressRequest(account_id=None, method="GET", url="https://example.test", headers={}))
     await client.aclose()
 
 
@@ -373,7 +419,9 @@ for command in commands():
 """,
     )
     client = SubprocessNativeEgressClient(helper)
-    response = await client.request(NativeEgressRequest(method="GET", url="https://example.test", headers={}))
+    response = await client.request(
+        NativeEgressRequest(account_id=None, method="GET", url="https://example.test", headers={})
+    )
 
     assert await response.json() == {"error": {"code": "rate_limit_exceeded"}}
     assert await response.read() == b'{"error": {"code": "rate_limit_exceeded"}}'
@@ -402,7 +450,7 @@ for command in commands():
     client = SubprocessNativeEgressClient(helper)
 
     with pytest.raises(NativeEgressTransportError) as exc_info:
-        await client.request(NativeEgressRequest(method="GET", url="https://example.test", headers={}))
+        await client.request(NativeEgressRequest(account_id=None, method="GET", url="https://example.test", headers={}))
 
     assert exc_info.value.failure_phase == "connect"
     assert exc_info.value.retryable_same_contract is True
@@ -417,6 +465,7 @@ async def test_client_close_is_idempotent_and_prevents_restart(tmp_path: Path) -
     client = SubprocessNativeEgressClient(helper)
     response = await client.request(
         NativeEgressRequest(
+            account_id=None,
             method="GET",
             url="https://example.test/one",
             headers={"accept": "text/event-stream"},
@@ -432,6 +481,7 @@ async def test_client_close_is_idempotent_and_prevents_restart(tmp_path: Path) -
     with pytest.raises(NativeEgressUnavailable, match="closed"):
         await client.request(
             NativeEgressRequest(
+                account_id=None,
                 method="GET",
                 url="https://example.test/two",
                 headers={"accept": "text/event-stream"},
@@ -471,7 +521,9 @@ for command in commands():
     client = SubprocessNativeEgressClient(helper)
     try:
         response = await client.request(
-            NativeEgressRequest(method="POST", url="https://example.test/responses", headers={}, body=b"{}")
+            NativeEgressRequest(
+                account_id=None, method="POST", url="https://example.test/responses", headers={}, body=b"{}"
+            )
         )
         assert await asyncio.wait_for(response.read(), timeout=2.0) == b"".join(
             str(index).encode() + b"," for index in range(256)
@@ -517,11 +569,13 @@ for command in commands():
     )
     client = SubprocessNativeEgressClient(helper)
     stalled = await client.request(
-        NativeEgressRequest(method="GET", url="https://example.test/slow-consumer", headers={})
+        NativeEgressRequest(account_id=None, method="GET", url="https://example.test/slow-consumer", headers={})
     )
     await asyncio.sleep(0.05)
 
-    healthy = await client.request(NativeEgressRequest(method="GET", url="https://example.test/healthy", headers={}))
+    healthy = await client.request(
+        NativeEgressRequest(account_id=None, method="GET", url="https://example.test/healthy", headers={})
+    )
 
     assert await asyncio.wait_for(healthy.read(), timeout=2.0) == b"ok"
     with pytest.raises(NativeEgressTransportError, match="bounded event queue") as failure:
@@ -557,6 +611,7 @@ async def test_close_discovered_helper_awaits_process_and_clears_cache(
     assert client is not None
     response = await client.request(
         NativeEgressRequest(
+            account_id=None,
             method="GET",
             url="https://example.test/one",
             headers={"accept": "text/event-stream"},
@@ -1114,7 +1169,7 @@ async def test_native_sse_joins_fragments_and_yields_small_event_bursts(tmp_path
     client = SubprocessNativeEgressClient(helper)
     try:
         response = await client.request(
-            NativeEgressRequest("GET", "https://example.test", {}, sse=NativeSseOptions(1, 1024))
+            NativeEgressRequest("GET", "https://example.test", {}, None, sse=NativeSseOptions(1, 1024))
         )
         async with response:
             assert [block async for block in response.iter_sse_events()] == ["data: 한글\n\n", *blocks]
@@ -1144,7 +1199,7 @@ async def test_native_sse_failure_releases_owned_stream(
     client = SubprocessNativeEgressClient(helper)
     try:
         response = await client.request(
-            NativeEgressRequest("GET", "https://example.test", {}, sse=NativeSseOptions(1, 1024))
+            NativeEgressRequest("GET", "https://example.test", {}, None, sse=NativeSseOptions(1, 1024))
         )
         async with response, contextlib.aclosing(response.iter_sse_events()) as stream:
             with pytest.raises(error_type):
@@ -1166,6 +1221,7 @@ async def test_native_sse_failure_releases_owned_stream(
         "http_responses_completion_v1",
         "websocket_responses_routing_v1",
         "framed_payload_v1",
+        "http_account_pools_v1",
     ],
 )
 async def test_native_sse_capability_is_required_before_dispatch(tmp_path: Path, capability: str) -> None:
@@ -1177,7 +1233,9 @@ async def test_native_sse_capability_is_required_before_dispatch(tmp_path: Path,
     client = SubprocessNativeEgressClient(helper)
     try:
         with pytest.raises(NativeEgressProtocolError, match=capability):
-            await client.request(NativeEgressRequest("GET", "https://example.test", {}, sse=NativeSseOptions(1, 1024)))
+            await client.request(
+                NativeEgressRequest("GET", "https://example.test", {}, None, sse=NativeSseOptions(1, 1024))
+            )
         assert client._process is None
         assert not client._streams
     finally:
@@ -1214,6 +1272,7 @@ async def test_native_compact_rejects_broken_result_without_replay(
                 "POST",
                 "https://example.test",
                 {},
+                None,
                 sse=NativeSseOptions(1, 1024, True, True),
             )
         )
@@ -1244,7 +1303,7 @@ async def test_native_sse_options_are_validated_before_start(tmp_path: Path, opt
     client = SubprocessNativeEgressClient(helper)
     try:
         with pytest.raises(ValueError):
-            await client.request(NativeEgressRequest("GET", "https://example.test", {}, sse=options))
+            await client.request(NativeEgressRequest("GET", "https://example.test", {}, None, sse=options))
         assert client._process is None
         assert not client._streams
     finally:
@@ -1258,7 +1317,7 @@ async def test_native_sse_close_finishes_in_cancelled_scope(tmp_path: Path) -> N
     client = SubprocessNativeEgressClient(helper)
     try:
         response = await client.request(
-            NativeEgressRequest("GET", "https://example.test", {}, sse=NativeSseOptions(1, 1024))
+            NativeEgressRequest("GET", "https://example.test", {}, None, sse=NativeSseOptions(1, 1024))
         )
         with anyio.CancelScope() as scope:
             scope.cancel()
@@ -1297,7 +1356,7 @@ for command in commands():
     async def request() -> None:
         with anyio.CancelScope() as scope:
             scope_ready.set_result(scope)
-            await client.request(NativeEgressRequest("POST", "https://example.test", {}, timeout_seconds=None))
+            await client.request(NativeEgressRequest("POST", "https://example.test", {}, None, timeout_seconds=None))
 
     task = asyncio.create_task(request())
     try:
@@ -1543,7 +1602,9 @@ for command in commands():
 """,
     )
     client = SubprocessNativeEgressClient(helper)
-    response = await client.request(NativeEgressRequest(method="GET", url="https://example.test/burst", headers={}))
+    response = await client.request(
+        NativeEgressRequest(account_id=None, method="GET", url="https://example.test/burst", headers={})
+    )
     body = await asyncio.wait_for(response.read(), timeout=5.0)
     assert body == b"delta" * 2000
     await asyncio.wait_for(client.aclose(), timeout=2.0)
@@ -1579,7 +1640,9 @@ for command in commands():
 """,
     )
     client = SubprocessNativeEgressClient(helper)
-    response = await client.request(NativeEgressRequest(method="GET", url="https://example.test/exact", headers={}))
+    response = await client.request(
+        NativeEgressRequest(account_id=None, method="GET", url="https://example.test/exact", headers={})
+    )
     await asyncio.sleep(1.0)  # let the whole body queue up before the consumer reads
     body = await asyncio.wait_for(response.read(), timeout=10.0)
     assert len(body) == 16 * 1572096
@@ -1667,7 +1730,7 @@ async def test_interpreted_sse_rejects_invalid_metadata_without_replay(
     try:
         response = await client.request(
             NativeEgressRequest(
-                "GET", "https://example.test", {}, sse=NativeSseOptions(1, 1024, interpret_responses=True)
+                "GET", "https://example.test", {}, None, sse=NativeSseOptions(1, 1024, interpret_responses=True)
             )
         )
         with pytest.raises(NativeEgressProtocolError):

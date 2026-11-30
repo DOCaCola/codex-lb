@@ -31,6 +31,7 @@ _REQUIRED_NATIVE_CAPABILITIES = frozenset(
         "framed_payload_v1",
         "http",
         "http2_profile_v1",
+        "http_account_pools_v1",
         "http_compact_collect_v1",
         "http_compact_sse_v1",
         "http_sse_v1",
@@ -215,6 +216,11 @@ class NativeEgressRequest:
     method: str
     url: str
     headers: Mapping[str, str]
+    # codex-lb account the request acts for; None only for requests made on
+    # behalf of no account. The helper never lets two accounts share an
+    # upstream connection, so one connection fault cannot end another
+    # account's streams.
+    account_id: str | None
     body: bytes | None = None
     timeout_seconds: float | None = 60.0
     connect_timeout_seconds: float | None = None
@@ -839,6 +845,7 @@ class SubprocessNativeEgressClient:
                 else None
             ),
             "proxy_url": request.proxy_url,
+            "account_id": request.account_id,
             "sse": (
                 {
                     "idle_timeout_ms": max(1, round(request.sse.idle_timeout_seconds * 1000)),
