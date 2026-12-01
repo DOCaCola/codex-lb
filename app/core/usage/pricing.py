@@ -43,6 +43,15 @@ class ModelPrice:
     long_context_cache_write_input_per_1m: float | None = None
     priority_long_context_cache_write_input_per_1m: float | None = None
     flex_long_context_cache_write_input_per_1m: float | None = None
+    # Ultrafast list prices: a published multiple of Standard that replaces the Fast premium.
+    ultrafast_input_per_1m: float | None = None
+    ultrafast_output_per_1m: float | None = None
+    ultrafast_cached_input_per_1m: float | None = None
+    ultrafast_cache_write_input_per_1m: float | None = None
+    ultrafast_long_context_input_per_1m: float | None = None
+    ultrafast_long_context_output_per_1m: float | None = None
+    ultrafast_long_context_cached_input_per_1m: float | None = None
+    ultrafast_long_context_cache_write_input_per_1m: float | None = None
 
 
 @dataclass(frozen=True)
@@ -467,18 +476,13 @@ def get_pricing_for_model(
     return None
 
 
-def _uses_priority_tier(service_tier: str | None) -> bool:
-    normalized = _normalize_service_tier(service_tier)
-    if normalized is None:
-        return False
-    return normalized in {"priority", "fast"}
+# Service tiers billed at their own published rates; any other tier bills Standard.
+_RATE_TIERS = {"priority": "priority", "fast": "priority", "flex": "flex", "ultrafast": "ultrafast"}
 
 
-def _uses_flex_tier(service_tier: str | None) -> bool:
+def _rate_tier(service_tier: str | None) -> str | None:
     normalized = _normalize_service_tier(service_tier)
-    if normalized is None:
-        return False
-    return normalized == "flex"
+    return _RATE_TIERS.get(normalized) if normalized is not None else None
 
 
 def _normalize_service_tier(service_tier: str | None) -> str | None:
@@ -493,11 +497,13 @@ def _effective_rates(
     price: ModelPrice,
     *,
     service_tier: str | None,
-) -> tuple[float, float, float, float]:
-    """Return (input, cached, output, cache-write) rates.
+) -> tuple[float, float, float, float] | None:
+    """Return (input, cached, output, cache-write) rates, or None when the tier's price is unpublished.
 
     A tier without a published cache-write price bills writes as that tier's
-    ordinary input: the catalog then makes no surcharge claim.
+    ordinary input: the catalog then makes no surcharge claim. Ultrafast costs a
+    multiple of Standard, so an Ultrafast request on a model without Ultrafast
+    prices for its context band stays unpriced until the catalog publishes them.
     """
     is_long_context = (
         price.long_context_threshold_tokens is not None
@@ -511,23 +517,39 @@ def _effective_rates(
     cached_rate = price.cached_input_per_1m if price.cached_input_per_1m is not None else input_rate
     output_rate = price.output_per_1m
     write_rate = price.cache_write_input_per_1m if price.cache_write_input_per_1m is not None else input_rate
+    tier = _rate_tier(service_tier)
 
-    if is_long_context:
-        tier = "priority" if _uses_priority_tier(service_tier) else "flex" if _uses_flex_tier(service_tier) else None
-        if tier is not None:
-            long_input = getattr(price, f"{tier}_long_context_input_per_1m")
-            long_output = getattr(price, f"{tier}_long_context_output_per_1m")
-            long_cached = getattr(price, f"{tier}_long_context_cached_input_per_1m")
-            long_write = getattr(price, f"{tier}_long_context_cache_write_input_per_1m")
-            if long_input is not None and long_output is not None:
-                return (
-                    long_input,
-                    long_cached if long_cached is not None else long_input,
-                    long_output,
-                    long_write if long_write is not None else long_input,
-                )
+    if is_long_context and tier is not None:
+        long_input = getattr(price, f"{tier}_long_context_input_per_1m")
+        long_output = getattr(price, f"{tier}_long_context_output_per_1m")
+        long_cached = getattr(price, f"{tier}_long_context_cached_input_per_1m")
+        long_write = getattr(price, f"{tier}_long_context_cache_write_input_per_1m")
+        if long_input is not None and long_output is not None:
+            return (
+                long_input,
+                long_cached if long_cached is not None else long_input,
+                long_output,
+                long_write if long_write is not None else long_input,
+            )
 
-    if _uses_priority_tier(service_tier):
+    if tier == "ultrafast":
+        if (
+            price.ultrafast_input_per_1m is None
+            or price.ultrafast_output_per_1m is None
+            or (is_long_context and has_standard_long_context)
+        ):
+            return None
+        ultrafast_input = price.ultrafast_input_per_1m
+        return (
+            ultrafast_input,
+            price.ultrafast_cached_input_per_1m if price.ultrafast_cached_input_per_1m is not None else ultrafast_input,
+            price.ultrafast_output_per_1m,
+            price.ultrafast_cache_write_input_per_1m
+            if price.ultrafast_cache_write_input_per_1m is not None
+            else ultrafast_input,
+        )
+
+    if tier == "priority":
         if price.priority_input_per_1m is not None and price.priority_output_per_1m is not None:
             priority_cached = (
                 price.priority_cached_input_per_1m
@@ -547,7 +569,7 @@ def _effective_rates(
             write_rate *= price.priority_multiplier
             return input_rate, cached_rate, output_rate, write_rate
 
-    if _uses_flex_tier(service_tier) and price.flex_input_per_1m is not None and price.flex_output_per_1m is not None:
+    if tier == "flex" and price.flex_input_per_1m is not None and price.flex_output_per_1m is not None:
         input_rate = price.flex_input_per_1m
         cached_rate = price.flex_cached_input_per_1m if price.flex_cached_input_per_1m is not None else input_rate
         output_rate = price.flex_output_per_1m
@@ -603,11 +625,14 @@ def calculate_cost_breakdown_from_usage(
     writes = normalized.cache_write_input_tokens
     billable_input = max(0.0, normalized.input_tokens - normalized.cached_input_tokens - writes)
 
-    input_rate, cached_rate, output_rate, write_rate = _effective_rates(
+    rates = _effective_rates(
         normalized,
         price,
         service_tier=service_tier,
     )
+    if rates is None:
+        return None
+    input_rate, cached_rate, output_rate, write_rate = rates
 
     input_usd = (billable_input / 1_000_000) * input_rate
     cached_input_usd = (normalized.cached_input_tokens / 1_000_000) * cached_rate

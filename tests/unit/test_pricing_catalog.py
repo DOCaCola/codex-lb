@@ -173,6 +173,102 @@ def test_litellm_priority_and_flex_cache_write_prices():
     assert price.flex_cache_write_input_per_1m == pytest.approx(6.25)
 
 
+def test_litellm_ultrafast_prices_include_long_context():
+    price = catalog.parse_litellm(
+        {
+            "gpt-test": {
+                "litellm_provider": "openai",
+                "mode": "chat",
+                "input_cost_per_token": 2e-6,
+                "output_cost_per_token": 1e-5,
+                "cache_read_input_token_cost": 2e-7,
+                "cache_creation_input_token_cost": 2.5e-6,
+                "input_cost_per_token_ultrafast": 6e-6,
+                "output_cost_per_token_ultrafast": 3e-5,
+                "cache_read_input_token_cost_ultrafast": 6e-7,
+                "cache_creation_input_token_cost_ultrafast": 7.5e-6,
+                "input_cost_per_token_above_272k_tokens": 4e-6,
+                "output_cost_per_token_above_272k_tokens": 1.5e-5,
+                "input_cost_per_token_above_272k_tokens_ultrafast": 1.2e-5,
+                "output_cost_per_token_above_272k_tokens_ultrafast": 4.5e-5,
+                "cache_read_input_token_cost_above_272k_tokens_ultrafast": 1.2e-6,
+            }
+        }
+    )["gpt-test"]
+    assert price.ultrafast_input_per_1m == pytest.approx(6)
+    assert price.ultrafast_output_per_1m == pytest.approx(30)
+    assert price.ultrafast_cached_input_per_1m == pytest.approx(0.6)
+    assert price.ultrafast_cache_write_input_per_1m == pytest.approx(7.5)
+    assert price.ultrafast_long_context_input_per_1m == pytest.approx(12)
+    assert price.ultrafast_long_context_output_per_1m == pytest.approx(45)
+    assert price.ultrafast_long_context_cached_input_per_1m == pytest.approx(1.2)
+
+
+def test_models_dev_ultrafast_mode_and_litellm_supplement():
+    data = models_dev({"input": 2, "output": 10, "cache_read": 0.2})
+    data["openai"]["models"]["gpt-test"]["experimental"] = {
+        "modes": {
+            "ultrafast": {
+                "cost": {"input": 12, "output": 60, "cache_read": 1.2},
+                "provider": {"body": {"service_tier": "ultrafast"}},
+            }
+        }
+    }
+    assert catalog.parse_models_dev(data)["gpt-test"].ultrafast_output_per_1m == 60
+    # A models.dev mode without a published cost leaves the rates to LiteLLM.
+    primary = ModelPrice(2, 10, 0.2)
+    secondary = replace(primary, ultrafast_input_per_1m=6, ultrafast_output_per_1m=30)
+    assert catalog.merge_catalogs({"m": primary}, {"m": secondary})["m"] == secondary
+
+
+def test_incomplete_ultrafast_prices_reject_model():
+    with pytest.raises(ValueError):
+        catalog.decode_snapshot(
+            {
+                "schema_version": 1,
+                "updated_at": "2026-12-01T00:00:00+00:00",
+                "models": {"m": {"input_per_1m": 2, "output_per_1m": 10, "ultrafast_input_per_1m": 6}},
+            }
+        )
+
+
+_ULTRAFAST_PRICE = ModelPrice(
+    2,
+    10,
+    0.2,
+    long_context_threshold_tokens=272000,
+    long_context_input_per_1m=4,
+    long_context_output_per_1m=15,
+    long_context_cached_input_per_1m=0.4,
+    ultrafast_input_per_1m=6,
+    ultrafast_output_per_1m=30,
+    ultrafast_cached_input_per_1m=0.6,
+    ultrafast_long_context_input_per_1m=12,
+    ultrafast_long_context_output_per_1m=45,
+    ultrafast_long_context_cached_input_per_1m=1.2,
+)
+
+
+@pytest.mark.parametrize(
+    "usage, expected",
+    [(UsageTokens(100000, 1000, 80000), 0.198), (UsageTokens(300000, 1000, 100000), 2.565)],
+)
+def test_ultrafast_bills_its_own_rates(usage, expected):
+    assert calculate_cost_from_usage(usage, _ULTRAFAST_PRICE, service_tier="ultrafast") == pytest.approx(expected)
+
+
+def test_ultrafast_without_published_rates_stays_unpriced():
+    assert calculate_cost_from_usage(UsageTokens(1000, 10), ModelPrice(2, 10), service_tier="ultrafast") is None
+    base_only = replace(
+        _ULTRAFAST_PRICE,
+        ultrafast_long_context_input_per_1m=None,
+        ultrafast_long_context_output_per_1m=None,
+        ultrafast_long_context_cached_input_per_1m=None,
+    )
+    assert calculate_cost_from_usage(UsageTokens(1000, 10), base_only, service_tier="ultrafast") is not None
+    assert calculate_cost_from_usage(UsageTokens(300000, 10), base_only, service_tier="ultrafast") is None
+
+
 def test_anthropic_cache_write_prices_keep_ttl_fields():
     data = {
         "anthropic": {
