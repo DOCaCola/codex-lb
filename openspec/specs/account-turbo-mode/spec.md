@@ -1,0 +1,72 @@
+# account-turbo-mode Specification
+
+## Purpose
+TBD - created by archiving change add-account-turbo-mode. Update Purpose after archive.
+
+## Requirements
+
+### Requirement: Turbo mode selects the fastest tier per account
+
+While turbo mode is enabled on a Codex account, the service SHALL send each
+request routed to that account with the Ultrafast service tier when Ultrafast
+use is enabled and the account's catalog offers it for the requested model,
+otherwise with the priority tier when offered, otherwise with the client's
+requested tier. Request logs MUST record the tier actually sent.
+
+#### Scenario: Ultrafast available
+- **GIVEN** turbo with Ultrafast enabled on an account whose catalog offers Ultrafast for the model
+- **WHEN** a request is routed to that account
+- **THEN** it is sent with the Ultrafast tier
+
+#### Scenario: Only Fast available
+- **GIVEN** turbo on an account whose catalog offers only priority for the model
+- **WHEN** a request is routed to that account
+- **THEN** it is sent with the priority tier
+
+### Requirement: Turbo mode yields to enforced tiers and failover
+
+An API key's enforced service tier SHALL take precedence over turbo mode.
+When a request fails over to another account, the client's original tier
+MUST be restored.
+
+#### Scenario: Enforced API key tier
+- **GIVEN** an API key with an enforced service tier
+- **WHEN** its request is routed to a turbo account
+- **THEN** it is sent with the enforced tier
+
+#### Scenario: Failover to a non-turbo account
+- **GIVEN** a request first stamped for a turbo account
+- **WHEN** it fails over to an account without turbo
+- **THEN** it is sent with the client's original tier
+
+### Requirement: Turbo mode ends at the next weekly reset
+
+When auto-off is set, the service SHALL end turbo mode on an account as soon
+as any reset of its weekly window is detected, whether scheduled, unexpected
+or redeemed. Reset detection MUST operate regardless of whether the quota
+webhook is enabled. Resets of shorter windows MUST NOT end turbo mode.
+
+#### Scenario: Redeemed reset with auto-off
+- **GIVEN** turbo with auto-off enabled
+- **WHEN** a usage snapshot shows the weekly window was reset by a redeemed credit
+- **THEN** turbo mode is ended for that account
+
+#### Scenario: Auto-off disabled
+- **GIVEN** turbo with auto-off disabled
+- **WHEN** a weekly reset is detected
+- **THEN** turbo mode stays enabled
+
+### Requirement: Turbo mode respects fast-mode prohibition
+
+The service SHALL reject enabling turbo mode while fast mode is prohibited,
+and SHALL end turbo mode on every account when fast mode becomes prohibited.
+
+#### Scenario: Enable while prohibited
+- **GIVEN** fast mode is prohibited
+- **WHEN** an operator enables turbo on an account
+- **THEN** the request is rejected with `fast_mode_prohibited`
+
+#### Scenario: Prohibit while turbo is active
+- **GIVEN** turbo is enabled on one or more accounts
+- **WHEN** fast mode is prohibited
+- **THEN** turbo mode is ended on all accounts
