@@ -71,6 +71,14 @@ class AccountLimitWarmupStatus(DashboardModel):
     error_message: str | None = None
 
 
+class AccountTurboModel(DashboardModel):
+    """A model on which turbo mode changes the speed: the fast tiers this account's catalog offers for it."""
+
+    model: str
+    fast: bool
+    ultrafast: bool
+
+
 class AccountAdditionalWindow(DashboardModel):
     used_percent: float | None
     reset_at: int | None = None
@@ -126,6 +134,10 @@ class AccountSummary(DashboardModel):
     auth: AccountAuthStatus | None = None
     limit_warmup_enabled: bool = False
     limit_warmup: AccountLimitWarmupStatus | None = None
+    turbo_enabled_at: datetime | None = None
+    turbo_ultrafast: bool = True
+    turbo_auto_off: bool = True
+    turbo_models: list[AccountTurboModel] = Field(default_factory=list)
     # True when another account row in the same response shares this real email,
     # ChatGPT account identity, and workspace slot.
     # Operators see this after a token-invalidation cascade where re-adding
@@ -218,6 +230,18 @@ class AccountLimitWarmupUpdateRequest(DashboardModel):
 class AccountLimitWarmupUpdateResponse(DashboardModel):
     status: str
     enabled: bool
+
+
+class AccountTurboUpdateRequest(DashboardModel):
+    enabled: bool
+    ultrafast: bool
+    auto_off: bool
+
+
+class AccountTurboUpdateResponse(DashboardModel):
+    enabled_at: datetime | None
+    ultrafast: bool
+    auto_off: bool
 
 
 class AccountRoutingPolicyUpdateRequest(DashboardModel):

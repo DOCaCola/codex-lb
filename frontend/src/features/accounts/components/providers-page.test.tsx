@@ -118,6 +118,7 @@ function mockAccountsQuery(accounts: AccountSummary[], mutations: Record<string,
     refreshMutation: idleMutation(),
     usageResetMutation: idleMutation(),
     deleteMutation: idleMutation(),
+    turboMutation: idleMutation(),
     exportAuthMutation: idleMutation(),
     setAliasMutation: idleMutation(),
     limitWarmupMutation: idleMutation(),
@@ -146,6 +147,9 @@ function account(overrides: Partial<AccountSummary>): AccountSummary {
     additionalQuotas: [],
     limitWarmupEnabled: false,
     creditPolicy: "spend",
+    turboUltrafast: true,
+    turboAutoOff: true,
+    turboModels: [],
     ...overrides,
   };
 }

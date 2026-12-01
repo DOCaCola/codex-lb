@@ -30,6 +30,7 @@ import {
 } from "@/features/accounts/components/provider-detail";
 import { useCommonMenuItems } from "@/features/accounts/hooks/use-common-menu-items";
 import { AccountRoutingPolicyControl } from "@/features/accounts/components/routing-policy";
+import { TurboBadge, TurboModeCardContent, type TurboChange } from "@/features/accounts/components/turbo-mode";
 import { useAccountTrends } from "@/features/accounts/hooks/use-accounts";
 import { useSummaryContext } from "@/features/accounts/hooks/use-summary-context";
 import { formatLimitWarmupWindow } from "@/features/accounts/limit-warmup";
@@ -38,6 +39,7 @@ import type {
   AccountCreditPolicy,
   AccountRoutingPolicy,
   AccountSummary,
+  AccountTurboUpdateRequest,
   AccountUsageResetCredits,
 } from "@/features/accounts/schemas";
 import type {
@@ -76,6 +78,9 @@ export type AccountDetailProps = {
   onRoutingPolicyChange: (accountId: string, routingPolicy: AccountRoutingPolicy) => void;
   onCreditPolicyChange: (accountId: string, creditPolicy: AccountCreditPolicy) => void;
   onSecurityWorkAuthorizedChange: (accountId: string, enabled: boolean) => void;
+  /** Whether the global "Prohibit fast mode" setting is on, which rules out turbo mode. */
+  fastModeProhibited: boolean;
+  onTurboChange: (accountId: string, request: AccountTurboUpdateRequest, change: TurboChange) => void;
   upstreamProxyAdmin?: UpstreamProxyAdmin | null;
   onProxyBindingSave?: (accountId: string, payload: AccountProxyBindingRequest) => Promise<unknown>;
   onProxyEndpointTest?: (endpointId: string) => Promise<UpstreamProxyEndpointTestResponse>;
@@ -105,6 +110,8 @@ export function AccountDetail({
   onRoutingPolicyChange,
   onCreditPolicyChange,
   onSecurityWorkAuthorizedChange,
+  fastModeProhibited,
+  onTurboChange,
   upstreamProxyAdmin = null,
   onProxyBindingSave,
   onProxyEndpointTest,
@@ -261,6 +268,19 @@ export function AccountDetail({
       plan={summary.plan}
       planKey={summary.planKey}
       status={summary.status}
+      badges={
+        <TurboBadge
+          account={account}
+          readOnly={disabled}
+          onCancel={(target) =>
+            onTurboChange(
+              target.accountId,
+              { enabled: false, ultrafast: target.turboUltrafast, autoOff: target.turboAutoOff },
+              "off",
+            )
+          }
+        />
+      }
       subline={[
         summary.subtitle ? <span className={cn(blurred && "privacy-blur")}>{summary.subtitle}</span> : null,
         account.seatType ? workspaceLabel + " · " + formatSlug(account.seatType) : workspaceLabel,
@@ -328,6 +348,16 @@ export function AccountDetail({
       }
       settings={
         <>
+          {recovery ? null : (
+            <DetailCard title={t("accounts.turbo.label")} data-testid="turbo-mode">
+              <TurboModeCardContent
+                account={account}
+                disabled={disabled}
+                fastModeProhibited={fastModeProhibited}
+                onChange={(request, change) => onTurboChange(account.accountId, request, change)}
+              />
+            </DetailCard>
+          )}
           <DetailCard title={t("providers.detail.routing")}>
             <CodexModelControls key={account.accountId} accountId={account.accountId} name={summary.name} disabled={disabled}>
               {({ mode, action }) => (

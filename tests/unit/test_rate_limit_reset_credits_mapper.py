@@ -36,6 +36,8 @@ def _account(
         id_token_encrypted=b"",
         last_refresh=datetime(2025, 1, 1),
         status=status,
+        turbo_ultrafast=True,
+        turbo_auto_off=True,
     )
 
 

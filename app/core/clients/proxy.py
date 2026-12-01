@@ -794,6 +794,10 @@ class UpstreamAccountStamp:
 
     codex_installation_id: str | None
     cyber_access_program: str | None
+    # Set when the selected account changes the request's speed tier (turbo mode, or undoing another
+    # account's turbo after a move); ``None`` then removes the tier.
+    service_tier: str | None = None
+    service_tier_set: bool = False
 
 
 def apply_cyber_access_program(payload: dict[str, JsonValue], cyber_access_program: str | None) -> None:
@@ -806,6 +810,11 @@ def apply_cyber_access_program(payload: dict[str, JsonValue], cyber_access_progr
 def apply_upstream_account_stamp(payload: dict[str, JsonValue], stamp: UpstreamAccountStamp) -> None:
     apply_codex_installation_metadata(payload, stamp.codex_installation_id)
     apply_cyber_access_program(payload, stamp.cyber_access_program)
+    if stamp.service_tier_set:
+        if stamp.service_tier is None:
+            payload.pop("service_tier", None)
+        else:
+            payload["service_tier"] = stamp.service_tier
 
 
 def apply_codex_installation_headers(

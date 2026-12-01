@@ -32,7 +32,14 @@ export function renderDashboardAccounts(
         colors={NO_ACCOUNT_COLORS}
         activity={undefined}
         activityAvailable={false}
-        actions={{ readOnly: false, onResume: () => {}, onResetCredit: () => {}, onClaudeResetGrants: () => {}, ...actions }}
+        actions={{
+          readOnly: false,
+          onResume: () => {},
+          onResetCredit: () => {},
+          onClaudeResetGrants: () => {},
+          onCancelTurbo: () => {},
+          ...actions,
+        }}
         {...props}
       />
     </MemoryRouter>,

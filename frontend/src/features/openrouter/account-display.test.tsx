@@ -206,6 +206,9 @@ describe("Unified provider accounts", () => {
             additionalQuotas: [],
             limitWarmupEnabled: false,
             creditPolicy: "spend",
+            turboUltrafast: true,
+            turboAutoOff: true,
+            turboModels: [],
           },
         ],
         openRouterAccounts: [

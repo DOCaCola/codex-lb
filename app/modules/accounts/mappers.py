@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from app.core import usage as usage_core
 from app.core.auth import DEFAULT_EMAIL, DEFAULT_PLAN, extract_id_token_claims, token_expiry_epoch_ms
 from app.core.crypto import TokenEncryptor
+from app.core.openai.model_registry import get_model_registry
 from app.core.plan_types import coerce_account_plan_type
 from app.core.usage.pacing import scheduled_remaining_series
 from app.core.usage.quota import account_credit_policy, apply_usage_quota
@@ -23,6 +24,7 @@ from app.modules.accounts.schemas import (
     AccountRequestUsage,
     AccountSummary,
     AccountTokenStatus,
+    AccountTurboModel,
     AccountUsage,
     AccountUsageTrend,
     UsageTrendPoint,
@@ -327,6 +329,10 @@ def _account_to_summary(
         auth=auth_status,
         limit_warmup_enabled=bool(account.limit_warmup_enabled),
         limit_warmup=_limit_warmup_to_status(limit_warmup),
+        turbo_enabled_at=account.turbo_enabled_at,
+        turbo_ultrafast=account.turbo_ultrafast,
+        turbo_auto_off=account.turbo_auto_off,
+        turbo_models=_turbo_models(account.id),
         is_email_duplicate=is_email_duplicate,
         available_reset_credits=reset_credits_snapshot.available_count if reset_credits_snapshot else 0,
         reset_credit_nearest_expires_at=(reset_credits_snapshot.nearest_expires_at if reset_credits_snapshot else None),
@@ -353,6 +359,15 @@ def _reset_credits_snapshot_for_account(
     if account.status in _RESET_CREDITS_INELIGIBLE_STATUSES or not account.chatgpt_account_id:
         return None
     return store.get(account.id)
+
+
+def _turbo_models(account_id: str) -> list[AccountTurboModel]:
+    tiers_by_model = get_model_registry().service_tiers_for_account(account_id)
+    return [
+        AccountTurboModel(model=model, fast="priority" in tiers, ultrafast="ultrafast" in tiers)
+        for model, tiers in sorted(tiers_by_model.items())
+        if "priority" in tiers or "ultrafast" in tiers
+    ]
 
 
 def _limit_warmup_to_status(entry: AccountLimitWarmup | None) -> AccountLimitWarmupStatus | None:

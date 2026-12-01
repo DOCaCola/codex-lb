@@ -2487,7 +2487,7 @@ class _HTTPBridgeStreamingMixin:
                     api_key=api_key,
                     request_model=effective_payload.model,
                     request_reasoning_effort=request_state.routing_reasoning_effort,
-                    request_service_tier=request_state.requested_service_tier,
+                    request_service_tier=request_state.client_service_tier,
                     idle_ttl_seconds=_effective_http_bridge_idle_ttl_seconds(
                         affinity=affinity,
                         idle_ttl_seconds=idle_ttl_seconds,
@@ -2790,7 +2790,7 @@ class _HTTPBridgeStreamingMixin:
                             api_key=api_key,
                             request_model=effective_payload.model,
                             request_reasoning_effort=request_state.routing_reasoning_effort,
-                            request_service_tier=request_state.requested_service_tier,
+                            request_service_tier=request_state.client_service_tier,
                             idle_ttl_seconds=_effective_http_bridge_idle_ttl_seconds(
                                 affinity=affinity,
                                 idle_ttl_seconds=idle_ttl_seconds,
@@ -3517,7 +3517,7 @@ class _HTTPBridgeStreamingMixin:
                             api_key=api_key,
                             request_model=effective_payload.model,
                             request_reasoning_effort=request_state.routing_reasoning_effort,
-                            request_service_tier=request_state.requested_service_tier,
+                            request_service_tier=request_state.client_service_tier,
                             idle_ttl_seconds=_effective_http_bridge_idle_ttl_seconds(
                                 affinity=affinity,
                                 idle_ttl_seconds=idle_ttl_seconds,
@@ -3645,7 +3645,7 @@ class _HTTPBridgeStreamingMixin:
                             max_sessions=max_sessions,
                             previous_response_id=None,
                             gateway_safe_mode=runtime_config.gateway_safe_mode,
-                            request_service_tier=request_state.requested_service_tier,
+                            request_service_tier=request_state.client_service_tier,
                             allow_forward_to_owner=False,
                             forwarded_request=forwarded_request,
                             durable_lookup=None,
@@ -3994,7 +3994,7 @@ class _HTTPBridgeStreamingMixin:
                             api_key=api_key,
                             request_model=retry_payload.model,
                             request_reasoning_effort=request_state.routing_reasoning_effort,
-                            request_service_tier=request_state.requested_service_tier,
+                            request_service_tier=request_state.client_service_tier,
                             idle_ttl_seconds=_effective_http_bridge_idle_ttl_seconds(
                                 affinity=affinity,
                                 idle_ttl_seconds=idle_ttl_seconds,

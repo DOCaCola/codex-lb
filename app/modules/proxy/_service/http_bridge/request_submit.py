@@ -73,7 +73,7 @@ from app.core.utils.request_id import (
     set_request_id,
 )
 from app.core.utils.sse import format_sse_event, parse_sse_data_json
-from app.db.models import DashboardSettings, StickySessionKind
+from app.db.models import Account, DashboardSettings, StickySessionKind
 from app.modules.api_keys.service import (
     ApiKeyData,
     ApiKeyUsageReservationData,
@@ -603,9 +603,12 @@ def _splice_account_stamp(text_data: str, stamp: UpstreamAccountStamp) -> str | 
     ``apply_upstream_account_stamp`` rewrites ``client_metadata`` in place and then re-appends
     ``access_programs`` as the last member. A trailing top-level ``access_programs`` member is therefore
     removed first, ``client_metadata`` is spliced as before, and the new member is appended, which yields the
-    bytes of the full round trip. Any other placement returns ``None`` for the full round trip.
+    bytes of the full round trip. Any other placement, and a stamp that changes the speed tier, returns ``None``
+    for the full round trip.
     """
     if len(text_data) < 3 or text_data[0] != "{" or text_data[-1] != "}":
+        return None
+    if stamp.service_tier_set:
         return None
     body = text_data[:-1]
     index = body.rfind(_ACCESS_PROGRAMS_TAIL_KEY)
@@ -639,6 +642,23 @@ def _text_with_account_stamp(text_data: str, stamp: UpstreamAccountStamp) -> str
         return text_data
     apply_upstream_account_stamp(cast(dict[str, JsonValue], payload), stamp)
     return _dumps_compact(payload)
+
+
+def _request_state_account_stamp(account: Account, request_state: _WebSocketRequestState) -> UpstreamAccountStamp:
+    return upstream_account_stamp(
+        account,
+        request_state.model,
+        client_service_tier=request_state.client_service_tier,
+        sent_service_tier=request_state.requested_service_tier,
+        api_key=request_state.api_key,
+    )
+
+
+def _record_stamped_service_tier(request_state: _WebSocketRequestState, stamp: UpstreamAccountStamp) -> None:
+    """Make the request state describe the tier the stamped request is sent at."""
+    if stamp.service_tier_set:
+        request_state.requested_service_tier = stamp.service_tier
+        request_state.service_tier = stamp.service_tier
 
 
 def _text_with_operation_id(text_data: str, operation_id: str | None) -> str:
@@ -931,6 +951,7 @@ class _HTTPBridgeRequestSubmitMixin:
             started_at=clock_for(self).monotonic(),
             thread_affinity_last_touch_at=clock_for(self).monotonic(),
             api_key_reservation_last_touch_at=clock_for(self).monotonic(),
+            client_service_tier=forwarded_service_tier,
             requested_service_tier=forwarded_service_tier,
             awaiting_response_created=True,
             event_queue=asyncio.Queue() if attach_event_queue else None,
@@ -982,7 +1003,7 @@ class _HTTPBridgeRequestSubmitMixin:
         request_state: _WebSocketRequestState,
         text_data: str,
     ) -> str:
-        stamp = upstream_account_stamp(session.account, request_state.model)
+        stamp = _request_state_account_stamp(session.account, request_state)
         # The memo holds the exact objects the previous call returned for this
         # stamp; a text rewrite yields a new object and an account swap changes
         # the stamp, so both miss and take the full stamp below.
@@ -1013,6 +1034,7 @@ class _HTTPBridgeRequestSubmitMixin:
         request_state.account_stamp = stamp
         request_state.account_stamp_text = updated_text
         request_state.account_stamp_fresh_text = request_state.fresh_upstream_request_text
+        _record_stamped_service_tier(request_state, stamp)
         return updated_text
 
     async def _inline_http_bridge_image_urls(
@@ -2617,6 +2639,7 @@ class _HTTPBridgeRequestSubmitMixin:
                 started_at=clock.monotonic(),
                 thread_affinity_last_touch_at=clock.monotonic(),
                 api_key_reservation_last_touch_at=clock.monotonic(),
+                client_service_tier=request_state.client_service_tier,
                 requested_service_tier=request_state.requested_service_tier,
                 actual_service_tier=request_state.actual_service_tier,
                 awaiting_response_created=True,

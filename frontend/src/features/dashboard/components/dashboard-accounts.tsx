@@ -11,6 +11,7 @@ import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import type { AccountColorHexes } from "@/features/accounts/account-colors";
 import type { AccountActivity } from "@/features/accounts/hooks/use-provider-activity";
+import { TurboBadge } from "@/features/accounts/components/turbo-mode";
 import {
   PROVIDER_LABELS,
   accountHref,
@@ -44,6 +45,7 @@ export type DashboardAccountActions = {
   onResume: (summary: ProviderSummary) => void;
   onResetCredit: (account: AccountSummary) => void;
   onClaudeResetGrants: (accountId: string) => void;
+  onCancelTurbo: (account: AccountSummary) => void;
 };
 
 export type DashboardAccountsProps = {
@@ -157,28 +159,25 @@ function AccountLogo({ summary, color }: { summary: ProviderSummary; color: stri
   );
 }
 
-function AccountTitle({ summary, link }: { summary: ProviderSummary; link: boolean }) {
+function AccountTitle({ summary, actions }: { summary: ProviderSummary; actions: DashboardAccountActions }) {
   const { t } = useTranslation();
   const blurred = usePrivacyStore((s) => s.blurred);
   const codex = summary.entry.kind === "codex" ? summary.entry.account : null;
   const name = <span className={cn(summary.blurName && blurred && "privacy-blur")}>{summary.name}</span>;
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-[13.5px] font-semibold whitespace-nowrap">
-      {link ? (
-        <Link
-          to={accountHref(summary.id)}
-          title={t("dashboard.accounts.open", { name: summary.name })}
-          className="min-w-0 truncate after:absolute after:inset-0 after:content-[''] focus-visible:outline-none"
-        >
-          {name}
-        </Link>
-      ) : (
-        <span className="min-w-0 truncate">{name}</span>
-      )}
+      <Link
+        to={accountHref(summary.id)}
+        title={t("dashboard.accounts.open", { name: summary.name })}
+        className="min-w-0 truncate after:absolute after:inset-0 after:content-[''] focus-visible:outline-none"
+      >
+        {name}
+      </Link>
       {summary.plan ? <PlanBadge plan={summary.planKey}>{summary.plan}</PlanBadge> : null}
       {codex?.securityWorkAuthorized ? (
         <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-label={t("accounts.actions.trustedAccess")} />
       ) : null}
+      {codex ? <TurboBadge account={codex} readOnly={actions.readOnly} onCancel={actions.onCancelTurbo} /> : null}
       {summary.entry.kind === "claude" ? <ExtraUsageBadge account={summary.entry.account} /> : null}
     </span>
   );
@@ -383,7 +382,7 @@ export function DashboardAccountCard({
       <div className={cn("flex min-w-0 items-center gap-2.5", dim && "opacity-55")}>
         <AccountLogo summary={summary} color={color} />
         <div className="min-w-0 flex-1">
-          <AccountTitle summary={summary} link />
+          <AccountTitle summary={summary} actions={actions} />
           <AccountSubtitle summary={summary} />
         </div>
         {today !== null ? (
@@ -522,7 +521,7 @@ export function DashboardAccountList({ summaries, colors, activity, activityAvai
             <div className={cn("flex min-w-0 items-center gap-2.5", summary.status === "paused" && "opacity-55")}>
               <AccountLogo summary={summary} color={color} />
               <div className="min-w-0">
-                <AccountTitle summary={summary} link />
+                <AccountTitle summary={summary} actions={actions} />
                 <span className="block truncate text-xs text-muted-foreground">{PROVIDER_LABELS[summary.kind]}</span>
               </div>
             </div>

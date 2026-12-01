@@ -31,6 +31,20 @@ MAX_PENDING = 1000
 REDEMPTION_RETENTION = timedelta(days=8)
 
 
+@dataclass(frozen=True, slots=True)
+class DetectedReset:
+    window: str
+    kind: ResetKind
+    window_minutes: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class ResetObservation:
+    resets: list[DetectedReset]
+    # True when the observation wrote to the notification outbox path, whose commit must stay durable.
+    webhook_enabled: bool
+
+
 def now_utc() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
@@ -127,13 +141,19 @@ async def observe(
     windows: list[tuple[str, Observation]],
     *,
     observed_at: datetime,
-) -> bool:
-    config = await lock_config(session)
-    if config is None or not config.enabled:
-        return False
+) -> ResetObservation:
+    """Compare each window with its baseline and report the resets the samples show.
+
+    Baselines are kept whether or not webhook delivery is enabled, because turbo mode also ends on detected
+    resets. Only delivery depends on the webhook configuration.
+    """
+    config = await lock_config(session, create=True)
+    assert config is not None
+    resets: list[DetectedReset] = []
     account = await session.get(Account, account_id)
     if account is None:
-        return True
+        return ResetObservation(resets=resets, webhook_enabled=config.enabled)
+    kinds = json.loads(config.kinds)
     identity = json.dumps([account.chatgpt_account_id, account.chatgpt_user_id, account.email, account.plan_type])
     redemption = (
         await session.get(QuotaWebhookRedemption, account.chatgpt_account_id) if account.chatgpt_account_id else None
@@ -167,7 +187,9 @@ async def observe(
                 and baseline.observed_at < redemption.redeemed_at <= observed_at
             ):
                 kind = "redeemed"
-            if kind is not None and kind in json.loads(config.kinds):
+            if kind is not None:
+                resets.append(DetectedReset(window=window, kind=kind, window_minutes=sample.window_minutes))
+            if kind is not None and config.enabled and kind in kinds:
                 await enqueue(
                     session,
                     config,
@@ -192,7 +214,7 @@ async def observe(
         baseline.identity = identity
         baseline.snapshot = sample.model_dump_json()
         baseline.observed_at = observed_at
-    return True
+    return ResetObservation(resets=resets, webhook_enabled=config.enabled)
 
 
 def _deadline(value: int | None) -> str | None:

@@ -22,10 +22,12 @@ import {
   updateAccountCreditPolicy,
   updateAccountLimitWarmup,
   updateAccountRoutingPolicy,
+  updateAccountTurbo,
 } from "@/features/accounts/api";
 import type {
   AccountCreditPolicy,
   AccountRoutingPolicy,
+  AccountTurboUpdateRequest,
   AccountUsageResetConsumeResponse,
 } from "@/features/accounts/schemas";
 
@@ -215,6 +217,25 @@ export function useAccountMutations() {
     },
   });
 
+  const turboMutation = useMutation({
+    mutationFn: ({
+      accountId,
+      request,
+    }: {
+      accountId: string;
+      request: AccountTurboUpdateRequest;
+      /** Which toast confirms the change: turbo turned on, cancelled, or only its options changed. */
+      change: "on" | "off" | "options";
+    }) => updateAccountTurbo(accountId, request),
+    onSuccess: (_data, variables) => {
+      toast.success(t("accounts.turbo.toasts." + variables.change));
+      void invalidateAccountRelatedQueries(queryClient, variables.accountId);
+    },
+    onError: (error: Error) => {
+      toast.error(error.message || t("accounts.turbo.toasts.failed"));
+    },
+  });
+
   const creditPolicyMutation = useMutation({
     mutationFn: ({
       accountId,
@@ -285,6 +306,7 @@ export function useAccountMutations() {
     exportAuthMutation,
     limitWarmupMutation,
     routingPolicyMutation,
+    turboMutation,
     creditPolicyMutation,
     updateMutation,
     resetCreditConsumeMutation,

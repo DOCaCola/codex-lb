@@ -11,6 +11,9 @@ def account_fixture(**fields: Any) -> SimpleNamespace:
             "reasoning_restrictions": {},
             "codex_installation_id": None,
             "security_work_authorized": False,
+            "turbo_enabled_at": None,
+            "turbo_ultrafast": True,
+            "turbo_auto_off": True,
             **fields,
         }
     )

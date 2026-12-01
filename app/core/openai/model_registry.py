@@ -717,6 +717,17 @@ class ModelRegistry:
             return frozenset()
         return frozenset(program for program, account_ids in program_accounts.items() if account_id in account_ids)
 
+    def service_tiers_for_account(self, account_id: str) -> dict[str, frozenset[str]]:
+        """Speed tiers ``account_id``'s own catalog offers, by model slug; models without tiers are omitted."""
+        if self._snapshot is None:
+            return {}
+        tiers_by_model: dict[str, frozenset[str]] = {}
+        for slug, tier_accounts in self._snapshot.model_service_tier_accounts.items():
+            tiers = frozenset(tier for tier, account_ids in tier_accounts.items() if account_id in account_ids)
+            if tiers:
+                tiers_by_model[slug] = tiers
+        return tiers_by_model
+
     def model_advertises_service_tier(self, slug: str, service_tier: str | None) -> bool:
         """Report whether the catalog lists ``service_tier`` for ``slug`` at all.
 

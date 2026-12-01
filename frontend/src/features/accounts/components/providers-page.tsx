@@ -85,6 +85,7 @@ export function ProvidersPage() {
     refreshMutation,
     usageResetMutation,
     limitWarmupMutation,
+    turboMutation,
     updateMutation,
     deleteMutation,
     routingPolicyMutation,
@@ -191,6 +192,7 @@ export function ProvidersPage() {
     refreshMutation.isPending ||
     usageResetMutation.isPending ||
     limitWarmupMutation.isPending ||
+    turboMutation.isPending ||
     deleteMutation.isPending ||
     routingPolicyMutation.isPending ||
     creditPolicyMutation.isPending ||
@@ -208,6 +210,7 @@ export function ProvidersPage() {
     getErrorMessageOrNull(refreshMutation.error) ||
     getErrorMessageOrNull(usageResetMutation.error) ||
     getErrorMessageOrNull(limitWarmupMutation.error) ||
+    getErrorMessageOrNull(turboMutation.error) ||
     getErrorMessageOrNull(deleteMutation.error) ||
     getErrorMessageOrNull(routingPolicyMutation.error) ||
     getErrorMessageOrNull(creditPolicyMutation.error) ||
@@ -449,6 +452,10 @@ export function ProvidersPage() {
                                   accountId,
                                   securityWorkAuthorized: enabled,
                                 })
+                              }
+                              fastModeProhibited={settingsQuery.data?.prohibitFastMode ?? false}
+                              onTurboChange={(accountId, request, change) =>
+                                void turboMutation.mutateAsync({ accountId, request, change })
                               }
                               upstreamProxyAdmin={
                                 canReadUpstreamProxy

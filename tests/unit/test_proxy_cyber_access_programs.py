@@ -55,10 +55,17 @@ def test_cyber_access_program_matches_stock_client_selection(
     expected: str | None,
 ) -> None:
     monkeypatch.setattr(capability_routing, "get_model_registry", lambda: _Registry(programs))
-    account = cast(Any, SimpleNamespace(id="acc-1", security_work_authorized=authorized, codex_installation_id="i-1"))
+    account = cast(
+        Any,
+        SimpleNamespace(
+            id="acc-1", security_work_authorized=authorized, codex_installation_id="i-1", turbo_enabled_at=None
+        ),
+    )
 
     assert capability_routing.cyber_access_program_for_account(account, "gpt-6-astra") == expected
-    assert capability_routing.upstream_account_stamp(account, "gpt-6-astra") == UpstreamAccountStamp("i-1", expected)
+    assert capability_routing.upstream_account_stamp(
+        account, "gpt-6-astra", client_service_tier=None, sent_service_tier=None, api_key=None
+    ) == UpstreamAccountStamp("i-1", expected)
 
 
 def test_cyber_access_program_requires_a_model() -> None:

@@ -62,6 +62,8 @@ from app.modules.accounts.schemas import (
     AccountRequestUsage,
     AccountSummary,
     AccountTrendsResponse,
+    AccountTurboUpdateRequest,
+    AccountTurboUpdateResponse,
     AccountUsageResetConsumeResponse,
     AccountUsageResetCredits,
     AccountUsageResetCreditsResponse,
@@ -673,6 +675,26 @@ class AccountsService:
         if result:
             get_account_selection_cache().invalidate()
         return result
+
+    async def set_turbo(self, account_id: str, request: AccountTurboUpdateRequest) -> AccountTurboUpdateResponse | None:
+        state = await self._repo.update_turbo(
+            account_id,
+            enabled=request.enabled,
+            ultrafast=request.ultrafast,
+            auto_off=request.auto_off,
+        )
+        if state is None:
+            return None
+        get_account_selection_cache().invalidate()
+        enabled_at, ultrafast, auto_off = state
+        logger.info(
+            "turbo_mode_%s account_id=%s ultrafast=%s auto_off=%s",
+            "set" if enabled_at is not None else "ended",
+            account_id,
+            ultrafast,
+            auto_off,
+        )
+        return AccountTurboUpdateResponse(enabled_at=enabled_at, ultrafast=ultrafast, auto_off=auto_off)
 
     async def model_settings(self, account_id: str) -> AccountModelSettings | None:
         from app.modules.proxy.request_policy import resolve_wire_reasoning_effort

@@ -302,6 +302,12 @@ from app.modules.proxy._service.http_bridge.rejected_encrypted_content import (
     strip_request_state_rejected_encrypted_content,
 )
 from app.modules.proxy._service.http_bridge.request_submit import (
+    _record_stamped_service_tier as _record_stamped_service_tier,
+)
+from app.modules.proxy._service.http_bridge.request_submit import (
+    _request_state_account_stamp as _request_state_account_stamp,
+)
+from app.modules.proxy._service.http_bridge.request_submit import (
     _text_with_account_stamp as _text_with_account_stamp,
 )
 from app.modules.proxy._service.observability import (
@@ -515,7 +521,6 @@ from app.modules.proxy.capability_routing import (
     parse_routing_intent,
     reject_capability_signal_outside_response_create,
     strip_capability_metadata,
-    upstream_account_stamp,
 )
 from app.modules.proxy.checkpoint_handoff import handoff_store, origin_store
 from app.modules.proxy.checkpoint_history import (
@@ -2940,7 +2945,7 @@ class _WebSocketMixin:
                     ):
                         unstamped_text = text_data
                         unstamped_fresh_text = request_state.fresh_upstream_request_text
-                        account_stamp = upstream_account_stamp(account, request_state.model)
+                        account_stamp = _request_state_account_stamp(account, request_state)
                         text_data = _text_with_account_stamp(text_data, account_stamp)
                         if unstamped_fresh_text is not None:
                             fresh_upstream_request_text = _text_with_account_stamp(
@@ -2950,6 +2955,7 @@ class _WebSocketMixin:
                             _websocket_enforce_response_create_text_size(request_state, fresh_upstream_request_text)
                             request_state.fresh_upstream_request_text = fresh_upstream_request_text
                         request_state.request_text = text_data
+                        _record_stamped_service_tier(request_state, account_stamp)
                         _inherit_stamped_request_body_account_neutrality(
                             request_state,
                             [(unstamped_text, text_data)]
@@ -4025,7 +4031,7 @@ class _WebSocketMixin:
             api_key=api_key,
             model=request_state.model,
             reasoning_effort=request_state.routing_reasoning_effort,
-            service_tier=request_state.requested_service_tier,
+            service_tier=request_state.client_service_tier,
             preferred_account_id=account.id,
             require_security_work_authorized=request_state.require_security_work_authorized,
             fallback_on_preferred_account_unavailable=False,
@@ -4445,7 +4451,7 @@ class _WebSocketMixin:
                     routing_strategy=routing_strategy,
                     model=model,
                     reasoning_effort=request_state.routing_reasoning_effort,
-                    service_tier=request_state.requested_service_tier,
+                    service_tier=request_state.client_service_tier,
                     exclude_account_ids=exclude_account_ids,
                     preferred_account_id=preferred_account_id,
                     require_security_work_authorized=require_security_work_authorized,
@@ -5319,7 +5325,7 @@ class _WebSocketMixin:
                     # Preconnect without a model has no hint; reused sockets
                     # retain their original handshake, as in the Codex CLI.
                     "routing_hint": (
-                        (request_state.model, request_state.requested_service_tier)
+                        (request_state.model, _request_state_account_stamp(account, request_state).service_tier)
                         if request_state is not None and request_state.model is not None
                         else None
                     ),

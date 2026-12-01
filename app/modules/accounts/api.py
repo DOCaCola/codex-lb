@@ -13,6 +13,7 @@ from app.core.auth.dependencies import (
 )
 from app.core.auth.refresh import RefreshError
 from app.core.clients.usage import UsageFetchError
+from app.core.config.settings_cache import get_settings_cache
 from app.core.exceptions import (
     DashboardBadRequestError,
     DashboardConflictError,
@@ -47,6 +48,8 @@ from app.modules.accounts.schemas import (
     AccountRoutingPolicyUpdateResponse,
     AccountsResponse,
     AccountTrendsResponse,
+    AccountTurboUpdateRequest,
+    AccountTurboUpdateResponse,
     AccountUpdateRequest,
     AccountUpdateResponse,
     AccountUsageResetConsumeRequest,
@@ -423,6 +426,24 @@ async def update_account_limit_warmup(
         status="enabled" if payload.enabled else "disabled",
         enabled=payload.enabled,
     )
+
+
+@router.put("/{account_id}/turbo", response_model=AccountTurboUpdateResponse)
+async def update_account_turbo(
+    account_id: str,
+    payload: AccountTurboUpdateRequest,
+    _write_access=Depends(require_dashboard_permission(Permission.ACCOUNTS_WRITE)),
+    context: AccountsContext = Depends(get_accounts_context),
+) -> AccountTurboUpdateResponse:
+    if payload.enabled and (await get_settings_cache().get()).prohibit_fast_mode:
+        raise DashboardConflictError(
+            "Turbo mode is unavailable while fast mode is prohibited",
+            code="fast_mode_prohibited",
+        )
+    result = await context.service.set_turbo(account_id, payload)
+    if result is None:
+        raise DashboardNotFoundError("Account not found", code="account_not_found")
+    return result
 
 
 @router.get("/{account_id}/models", response_model=AccountModelSettings)

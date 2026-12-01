@@ -181,6 +181,22 @@ class Account(Base):
         server_default=false(),
         nullable=False,
     )
+    # Turbo mode: while set, client traffic on this account runs at the fastest
+    # speed tier the account's own catalog offers for the requested model.
+    turbo_enabled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    turbo_ultrafast: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        server_default=true(),
+        nullable=False,
+    )
+    # Ends turbo at the next detected reset of a weekly window of any kind.
+    turbo_auto_off: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        server_default=true(),
+        nullable=False,
+    )
     # Pending-deletion marker: set by the fast DELETE path, consumed by the
     # background deletion worker, cleared only by a credential replacement
     # (re-import/reauth) that supersedes the deletion. Non-NULL rows are

@@ -1081,6 +1081,9 @@ class _WebSocketRequestState:
     session_previous_gap_ms: int | None = None
     request_log_id: str | None = None
     archive_request_id: str | None = None
+    # The tier the client's request carried before any account stamp. Turbo mode replaces
+    # ``requested_service_tier`` per account, so a move to another account starts again from this one.
+    client_service_tier: str | None = None
     requested_service_tier: str | None = None
     actual_service_tier: str | None = None
     response_id: str | None = None

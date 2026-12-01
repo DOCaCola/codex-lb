@@ -67,7 +67,7 @@ from app.modules.proxy.affinity import (
 )
 from app.modules.proxy.affinity_observation import AffinityObservation
 from app.modules.proxy.api_key_usage import estimate_api_key_request_usage
-from app.modules.proxy.capability_routing import cyber_access_program_for_account
+from app.modules.proxy.capability_routing import cyber_access_program_for_account, with_turbo_service_tier
 from app.modules.proxy.checkpoint_history import retain_native_checkpoint
 from app.modules.proxy.continuity import (
     resolve_required_account_id,
@@ -1155,7 +1155,7 @@ class _CompactMixin:
                         response = await asyncio.wait_for(
                             _call_with_supported_optional_kwargs(
                                 _service_core_compact_responses(),
-                                payload,
+                                with_turbo_service_tier(payload, target, api_key),
                                 filtered,
                                 access_token,
                                 account_id,
@@ -1638,7 +1638,9 @@ class _CompactMixin:
                         request_service_tier=request_service_tier,
                     )
                     _raise_proxy_budget_exhausted()
-                request_service_tier = _service_tier_from_compact_payload(payload)
+                request_service_tier = _service_tier_from_compact_payload(
+                    with_turbo_service_tier(payload, account, api_key)
+                )
 
                 safe_retry_budget = _compact_same_contract_retry_budget()
                 transient_retries = 0

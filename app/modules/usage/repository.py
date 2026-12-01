@@ -766,10 +766,11 @@ class UsageRepository:
             async with sqlite_writer_section():
                 from datetime import UTC
 
+                from app.modules.accounts.turbo import end_turbo_after_resets
                 from app.modules.quota_webhook.repository import observe
                 from app.modules.quota_webhook.schemas import Observation
 
-                webhook_enabled = await observe(
+                observation = await observe(
                     self._session,
                     account_id,
                     [
@@ -786,15 +787,20 @@ class UsageRepository:
                     ],
                     observed_at=recorded_at,
                 )
+                turbo_ended = await end_turbo_after_resets(self._session, account_id, observation.resets)
                 # Telemetry write: this transaction only appends usage-history
-                # rows unless the notification outbox is active.
-                if not webhook_enabled:
+                # rows unless the notification outbox is active or turbo ended.
+                if not observation.webhook_enabled and not turbo_ended:
                     await relax_commit_durability(self._session)
                 self._session.add_all(entries)
                 await self._session.commit()
         except BaseException:
             await self._session.rollback()
             raise
+        if turbo_ended:
+            from app.modules.proxy.account_cache import get_account_selection_cache
+
+            get_account_selection_cache().invalidate()
         return entries
 
     async def _resolve_postgresql_live_snapshot_owner(

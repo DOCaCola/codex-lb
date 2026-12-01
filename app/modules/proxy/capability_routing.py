@@ -4,10 +4,13 @@ import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import TypeVar
+
+from pydantic import BaseModel
 
 from app.core.clients.proxy import CODEX_LB_REQUIRED_CAPABILITY_HEADER, ProxyResponseError, UpstreamAccountStamp
 from app.core.errors import openai_error
-from app.core.openai.model_registry import get_model_registry
+from app.core.openai.model_registry import canonical_service_tier_value, get_model_registry
 from app.core.types import JsonValue
 from app.core.utils.json_guards import is_json_mapping
 from app.db.models import Account
@@ -32,6 +35,11 @@ _TERMINAL_WINDOW_SLOT_RE = re.compile(r":\d+$")
 # Codex prefers Daybreak blue over red when a model advertises both.
 _DAYBREAK_ACCESS_PROGRAMS = ("daybreak_blue", "daybreak_red")
 _STANDARD_ACCESS_PROGRAM = "standard"
+
+TURBO_ULTRAFAST_TIER = "ultrafast"
+TURBO_FAST_TIER = "priority"
+
+_TieredPayload = TypeVar("_TieredPayload", bound=BaseModel)
 
 
 class RoutingCapability(StrEnum):
@@ -129,11 +137,65 @@ def cyber_access_program_for_account(account: Account, model: str | None) -> str
     return _STANDARD_ACCESS_PROGRAM if _STANDARD_ACCESS_PROGRAM in programs else None
 
 
-def upstream_account_stamp(account: Account, model: str | None) -> UpstreamAccountStamp:
+def turbo_service_tier_for_account(account: Account, model: str | None, api_key: ApiKeyData | None) -> str | None:
+    """Return the speed tier turbo mode forces on ``account`` for ``model``, or ``None`` when it forces none.
+
+    Turbo uses the fastest tier the account's own catalog offers for the model: Ultrafast when enabled and
+    offered, otherwise Fast. An API key's enforced tier always wins, and a model the account offers neither
+    tier for keeps the client's tier.
+    """
+    if account.turbo_enabled_at is None or model is None:
+        return None
+    if api_key is not None and api_key.enforced_service_tier is not None:
+        return None
+    registry = get_model_registry()
+    tiers = (TURBO_ULTRAFAST_TIER, TURBO_FAST_TIER) if account.turbo_ultrafast else (TURBO_FAST_TIER,)
+    for tier in tiers:
+        account_ids = registry.account_ids_for_model_service_tier(model, tier)
+        if account_ids is not None and account.id in account_ids:
+            return tier
+    return None
+
+
+def with_turbo_service_tier(payload: _TieredPayload, account: Account, api_key: ApiKeyData | None) -> _TieredPayload:
+    """Return ``payload`` at the tier turbo mode forces on ``account``, or ``payload`` itself without turbo."""
+    tier = turbo_service_tier_for_account(account, getattr(payload, "model", None), api_key)
+    if tier is None or getattr(payload, "service_tier", None) == tier:
+        return payload
+    return payload.model_copy(update={"service_tier": tier})
+
+
+def upstream_account_stamp(
+    account: Account,
+    model: str | None,
+    *,
+    client_service_tier: str | None,
+    sent_service_tier: str | None,
+    api_key: ApiKeyData | None,
+) -> UpstreamAccountStamp:
+    """Derive the account-specific request fields for one upstream send.
+
+    ``client_service_tier`` is the tier the request carried before any account stamp and
+    ``sent_service_tier`` the tier the current request text carries. The stamp sets the tier whenever turbo
+    changes it, or when a previous account's turbo stamp must be undone after a move to another account.
+    """
+    turbo_tier = turbo_service_tier_for_account(account, model, api_key)
+    service_tier = turbo_tier if turbo_tier is not None else client_service_tier
+    canonical_client_tier = _canonical_tier(client_service_tier)
+    service_tier_set = (
+        _canonical_tier(service_tier) != canonical_client_tier
+        or _canonical_tier(sent_service_tier) != canonical_client_tier
+    )
     return UpstreamAccountStamp(
         codex_installation_id=account.codex_installation_id,
         cyber_access_program=cyber_access_program_for_account(account, model),
+        service_tier=service_tier,
+        service_tier_set=service_tier_set,
     )
+
+
+def _canonical_tier(value: str | None) -> str | None:
+    return canonical_service_tier_value(value) if value is not None else None
 
 
 def capability_lineage_aliases(

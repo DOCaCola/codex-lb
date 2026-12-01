@@ -24,7 +24,9 @@ from app.db.models import (
     ModelDisplayName,
     ModelRedirect,
 )
+from app.modules.accounts.turbo import cancel_all_turbo
 from app.modules.dashboard_users.repository import DashboardUsersRepository
+from app.modules.proxy.account_cache import get_account_selection_cache
 
 _SETTINGS_ID = 1
 
@@ -289,6 +291,9 @@ class SettingsRepository:
             upstream_proxy_routing_enabled is not None
             and upstream_proxy_routing_enabled != settings.upstream_proxy_routing_enabled
         ) or (upstream_proxy_default_pool_id or None) != settings.upstream_proxy_default_pool_id
+        # Prohibiting fast mode ends turbo everywhere: the two never hold at once. The bulk account update runs
+        # before any settings field changes, so its autoflush cannot emit an extra versioned settings UPDATE.
+        turbo_cancelled = bool(prohibit_fast_mode) and bool(await cancel_all_turbo(self._session))
         if sticky_threads_enabled is not None:
             settings.sticky_threads_enabled = sticky_threads_enabled
         if upstream_stream_transport is not None:
@@ -542,10 +547,14 @@ class SettingsRepository:
         # requests as soon as the commit returns, and any await before the
         # clear would let them resolve from the stale per-account route cache
         # (e.g. cached direct egress immediately after routing was enabled).
-        await self.commit_refresh(
-            settings,
-            on_committed=get_upstream_route_cache().clear if upstream_route_inputs_changed else None,
-        )
+
+        def on_committed() -> None:
+            if upstream_route_inputs_changed:
+                get_upstream_route_cache().clear()
+            if turbo_cancelled:
+                get_account_selection_cache().invalidate()
+
+        await self.commit_refresh(settings, on_committed=on_committed)
         return settings
 
     async def commit_refresh(

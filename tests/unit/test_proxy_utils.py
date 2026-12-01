@@ -1424,6 +1424,7 @@ async def test_revalidate_open_websocket_account_uses_current_model_and_tier(mon
         request_log_id="log_ws_revalidate",
         model="gpt-5.6-sol",
         service_tier="priority",
+        client_service_tier="priority",
         requested_service_tier="priority",
         reasoning_effort="high",
         api_key_reservation=None,

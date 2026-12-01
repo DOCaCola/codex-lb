@@ -24,6 +24,8 @@ function renderDetail(account: AccountSummary, props: Partial<AccountDetailProps
     onRoutingPolicyChange: vi.fn(),
     onCreditPolicyChange: vi.fn(),
     onSecurityWorkAuthorizedChange: vi.fn(),
+    fastModeProhibited: false,
+    onTurboChange: vi.fn(),
     ...props,
   };
   renderWithProviders(<AccountDetail account={account} busy={false} {...handlers} />);
@@ -37,6 +39,48 @@ async function openSettings() {
 afterEach(() => useAuthStore.setState({ permissions: ADMIN_PERMISSIONS }));
 
 describe("AccountDetail", () => {
+  it("turns turbo on with the account's options and lists the tier per model", async () => {
+    const user = userEvent.setup();
+    const account = createAccountSummary({
+      turboModels: [
+        { model: "gpt-6.2-sol", fast: true, ultrafast: true },
+        { model: "gpt-6.2-astra", fast: true, ultrafast: false },
+      ],
+    });
+    const { onTurboChange } = renderDetail(account);
+    await openSettings();
+
+    const card = screen.getByTestId("turbo-mode");
+    expect(card).toHaveTextContent("Ultrafast on GPT 6.2 Sol, Fast on the other models.");
+    await user.click(screen.getByRole("button", { name: "Enable turbo" }));
+    expect(onTurboChange).toHaveBeenCalledWith(account.accountId, { enabled: true, ultrafast: true, autoOff: true }, "on");
+  });
+
+  it("shows running turbo with its cancel action and refuses turbo while fast mode is prohibited", async () => {
+    const user = userEvent.setup();
+    const running = createAccountSummary({
+      turboEnabledAt: "2026-12-01T08:00:00Z",
+      turboAutoOff: false,
+      turboModels: [{ model: "gpt-6.2-sol", fast: true, ultrafast: false }],
+    });
+    const { onTurboChange } = renderDetail(running);
+    await openSettings();
+
+    expect(screen.getByTestId("turbo-mode")).toHaveTextContent("stays on until cancelled");
+    await user.click(screen.getByRole("button", { name: "Cancel turbo" }));
+    expect(onTurboChange).toHaveBeenCalledWith(running.accountId, { enabled: false, ultrafast: true, autoOff: false }, "off");
+  });
+
+  it("disables turbo while fast mode is prohibited", async () => {
+    renderDetail(createAccountSummary({ turboModels: [{ model: "gpt-6.2-sol", fast: true, ultrafast: false }] }), {
+      fastModeProhibited: true,
+    });
+    await openSettings();
+
+    expect(screen.getByRole("button", { name: "Enable turbo" })).toBeDisabled();
+    expect(screen.getByTestId("turbo-mode")).toHaveTextContent("Unavailable while fast mode is prohibited.");
+  });
+
   it("keeps usage on the Overview tab and account options on the Settings tab", async () => {
     renderDetail(createAccountSummary());
 

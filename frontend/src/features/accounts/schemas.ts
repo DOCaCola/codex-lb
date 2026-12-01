@@ -56,6 +56,15 @@ const AccountLimitWarmupStatusSchema = z.object({
   errorMessage: z.string().nullable().optional(),
 });
 
+/** A model on which turbo changes the speed, with the fast tiers this account's catalog offers for it. */
+const AccountTurboModelSchema = z.object({
+  model: z.string(),
+  fast: z.boolean(),
+  ultrafast: z.boolean(),
+});
+
+export type AccountTurboModel = z.infer<typeof AccountTurboModelSchema>;
+
 const AccountAdditionalWindowSchema = z.object({
   usedPercent: z.number().nullable(),
   resetAt: z.number().nullable().optional(),
@@ -108,6 +117,10 @@ export const AccountSummarySchema = z.object({
   additionalQuotas: z.array(AccountAdditionalQuotaSchema).default([]),
   limitWarmupEnabled: z.boolean().default(false),
   limitWarmup: AccountLimitWarmupStatusSchema.nullable().optional(),
+  turboEnabledAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  turboUltrafast: z.boolean().default(true),
+  turboAutoOff: z.boolean().default(true),
+  turboModels: z.array(AccountTurboModelSchema).default([]),
   isEmailDuplicate: z.boolean().optional(),
   availableResetCredits: z.number().nullable().optional(),
   resetCreditNearestExpiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
@@ -268,6 +281,20 @@ export const AccountLimitWarmupUpdateResponseSchema = z.object({
   status: z.string(),
   enabled: z.boolean(),
 });
+
+export const AccountTurboUpdateRequestSchema = z.object({
+  enabled: z.boolean(),
+  ultrafast: z.boolean(),
+  autoOff: z.boolean(),
+});
+
+export const AccountTurboUpdateResponseSchema = z.object({
+  enabledAt: z.iso.datetime({ offset: true }).nullable(),
+  ultrafast: z.boolean(),
+  autoOff: z.boolean(),
+});
+
+export type AccountTurboUpdateRequest = z.infer<typeof AccountTurboUpdateRequestSchema>;
 
 export const AccountRoutingPolicyUpdateRequestSchema = z.object({
   routingPolicy: AccountRoutingPolicySchema,

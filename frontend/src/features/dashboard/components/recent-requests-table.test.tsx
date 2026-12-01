@@ -681,6 +681,9 @@ describe("RecentRequestsTable", () => {
              limitWarmupEnabled: false,
              creditPolicy: "spend",
              additionalQuotas: [],
+             turboUltrafast: true,
+             turboAutoOff: true,
+             turboModels: [],
            },
          ]}
         requests={[

@@ -12,6 +12,9 @@ import {
   AccountModelSelectionRequestSchema,
   AccountLimitWarmupUpdateRequestSchema,
   AccountLimitWarmupUpdateResponseSchema,
+  AccountTurboUpdateRequestSchema,
+  AccountTurboUpdateResponseSchema,
+  type AccountTurboUpdateRequest,
   AccountUpdateRequestSchema,
   AccountsResponseSchema,
   AccountRoutingPolicyUpdateRequestSchema,
@@ -104,6 +107,14 @@ export function updateAccountLimitWarmup(accountId: string, enabled: boolean) {
     `${ACCOUNTS_BASE_PATH}/${encodeURIComponent(accountId)}/limit-warmup`,
     AccountLimitWarmupUpdateResponseSchema,
     { body: payload },
+  );
+}
+
+export function updateAccountTurbo(accountId: string, request: AccountTurboUpdateRequest) {
+  return put(
+    `${ACCOUNTS_BASE_PATH}/${encodeURIComponent(accountId)}/turbo`,
+    AccountTurboUpdateResponseSchema,
+    { body: AccountTurboUpdateRequestSchema.parse(request) },
   );
 }
 

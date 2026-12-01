@@ -112,7 +112,7 @@ export function DashboardPage() {
   const projectionsQuery = useDashboardProjections(
     Boolean(dashboardQuery.data),
   );
-  const { resumeMutation } = useAccountMutations();
+  const { resumeMutation, turboMutation } = useAccountMutations();
   const resetCreditDialog = useDialogState<ResetCreditDialogTarget>();
   const claudeResetDialog = useDialogState<{ accountId: string }>();
 
@@ -181,6 +181,12 @@ export function DashboardPage() {
           availableResetCredits: account.availableResetCredits ?? 0,
         }),
       onClaudeResetGrants: (accountId: string) => claudeResetDialog.show({ accountId }),
+      onCancelTurbo: (account: AccountSummary) =>
+        void turboMutation.mutateAsync({
+          accountId: account.accountId,
+          request: { enabled: false, ultrafast: account.turboUltrafast, autoOff: account.turboAutoOff },
+          change: "off",
+        }),
     }),
     [
       antigravity.update,
@@ -191,6 +197,7 @@ export function DashboardPage() {
       openRouter.update,
       resetCreditDialog,
       resumeMutation,
+      turboMutation,
     ],
   );
 

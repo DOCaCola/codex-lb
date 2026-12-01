@@ -1014,6 +1014,31 @@ class AccountsRepository:
             await self._session.commit()
             return result.scalar_one_or_none() is not None
 
+    async def update_turbo(
+        self,
+        account_id: str,
+        *,
+        enabled: bool,
+        ultrafast: bool,
+        auto_off: bool,
+    ) -> tuple[datetime | None, bool, bool] | None:
+        """Set turbo mode and return its stored state; enabling keeps the start time of turbo already on."""
+        async with sqlite_writer_section():
+            result = await self._session.execute(
+                update(Account)
+                .where(Account.id == account_id)
+                .where(Account.delete_requested_at.is_(None))
+                .values(
+                    turbo_enabled_at=(func.coalesce(Account.turbo_enabled_at, utcnow()) if enabled else None),
+                    turbo_ultrafast=ultrafast,
+                    turbo_auto_off=auto_off,
+                )
+                .returning(Account.turbo_enabled_at, Account.turbo_ultrafast, Account.turbo_auto_off)
+            )
+            row = result.one_or_none()
+            await self._session.commit()
+            return None if row is None else (row[0], row[1], row[2])
+
     async def update_model_selection(
         self,
         account_id: str,

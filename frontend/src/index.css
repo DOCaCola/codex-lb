@@ -215,6 +215,54 @@
   transform: scale(0.97);
 }
 
+/* Turbo mode: the account runs every request at its fastest speed tier. */
+:root {
+  --turbo: #f97316;
+  --turbo-2: #ef4444;
+}
+.dark {
+  --turbo: #fb923c;
+  --turbo-2: #f87171;
+}
+@keyframes turbo-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes turbo-sheen {
+  0% { background-position: -120% 0, 0 0; }
+  60%, 100% { background-position: 220% 0, 0 0; }
+}
+.turbo-fan {
+  animation: turbo-spin 0.9s linear infinite;
+}
+.turbo-fan-slow {
+  animation-duration: 1.6s;
+}
+.turbo-accent {
+  color: var(--turbo);
+}
+.turbo-badge {
+  color: var(--turbo);
+  background:
+    linear-gradient(100deg, transparent 30%, color-mix(in oklch, var(--turbo) 28%, transparent) 50%, transparent 70%) no-repeat,
+    color-mix(in oklch, var(--turbo) 13%, transparent);
+  background-size: 60% 100%, 100% 100%;
+  animation: turbo-sheen 3.2s ease-in-out infinite;
+}
+.turbo-tag {
+  background: color-mix(in oklch, var(--turbo) 15%, transparent);
+  color: var(--turbo);
+}
+.turbo-live {
+  background: color-mix(in oklch, var(--turbo) 8%, transparent);
+  border: 1px solid color-mix(in oklch, var(--turbo) 25%, transparent);
+}
+.turbo-enable {
+  background: linear-gradient(100deg, var(--turbo), var(--turbo-2));
+}
+.turbo-enable:hover {
+  filter: brightness(1.05);
+}
+
 /* Smooth gradient text */
 .text-gradient {
   background: linear-gradient(135deg, var(--primary), oklch(0.60 0.22 290));

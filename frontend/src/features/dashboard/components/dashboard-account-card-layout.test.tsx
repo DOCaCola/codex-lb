@@ -9,6 +9,31 @@ import { money } from "@/features/openrouter/display-values";
 import { createAccountSummary } from "@/test/mocks/factories";
 
 describe("dashboard account card layout", () => {
+  it("marks Codex accounts in turbo mode and cancels turbo from the badge", async () => {
+    const onCancelTurbo = vi.fn();
+    renderDashboardAccounts(
+      {
+        accounts: [
+          createAccountSummary({
+            accountId: "acc_turbo",
+            turboEnabledAt: "2026-12-01T08:00:00Z",
+            turboModels: [{ model: "gpt-6.2-sol", fast: true, ultrafast: true }],
+          }),
+          createAccountSummary({ accountId: "acc_plain" }),
+        ],
+      },
+      { actions: { onCancelTurbo } },
+    );
+    const [turbo, plain] = screen.getAllByTestId("dashboard-account-card");
+    expect(within(plain).queryByTestId("turbo-badge")).not.toBeInTheDocument();
+
+    fireEvent.click(within(turbo).getByTestId("turbo-badge"));
+    expect(await screen.findByText("Turbo mode is on")).toBeInTheDocument();
+    expect(screen.getByText("Ultrafast on every model")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel turbo" }));
+    expect(onCancelTurbo).toHaveBeenCalledWith(expect.objectContaining({ accountId: "acc_turbo" }));
+  });
+
   it("gives Codex cards with and without a notice the same bottom slots", () => {
     renderDashboardAccounts({
       accounts: [

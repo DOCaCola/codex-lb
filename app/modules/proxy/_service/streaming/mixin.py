@@ -385,7 +385,7 @@ from app.modules.proxy.affinity import (
     _sticky_key_from_session_header,  # noqa: F401
 )
 from app.modules.proxy.affinity_observation import AffinityObservation
-from app.modules.proxy.capability_routing import cyber_access_program_for_account
+from app.modules.proxy.capability_routing import cyber_access_program_for_account, with_turbo_service_tier
 from app.modules.proxy.checkpoint_history import checkpoint_scope, is_checkpoint_item, retain_completed_checkpoint
 from app.modules.proxy.durable_bridge_coordinator import (
     DurableBridgeLookup as DurableBridgeLookup,
@@ -460,6 +460,8 @@ class _StreamingMixin(_StreamingRetryMixin):
         account_id_value = account.id
         access_token = proxy._encryptor.decrypt(account.access_token_encrypted)
         account_id = _header_account_id(account.chatgpt_account_id)
+        # Per attempt: a retry on another account starts again from the client's tier.
+        payload = with_turbo_service_tier(payload, account, api_key)
         model = payload.model
         requested_service_tier = payload.service_tier
         service_tier = requested_service_tier

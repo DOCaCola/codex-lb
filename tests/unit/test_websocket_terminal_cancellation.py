@@ -22,6 +22,7 @@ from app.db.models import Account
 from app.modules.api_keys.service import ApiKeyData, ApiKeyUsageReservationData
 from app.modules.proxy import service as proxy_service
 from app.modules.proxy._service.websocket import mixin as websocket_mixin
+from tests.account_helpers import account_fixture
 from tests.simulation.virtual_time import VirtualClock, VirtualScheduler
 
 pytestmark = pytest.mark.unit
@@ -242,7 +243,7 @@ async def test_cancelled_websocket_scope_cleanup_is_deadline_bounded_and_remains
         state.awaiting_response_created = True
 
     async def connect_upstream(*_args: object, **_kwargs: object) -> tuple[Account, UpstreamWebSocket]:
-        account = cast(Account, SimpleNamespace(id="account_pending_cleanup", codex_installation_id=None))
+        account = cast(Account, account_fixture(id="account_pending_cleanup"))
         return account, cast(UpstreamWebSocket, upstream)
 
     async def relay_until_cancelled(*_args: object, **_kwargs: object) -> None:
@@ -418,7 +419,7 @@ async def test_cancelled_websocket_scope_cleanup_draws_on_published_post_drain_r
         state.awaiting_response_created = True
 
     async def connect_upstream(*_args: object, **_kwargs: object) -> tuple[Account, UpstreamWebSocket]:
-        account = cast(Account, SimpleNamespace(id="account_reserve_settlement", codex_installation_id=None))
+        account = cast(Account, account_fixture(id="account_reserve_settlement"))
         return account, cast(UpstreamWebSocket, upstream)
 
     async def relay_until_cancelled(*_args: object, **_kwargs: object) -> None:
@@ -663,7 +664,7 @@ async def test_cancelled_scope_isolates_owned_reconnect_child_failure_and_finish
         request_state.awaiting_response_created = True
 
     async def connect_upstream(*_args: object, **_kwargs: object) -> tuple[Account, UpstreamWebSocket]:
-        account = cast(Account, SimpleNamespace(id="account_retired", codex_installation_id=None))
+        account = cast(Account, account_fixture(id="account_retired"))
         return account, cast(UpstreamWebSocket, upstream)
 
     async def relay_transport_end(
@@ -2179,7 +2180,7 @@ async def test_scope_cancellation_while_waiting_for_reconnect_reader_preserves_a
         request_state.awaiting_response_created = True
 
     async def connect_upstream(*_args: object, **_kwargs: object) -> tuple[Account, UpstreamWebSocket]:
-        account = cast(Account, SimpleNamespace(id="account_reconnect_reader", codex_installation_id=None))
+        account = cast(Account, account_fixture(id="account_reconnect_reader"))
         return account, cast(UpstreamWebSocket, upstream)
 
     async def blocking_reconnect_reader(
