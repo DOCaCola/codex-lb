@@ -162,11 +162,11 @@ async def prepare_responses(
     continuation.source_id = prepared.source.id
     reasoning = logical.get("reasoning")
     thinking = projection.body.get("thinking")
-    progress_updates = isinstance(thinking, dict) and thinking.get("display") == "updates"
+    display = thinking.get("display") if isinstance(thinking, dict) else None
     hidden = isinstance(reasoning, dict) and reasoning.get("display") == "omitted"
     summary = reasoning.get("summary") if isinstance(reasoning, dict) else None
     # Under ``updates`` readable thinking is a progress update, delivered as commentary instead.
-    show_summary = not hidden and (chat_reasoning or (summary not in (None, "none") and not progress_updates))
+    show_summary = not hidden and (chat_reasoning or (summary not in (None, "none") and display != "updates"))
     return ClaudeAttempt(
         prepared,
         ResponsesProjection(
@@ -176,7 +176,8 @@ async def prepare_responses(
             search_enabled=projection.search_enabled,
             deferred_searches=projection.deferred_searches,
             show_summary=show_summary,
-            progress_updates=progress_updates,
+            thinking_display=display,
+            reasoning_summary=summary,
         ),
     )
 

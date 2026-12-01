@@ -149,8 +149,9 @@ class ResponsesProjection:
     search_enabled: bool = False
     # Readable thinking streams as the reasoning item's summary.
     show_summary: bool = False
-    # The request asked for ``display: "updates"``: thinking text is a progress update for the user.
-    progress_updates: bool = False
+    # The thinking display sent upstream and the reasoning summary the client requested.
+    thinking_display: JsonValue = None
+    reasoning_summary: JsonValue = None
     # Searches the request resumes, by call ID: the original search item ID and its deferred call. Anthropic
     # runs them first, so their results open this response without a call of their own.
     deferred_searches: dict[str, tuple[str, dict[str, JsonValue]]] = field(default_factory=dict)
@@ -359,6 +360,11 @@ class ResponsesProjection:
                     result["encrypted_function_args"] = []
             return result
         raise ClaudeError("Claude returned an unsupported content block")
+
+    @property
+    def progress_updates(self) -> bool:
+        """Under ``display: "updates"`` thinking text is a progress update for the user."""
+        return self.thinking_display == "updates"
 
     def _progress_update(self, block: dict[str, JsonValue]) -> str | None:
         """The readable text of a progress update; under ``updates`` only those blocks carry text."""
@@ -821,7 +827,7 @@ class ResponsesProjection:
         logger.info(
             "claude_message_stop request_id=%s response_id=%s model=%s stop_reason=%s status=%s "
             "blocks=%s output_tokens=%d open=%s pending_search=%d deferred_search=%d refusal_category=%s "
-            "withheld=%d delivered_output=%s progress_updates=%d",
+            "withheld=%d delivered_output=%s progress_updates=%d display=%s summary=%s",
             get_request_id(),
             self.response_id,
             self.scope.model,
@@ -836,6 +842,8 @@ class ResponsesProjection:
             len(withheld),
             self.delivered_output,
             self.progress_update_count,
+            self.thinking_display,
+            self.reasoning_summary,
         )
         if not valid:
             if self.stop_reason is not None and self.stop_reason not in _STOP_REASONS:

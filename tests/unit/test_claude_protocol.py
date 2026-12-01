@@ -1675,7 +1675,9 @@ REASONING = {"type": "thinking", "thinking": "", "signature": "sig-reasoning"}
 
 def _progress_adapter(*, updates=True):
     projected = project(request(tools=[LOOKUP_TOOL]), max_output_tokens=8192)
-    adapter = ResponsesProjection(scope(), projected.tools, codec(), progress_updates=updates)
+    adapter = ResponsesProjection(
+        scope(), projected.tools, codec(), thinking_display="updates" if updates else None, reasoning_summary="auto"
+    )
     return adapter, next(iter(projected.tools.by_wire))
 
 
@@ -1739,7 +1741,7 @@ def test_progress_update_is_delivered_as_commentary_after_its_signed_carrier(cap
     assert plain.presented is False
     terminal = events[-1]["response"]
     assert [item["id"] for item in terminal["output"]] == [item["id"] for _, item in done]
-    assert "progress_updates=1" in caplog.text
+    assert "progress_updates=1 display=updates summary=auto" in caplog.text
 
 
 def test_progress_update_copy_reaches_the_non_streaming_response():
