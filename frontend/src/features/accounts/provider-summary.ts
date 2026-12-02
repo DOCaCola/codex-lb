@@ -34,7 +34,8 @@ import type { OpenRouterAccount } from "@/features/openrouter/api";
 import { keyAllowance, money, openRouterBalance, openRouterStatus } from "@/features/openrouter/display-values";
 import type { AccountQuotaDisplayPreference } from "@/hooks/use-account-quota-display";
 import { normalizeStatus, type DashboardAccountStatus } from "@/utils/account-status";
-import { formatPercentNullable, formatQuotaResetLabel, formatSlug, parseDate, type CountdownKind } from "@/utils/formatters";
+import { codexPlanLabel } from "@/utils/codex-plans";
+import { formatPercentNullable, formatQuotaResetLabel, parseDate, type CountdownKind } from "@/utils/formatters";
 
 export type ProviderKind = AccountProvider;
 
@@ -302,7 +303,7 @@ function codexSummary(account: AccountSummary, context: SummaryContext, now: num
     blurName: !alias && isEmailLabel(name, account.email),
     subtitle: name === account.email ? null : account.email,
     blurSubtitle: true,
-    plan: formatSlug(account.planType),
+    plan: codexPlanLabel(account.planType, context.t),
     planKey: account.planType,
     status,
     tone: STATUS_TONE[status],
@@ -324,7 +325,7 @@ function codexSummary(account: AccountSummary, context: SummaryContext, now: num
     colorTarget: target,
     logsAccountId: account.accountId,
     activityKey: `account:${account.accountId}`,
-    searchText: `${account.email} ${account.alias ?? ""} ${account.displayName} ${account.accountId} ${account.planType} codex openai chatgpt`,
+    searchText: `${account.email} ${account.alias ?? ""} ${account.displayName} ${account.accountId} ${account.planType} ${codexPlanLabel(account.planType, context.t)} codex openai chatgpt`,
   };
 }
 

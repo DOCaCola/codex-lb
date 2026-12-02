@@ -2188,15 +2188,19 @@ async def test_usage_refresh_skips_workspace_account_when_payload_omits_workspac
 
 
 @pytest.mark.asyncio
-async def test_usage_refresh_applies_paid_plan_upgrade_without_workspace(monkeypatch) -> None:
+@pytest.mark.parametrize(("stored_plan", "reported_plan"), [("plus", "pro"), ("pro", "promax"), ("pro", "prolite")])
+async def test_usage_refresh_applies_paid_plan_upgrade_without_workspace(
+    monkeypatch, stored_plan: str, reported_plan: str
+) -> None:
     """Regression for #1086: a Plus -> Pro upgrade on a workspace-less account
-    must be persisted instead of being skipped as an identity mismatch."""
+    must be persisted instead of being skipped as an identity mismatch. The same
+    holds for a change between the Pro 100, Pro 200 and Pro 500 tiers."""
 
     async def stub_fetch_usage(*, access_token: str, account_id: str | None, **_: Any) -> UsagePayload:
         del access_token, account_id
         return UsagePayload.model_validate(
             {
-                "plan_type": "pro",
+                "plan_type": reported_plan,
                 "rate_limit": {
                     "primary_window": {
                         "used_percent": 10.0,
@@ -2214,13 +2218,13 @@ async def test_usage_refresh_applies_paid_plan_upgrade_without_workspace(monkeyp
     updater = UsageUpdater(usage_repo, accounts_repo=accounts_repo)
     account = _make_account("acc_personal_upgrade", "upstream_user", email="same@example.com")
     account.workspace_id = None
-    account.plan_type = "plus"
+    account.plan_type = stored_plan
     accounts_repo.accounts_by_id[account.id] = account
 
     await updater.refresh_accounts([account], latest_usage={})
 
     assert usage_repo.entries != []
-    assert account.plan_type == "pro"
+    assert account.plan_type == reported_plan
     assert account.workspace_id is None
 
 

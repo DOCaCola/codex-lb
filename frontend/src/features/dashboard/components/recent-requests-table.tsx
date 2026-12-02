@@ -56,6 +56,7 @@ import { ProviderAccountName, type AccountProvider } from "@/components/brand/pr
 import { sourceKindProvider } from "@/components/brand/account-provider";
 import { ServiceTierMark } from "@/components/brand/service-tier-mark";
 import { modelDisplayName } from "@/utils/model-display";
+import { codexPlanLabel } from "@/utils/codex-plans";
 import { isServiceTierDowngrade, serviceTierLabel, visibleServiceTier } from "@/utils/service-tiers";
 import { usePermission } from "@/features/auth/hooks/use-auth";
 import { useDateDisplayFormatStore } from "@/hooks/use-date-format";
@@ -68,7 +69,6 @@ import {
   formatCurrency,
   formatModelLabel,
   formatElapsed,
-  formatSlug,
 } from "@/utils/formatters";
 
 const STATUS_CLASS_MAP: Record<string, string> = {
@@ -334,7 +334,7 @@ export function RecentRequestsTable({
     if (!plan) return missing;
     if (request.modelSourceKind === "claude") return t(`claude.subscription.${plan}`);
     if (request.modelSourceKind === "antigravity") return t(`antigravity.plan.${plan}`);
-    return formatSlug(plan);
+    return codexPlanLabel(plan, t);
   };
   const [selectedRequest, setSelectedRequest] = useState<RequestLog | null>(null);
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);

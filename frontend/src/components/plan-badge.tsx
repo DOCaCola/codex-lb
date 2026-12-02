@@ -29,6 +29,10 @@ const PLAN_COLORS = new Map<string, PlanColors>([
     light: ["#6d28d9", "#f5f3ff", "#ddd6fe"],
     dark: ["#c4b5fd", "#281746", "#60438c"],
   }],
+  ["promax", {
+    light: ["#c2410c", "#fff7ed", "#fed7aa"],
+    dark: ["#fdba74", "#3b1d0c", "#7c3d17"],
+  }],
   ["team", {
     light: ["#0369a1", "#f0f9ff", "#bae6fd"],
     dark: ["#7dd3fc", "#0c2b40", "#285673"],

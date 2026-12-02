@@ -329,7 +329,7 @@ describe("Provider identity and readable models", () => {
 describe("plan badge colors", () => {
   it("gives all known plan keys their own colors in both themes", () => {
     const plans = [
-      "free", "plus", "prolite", "pro", "team", "business", "enterprise", "edu",
+      "free", "plus", "prolite", "pro", "promax", "team", "business", "enterprise", "edu",
       "max", "ultra", "unknown",
       "guest", "go", "free_workspace", "education", "quorum", "k12",
     ];
@@ -356,10 +356,22 @@ describe("plan badge colors", () => {
       createRequestLogEntry({ id: 5, requestId: "free", planType: "free" }),
     ]} />);
     const badges = [...container.querySelectorAll<HTMLElement>(".plan-badge")];
-    expect(badges.map(badge => badge.textContent)).toEqual(["Pro", "Pro", "Unknown plan", "Future tier", "Free"]);
+    expect(badges.map(badge => badge.textContent)).toEqual(["Pro 200", "Pro", "Unknown plan", "Future tier", "Free"]);
     expect(badges[0].style.cssText).toBe(badges[1].style.cssText);
     expect(badges[2].style.cssText).toBe(badges[3].style.cssText);
     expect(badges[2].style.cssText).not.toBe(badges[4].style.cssText);
+  });
+
+  it("names Codex plans the way the Codex client does", () => {
+    const { container } = render(<RecentRequestsTable {...PAGINATION_PROPS} accounts={[]} requests={[
+      createRequestLogEntry({ id: 1, requestId: "lite", planType: "prolite" }),
+      createRequestLogEntry({ id: 2, requestId: "pro", planType: "pro" }),
+      createRequestLogEntry({ id: 3, requestId: "max", planType: "promax" }),
+      createRequestLogEntry({ id: 4, requestId: "team", planType: "team" }),
+      createRequestLogEntry({ id: 5, requestId: "premium", planType: "self_serve_business_prolite" }),
+    ]} />);
+    const badges = [...container.querySelectorAll<HTMLElement>(".plan-badge")];
+    expect(badges.map(badge => badge.textContent)).toEqual(["Pro 100", "Pro 200", "Pro 500", "Business", "Business Premium"]);
   });
 
   it.each([null, "", "  "])("keeps a missing snapshot %j unbadged", planType => {

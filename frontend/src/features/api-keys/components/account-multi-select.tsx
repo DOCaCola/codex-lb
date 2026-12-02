@@ -17,7 +17,8 @@ import { useAccounts } from "@/features/accounts/hooks/use-accounts";
 import type { AccountSummary } from "@/features/accounts/schemas";
 import { cn } from "@/lib/utils";
 import { isAccountAssignmentSelectable, normalizeStatus } from "@/utils/account-status";
-import { formatPercentNullable, formatSlug, formatWindowLabel } from "@/utils/formatters";
+import { codexPlanLabel } from "@/utils/codex-plans";
+import { formatPercentNullable, formatWindowLabel } from "@/utils/formatters";
 
 export type AccountMultiSelectProps = {
   value: string[];
@@ -97,8 +98,8 @@ function AccountOption({ account }: { account: AccountSummary }) {
   const title = account.displayName || account.email;
   const subtitle =
     account.displayName && account.displayName !== account.email
-      ? `${account.email} · ${formatSlug(account.planType)}`
-      : formatSlug(account.planType);
+      ? `${account.email} · ${codexPlanLabel(account.planType, t)}`
+      : codexPlanLabel(account.planType, t);
   const limitChips = buildLimitChips(account, t);
 
   return (

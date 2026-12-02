@@ -4,6 +4,7 @@ import {
   buildProviderGroups,
   filterGroups,
   linearPacePercent,
+  matchesSearch,
   summarizeEntry,
   summarizeSources,
   type ProviderSummary,
@@ -59,6 +60,14 @@ describe("provider summaries", () => {
       summaryContext({ now: NOW }),
     );
     expect(summaries.map((summary) => summary.id)).toEqual(["pro", "plus", "z", "a"]);
+  });
+
+  it("names Codex Pro tiers as the Codex client does and finds them by either name", () => {
+    expect(["prolite", "pro", "promax"].map((planType) => codex({ planType }).plan)).toEqual(["Pro 100", "Pro 200", "Pro 500"]);
+    const proMax = codex({ planType: "promax" });
+    expect(matchesSearch(proMax, "pro 500")).toBe(true);
+    expect(matchesSearch(proMax, "promax")).toBe(true);
+    expect(matchesSearch(codex({ planType: "pro" }), "pro 500")).toBe(false);
   });
 
   it("shows the weekly and 5-hour Codex windows by the quota preference", () => {
