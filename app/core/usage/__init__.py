@@ -17,14 +17,20 @@ from app.core.usage.types import (
 )
 from app.db.models import Account
 
+# Pro and Business Premium tiers are multiples of the Plus allowance, per
+# OpenAI's staff statement after the 2026-10-29 Pro changes: Pro 100 (prolite)
+# 10x, Pro 200 (pro) 20x, Pro 500 (promax) 50x, Business Premium
+# (self_serve_business_prolite) 5x.
 PLAN_CAPACITY_CREDITS_PRIMARY = {
     "free": 0.0,
     "plus": 225.0,
     "business": 225.0,
     "team": 225.0,
     "edu": 225.0,
-    "pro": 1500.0,
-    "prolite": 1125.0,
+    "prolite": 2250.0,
+    "pro": 4500.0,
+    "promax": 11250.0,
+    "self_serve_business_prolite": 1125.0,
     "enterprise": 1500.0,
 }
 
@@ -34,8 +40,10 @@ PLAN_CAPACITY_CREDITS_SECONDARY = {
     "business": 7560.0,
     "team": 7560.0,
     "edu": 7560.0,
-    "pro": 50400.0,
-    "prolite": 37800.0,
+    "prolite": 75600.0,
+    "pro": 151200.0,
+    "promax": 378000.0,
+    "self_serve_business_prolite": 37800.0,
     "enterprise": 50400.0,
 }
 

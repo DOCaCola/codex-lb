@@ -53,7 +53,7 @@ def test_accounts_without_a_5h_window_do_not_make_the_pool_5h_limited() -> None:
 
     assert pool.primary is not None
     # Plus is exhausted; both Pro accounts have no 5h limit.
-    assert pool.primary.used_percent == pytest.approx(225.0 / (1500.0 + 1500.0 + 225.0) * 100.0)
+    assert pool.primary.used_percent == pytest.approx(225.0 / (4500.0 + 4500.0 + 225.0) * 100.0)
     assert pool.primary.reset_at == 1_000
     assert pool.primary.window_minutes == 300
     assert pool.monthly is None
@@ -71,7 +71,7 @@ def test_an_exhausted_account_counts_as_fully_used_in_every_window() -> None:
     )
 
     assert pool.primary is not None
-    assert pool.primary.used_percent == pytest.approx((1500.0 + 22.5) / (1500.0 + 225.0) * 100.0)
+    assert pool.primary.used_percent == pytest.approx((4500.0 + 22.5) / (4500.0 + 225.0) * 100.0)
     # The Pro account has no 5h usage of its own, so its weekly reset does not set the 5h reset.
     assert pool.primary.reset_at == 1_000
 
@@ -120,7 +120,7 @@ def test_an_elapsed_sample_no_longer_reports_its_window() -> None:
     assert pool.primary is None
     assert pool.secondary is not None
     # The elapsed 100% sample does not mark the account exhausted.
-    assert pool.secondary.used_percent == pytest.approx((7560.0 * 0.4 + 50400.0 * 0.1) / (7560.0 + 50400.0) * 100.0)
+    assert pool.secondary.used_percent == pytest.approx((7560.0 * 0.4 + 151200.0 * 0.1) / (7560.0 + 151200.0) * 100.0)
 
 
 def test_accounts_weigh_equally_when_no_plan_capacity_is_known() -> None:

@@ -156,7 +156,7 @@ def test_weekly_pace_recent_burn_counts_delta_across_hour_boundary() -> None:
         },
     )
 
-    assert pace.burn_rate_recent_credits_per_hour == pytest.approx(5_040.0)
+    assert pace.burn_rate_recent_credits_per_hour == pytest.approx(15_120.0)
 
 
 def test_weekly_pace_recent_burn_uses_floored_observed_span() -> None:
@@ -171,7 +171,7 @@ def test_weekly_pace_recent_burn_uses_floored_observed_span() -> None:
         },
     )
 
-    assert pace.burn_rate_recent_credits_per_hour == pytest.approx(10_080.0)
+    assert pace.burn_rate_recent_credits_per_hour == pytest.approx(30_240.0)
 
 
 def test_weekly_pace_recent_burn_skips_reset_delta() -> None:

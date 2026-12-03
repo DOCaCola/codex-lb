@@ -66,9 +66,9 @@ def test_chatgpt_pool_leaves_out_windows_only_blocked_accounts_report() -> None:
         runway_status="safe",
         depletion_eta_hours=None,
         next_relief_in_hours=9.0,
-        headroom_credits=36_792.0,
-        next_relief_credits=50_400.0,
-        total_full_credits=108_360.0,
+        headroom_credits=110_376.0,
+        next_relief_credits=151_200.0,
+        total_full_credits=309_960.0,
     )
 
     pool = chatgpt_pool(accounts=accounts, latest=latest, models=["gpt-6-sol"], pace=pace, now=NOW)
@@ -76,13 +76,13 @@ def test_chatgpt_pool_leaves_out_windows_only_blocked_accounts_report() -> None:
     assert pool.accounts.model_dump() == {"total": 3, "ready": 1}
     (weekly,) = pool.windows
     assert weekly.id == "weekly"
-    # 36,792 of 108,360 weekly credits.
-    assert weekly.left_percent == 34.0
+    # 110,376 of 309,960 weekly credits.
+    assert weekly.left_percent == 35.6
     assert weekly.resets_at == datetime(2026, 11, 7, 20, 0, tzinfo=UTC)
     assert weekly.exhausts_at is None
     assert weekly.relief is not None
     assert weekly.relief.at == datetime(2026, 11, 7, 20, 0, tzinfo=UTC)
-    assert weekly.relief.left_percent == 80.5
+    assert weekly.relief.left_percent == 84.4
     assert pool.stale is False
 
 

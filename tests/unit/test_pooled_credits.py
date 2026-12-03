@@ -92,7 +92,7 @@ class TestComputePooledCredits:
         assert result.remaining_percent_primary < 80.0
         assert result.remaining_percent_secondary is not None
         assert result.remaining_percent_secondary < 90.0
-        assert result.capacity_credits_primary == 225.0 + 1500.0
+        assert result.capacity_credits_primary == 225.0 + 4500.0
 
     def test_free_tier_hides_primary_bar(self) -> None:
         acc_free = _make_account("acc-free", "free")
@@ -254,7 +254,7 @@ class TestComputePooledCredits:
             },
         )
 
-        assert result.capacity_credits_primary == 225.0 + 1500.0
+        assert result.capacity_credits_primary == 225.0 + 4500.0
         assert result.remaining_percent_primary is not None
         assert result.remaining_percent_primary > 0
 

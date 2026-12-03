@@ -45,9 +45,25 @@ def test_normalize_usage_window_defaults():
 def test_capacity_for_plan():
     assert capacity_for_plan("plus", "5h") is not None
     assert capacity_for_plan("plus", "7d") is not None
-    assert capacity_for_plan("prolite", "5h") == pytest.approx(1125.0)
-    assert capacity_for_plan("prolite", "7d") == pytest.approx(37800.0)
+    assert capacity_for_plan("prolite", "5h") == pytest.approx(2250.0)
+    assert capacity_for_plan("prolite", "7d") == pytest.approx(75600.0)
     assert capacity_for_plan("unknown", "5h") is None
+
+
+@pytest.mark.parametrize(
+    ("plan_type", "plus_multiple"),
+    [
+        ("prolite", 10),
+        ("pro", 20),
+        ("promax", 50),
+        ("self_serve_business_prolite", 5),
+    ],
+)
+def test_pro_and_business_premium_capacity_are_plus_multiples(plan_type: str, plus_multiple: int) -> None:
+    for window in ("5h", "7d"):
+        plus_capacity = capacity_for_plan("plus", window)
+        assert plus_capacity is not None
+        assert capacity_for_plan(plan_type, window) == pytest.approx(plus_capacity * plus_multiple)
 
 
 def test_summarize_usage_window_includes_prolite_capacity():
@@ -71,8 +87,8 @@ def test_summarize_usage_window_includes_prolite_capacity():
 
     summary = summarize_usage_window([row], {account.id: account}, "primary")
 
-    assert summary.capacity_credits == pytest.approx(1125.0)
-    assert summary.used_credits == pytest.approx(281.25)
+    assert summary.capacity_credits == pytest.approx(2250.0)
+    assert summary.used_credits == pytest.approx(562.5)
     assert summary.used_percent == pytest.approx(25.0)
 
 
