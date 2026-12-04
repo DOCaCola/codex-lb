@@ -1397,6 +1397,117 @@ async def test_native_count_tokens_forwards_json_and_headers_without_generation_
     assert next(row for row in logs if row["model"] == MODEL)["planType"] == "unknown"
 
 
+@pytest.mark.parametrize("count", [False, True])
+async def test_signed_native_json_posts_exact_ingress_bytes(async_client, pool, monkeypatch, count):
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    from app.modules.claude import transport
+
+    captured = []
+    quoted = "literal x-anthropic-billing-header: cch=00000;"
+    body = {
+        "model": "claude-opus-5",
+        "system": [{"type": "text", "text": "x-anthropic-billing-header: cc_version=test; cch=12345;"}],
+        "messages": [{"role": "user", "content": quoted}],
+    }
+    if not count:
+        body["max_tokens"] = 10
+    raw = json.dumps(body, indent=3).encode() + b"\n"
+    reply = (
+        {"input_tokens": 2}
+        if count
+        else {"id": "msg_signed", "content": [{"type": "text", "text": "ok"}], "usage": {}, "stop_reason": "end_turn"}
+    )
+
+    @asynccontextmanager
+    async def post(url, **kwargs):
+        captured.append((kwargs["data"], kwargs["json"]))
+        yield SimpleNamespace(status=200, headers={}, json=AsyncMock(return_value=reply))
+
+    @asynccontextmanager
+    async def lease():
+        yield SimpleNamespace(post=post)
+
+    monkeypatch.setattr(transport, "lease_model_source_session", lease)
+    path = "/v1/messages/count_tokens" if count else "/v1/messages"
+    headers = {**native_headers(), "content-type": "application/json"}
+    response = await async_client.post(path, headers=headers, content=raw)
+    assert response.status_code == 200, response.text
+    response = await async_client.post(path, headers=headers, json={**body, "model": MODEL})
+    assert response.status_code == 400
+    assert "rewritten" in response.text
+    assert captured == [(raw, None)]
+
+
+async def test_native_tool_loop_and_new_prompt_keep_client_owned_metadata(async_client, pool, monkeypatch):
+    captured, _ = install_upstream(monkeypatch, message_id="msg_tool_loop")
+    headers = {**native_headers(), "x-claude-code-agent-id": "child", "x-claude-code-prompt-id": "p1"}
+    body = {
+        "model": "claude-opus-5",
+        "max_tokens": 40,
+        "stream": True,
+        "system": [{"type": "text", "text": "x-anthropic-billing-header: cc_entrypoint=cli;"}],
+        "messages": [{"role": "user", "content": "first prompt"}],
+    }
+    response = await async_client.post("/v1/messages", headers=headers, json=body)
+    assert response.status_code == 200
+    diagnostics = {"previous_message_id": "msg_tool_loop"}
+    quoted = "x-anthropic-billing-header: cch=00000;"
+    history = [
+        *body["messages"],
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "toolu_1", "name": "read", "input": {"text": quoted}}],
+        },
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": quoted}]},
+    ]
+    follow = {**body, "diagnostics": diagnostics, "messages": history}
+    for branch in ("other", "child"):
+        response = await async_client.post(
+            "/v1/messages", headers={**headers, "x-claude-code-agent-id": branch}, json=follow
+        )
+        assert response.status_code == (200 if branch == "child" else 400), response.text
+    response = await async_client.post(
+        "/v1/messages",
+        headers={**headers, "x-claude-code-prompt-id": "p2"},
+        json={
+            **body,
+            "diagnostics": diagnostics,
+            "messages": [*history, {"role": "assistant", "content": "ok"}, {"role": "user", "content": "next prompt"}],
+        },
+    )
+    assert response.status_code == 200
+    assert [row[3]["x-claude-code-prompt-id"] for row in captured] == ["p1", "p1", "p2"]
+    assert captured[1][2]["messages"] == history
+    assert captured[1][2]["diagnostics"] == diagnostics
+
+
+async def test_native_diagnostics_excludes_interrupted_attempt_on_retry(async_client, pool, monkeypatch):
+    headers = native_headers() | {"x-claude-code-agent-id": "interrupted"}
+    body = {
+        "model": "claude-opus-5",
+        "max_tokens": 40,
+        "stream": True,
+        "system": "x-anthropic-billing-header: cc_entrypoint=cli;",
+        "messages": [{"role": "user", "content": "first prompt"}],
+    }
+    install_upstream(monkeypatch, message_id="msg_good")
+    assert (await async_client.post("/v1/messages", headers=headers, json=body)).status_code == 200
+    install_upstream(monkeypatch, message_id="msg_cut", truncate=True)
+    follow = {**body, "diagnostics": {"previous_message_id": "msg_good"}}
+    interrupted = await async_client.post("/v1/messages", headers=headers, json=follow)
+    assert "event: message_stop" not in interrupted.text
+    retry, _ = install_upstream(monkeypatch, message_id="msg_retry")
+    unknown = await async_client.post(
+        "/v1/messages", headers=headers, json={**body, "diagnostics": {"previous_message_id": "msg_cut"}}
+    )
+    assert unknown.status_code == 400
+    assert (await async_client.post("/v1/messages", headers=headers, json=follow)).status_code == 200
+    assert len(retry) == 1
+    assert retry[0][2]["diagnostics"] == follow["diagnostics"]
+
+
 async def test_native_wire_identity_and_features_survive_route(async_client, pool, monkeypatch):
     from copy import deepcopy
 
@@ -1442,7 +1553,12 @@ async def test_native_wire_identity_and_features_survive_route(async_client, poo
     assert wire_headers["x-stainless-retry-count"] == "3"
     assert wire_headers["x-claude-code-agent-id"] == "agent"
     assert wire_headers["x-claude-code-compaction"] == "true"
-    assert set(wire_headers["anthropic-beta"].split(",")) == {"oauth-2025-04-20", "future-feature-2026-09-26"}
+    assert set(wire_headers["anthropic-beta"].split(",")) == {
+        "oauth-2025-04-20",
+        "future-feature-2026-09-26",
+        "effort-2025-11-24",
+        "interleaved-thinking-2025-05-14",
+    }
     assert wire_body["thinking"] == body["thinking"]
     assert wire_body["output_config"] == body["output_config"]
     from sqlalchemy import select

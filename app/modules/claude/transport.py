@@ -85,6 +85,8 @@ async def open_responses(
     try:
         return await _open_responses(prepared, projection, scheduler=scheduler, clock=clock)
     except ModelSourceForwardingError as exc:
+        if prepared.ingress_body is not None:
+            raise
         recovered = historical_recovery(prepared.body, exc, readable_history=prepared.require_complete_history)
         if recovered is None or prepared.budget.remaining == 0:
             raise
@@ -126,6 +128,7 @@ async def _open_responses(
             payload,
             encryptor=None,
             prepared_headers=prepared.headers,
+            prepared_body=prepared.ingress_body,
             header_deadline_seconds=CLAUDE_HEADER_DEADLINE_SECONDS,
             first_frame_deadline_seconds=None,
             scheduler=scheduler,
@@ -314,13 +317,22 @@ async def _open_responses(
                                 safe_event,
                                 identity_generation=prepared.identity_generation,
                             )
+                        if event.get("type") == "message_stop":
+                            if prepared.diagnostics is not None and isinstance(start_message_id, str):
+                                CACHE_LINEAGE.complete_diagnostics(prepared.diagnostics, start_message_id)
                         yield (
                             format_sse_event(safe_event).encode() if event.get("type") == "error" else frame.encode()
                         )
                         if native_observer.stopped:
                             return
                         continue
-                    for converted in projection.consume(safe_event):
+                    converted_events = projection.consume(safe_event)
+                    if event.get("type") == "message_stop" and any(
+                        item["type"] in ("response.completed", "response.incomplete") for item in converted_events
+                    ):
+                        if prepared.diagnostics is not None and isinstance(start_message_id, str):
+                            CACHE_LINEAGE.complete_diagnostics(prepared.diagnostics, start_message_id)
+                    for converted in converted_events:
                         if converted["type"] == "response.failed" and projection.refused_delivered_output:
                             await record_refused_response(
                                 projection.scope.client_scope,
@@ -332,13 +344,6 @@ async def _open_responses(
                         observer.feed(encoded)
                         yield encoded
                     if projection.stopped:
-                        # Only a finished message is a reference for the next request's diagnosis.
-                        if (
-                            prepared.diagnostics is not None
-                            and projection.stop_reason is not None
-                            and isinstance(start_message_id, str)
-                        ):
-                            CACHE_LINEAGE.complete_diagnostics(prepared.diagnostics, start_message_id)
                         return
             raise _failure("model_source_stream_truncated", "Claude stream ended before message_stop")
         except ClaudeError as exc:
@@ -406,6 +411,8 @@ async def forward_native(prepared: PreparedClaudeRequest, *, count_tokens: bool 
     try:
         return await _forward_native(prepared, count_tokens=count_tokens)
     except ModelSourceForwardingError as exc:
+        if prepared.ingress_body is not None:
+            raise
         recovered = None if count_tokens else historical_recovery(prepared.body, exc, readable_history=False)
         if recovered is None or prepared.budget.remaining == 0:
             raise
@@ -435,7 +442,8 @@ async def _forward_native(prepared: PreparedClaudeRequest, *, count_tokens: bool
             async with session.post(
                 prepared.url,
                 headers=prepared.headers,
-                json=prepared.body,
+                data=prepared.ingress_body,
+                json=prepared.body if prepared.ingress_body is None else None,
                 timeout=_source_client_timeout(prepared.source),
                 allow_redirects=False,
             ) as response:
@@ -509,6 +517,9 @@ async def _forward_native(prepared: PreparedClaudeRequest, *, count_tokens: bool
                         source_id=prepared.source.id,
                         diagnostics=data.get("diagnostics"),
                     )
+                message_id = data.get("id")
+                if prepared.diagnostics is not None and isinstance(message_id, str):
+                    CACHE_LINEAGE.complete_diagnostics(prepared.diagnostics, message_id)
                 return SourceResponsesCompletion(
                     data,
                     usage,

@@ -48,6 +48,9 @@ _NATIVE_HEADERS = frozenset(
         "x-claude-code-agent-id",
         "x-claude-code-parent-agent-id",
         "x-claude-code-request-class",
+        "x-claude-1p-request-class",
+        "x-claude-code-prompt-id",
+        "x-claude-code-sandy-plover",
         "x-claude-code-agent-type",
         "x-claude-code-prev-tool-durations",
         "x-claude-code-compaction",
@@ -196,7 +199,7 @@ class RequestProfile:
         elif endpoint == "count_tokens":
             betas.append("token-counting-2024-11-01")
         # Caller feature negotiation survives; arbitrary caller headers do not.
-        betas.extend(_betas(",".join(feature_betas)))
+        betas.extend(_betas(",".join(dict.fromkeys(feature_betas))))
         result.update(
             {
                 "anthropic-beta": ",".join(dict.fromkeys(betas)),

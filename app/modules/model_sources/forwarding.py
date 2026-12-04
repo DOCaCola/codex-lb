@@ -881,6 +881,7 @@ async def _open_source_stream(
     header_deadline_seconds: float | None = SOURCE_HEADER_DEADLINE_SECONDS,
     first_frame_deadline_seconds: float | None = SOURCE_FIRST_FRAME_DEADLINE_SECONDS,
     prepared_headers: Mapping[str, str] | None = None,
+    prepared_body: bytes | None = None,
     skip_auto_headers: Collection[str] = (),
     compact_json: bool = False,
 ) -> tuple[AsyncExitStack, aiohttp.ClientResponse, bytes | None]:
@@ -914,6 +915,9 @@ async def _open_source_stream(
         session = await stack.enter_async_context(lease_model_source_session())
         try:
             with _phase_deadline(scheduler, header_deadline_seconds):
+                body_bytes = prepared_body
+                if compact_json and body_bytes is None:
+                    body_bytes = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
                 response = await stack.enter_async_context(
                     session.post(
                         _source_url(source, path),
@@ -922,10 +926,8 @@ async def _open_source_stream(
                         else _source_headers(source, encryptor=encryptor, stream=True),
                         skip_auto_headers=skip_auto_headers,
                         # Compact JSON imitates native clients whose wire image a source requires.
-                        data=json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
-                        if compact_json
-                        else None,
-                        json=None if compact_json else payload,
+                        data=body_bytes,
+                        json=None if body_bytes is not None else payload,
                         timeout=_source_client_timeout(source),
                         allow_redirects=prepared_headers is None,
                     )

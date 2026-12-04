@@ -1995,11 +1995,13 @@ async def claude_messages(
     context: ProxyContext = Depends(get_proxy_context),
     api_key: ApiKeyData | None = Security(validate_proxy_api_key),
 ) -> Response:
+    from app.modules.claude.billing import has_signature
     from app.modules.claude.credentials import ClaudeError
     from app.modules.claude.dispatch import ClaudeDispatchPreparer
     from app.modules.claude.repository import ClaudeRepository
 
     count_tokens = request.url.path.rstrip("/").endswith("/count_tokens")
+    ingress_body = await request.body() if has_signature(payload) else None
     native_body = dict(payload)
     requested_model = native_body.get("model")
     if not isinstance(requested_model, str) or not requested_model:
@@ -2032,6 +2034,14 @@ async def claude_messages(
             request, 400, anthropic_error_body("invalid_request_error", f"Model '{model}' has no Fast Mode")
         )
     if not model.startswith(("anthropic/", "claude-")):
+        if ingress_body is not None:
+            return _logged_error_json_response(
+                request,
+                400,
+                anthropic_error_body(
+                    "invalid_request_error", "Signed Claude requests require native Messages passthrough"
+                ),
+            )
         return await _messages_with_responses_model(
             request,
             payload,
@@ -2064,6 +2074,7 @@ async def claude_messages(
                 incoming_headers=request.headers,
                 endpoint="count_tokens" if count_tokens else "messages",
                 translated=False,
+                ingress_body=ingress_body,
             )
             from app.db.session import detach_session_objects
 
@@ -5733,6 +5744,7 @@ async def _dispatch_source_responses_attempt(
                         translated=False,
                         excluded_source_ids=frozenset(claude_recovery.excluded),
                         owner_source_id=claude_recovery.retry_source_id,
+                        ingress_body=native_request.ingress_body,
                     )
                     detach_session_objects(session)
                 source = native_request.source

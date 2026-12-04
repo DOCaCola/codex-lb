@@ -247,9 +247,13 @@ def test_diagnosis_reference_is_per_account_and_conversation_and_expires_with_th
     assert previous("claude-a", "conversation") == "msg_a1"
     assert previous("claude-b", "conversation") is None
     assert previous("claude-a", "other") is None
+    assert lineage.accepts_predecessor(first, "msg_a1")
+    foreign = lineage.begin_diagnostics(source_id="claude-b", conversation_id="conversation")
+    assert not lineage.accepts_predecessor(foreign, "msg_a1")
 
     clock.now_s += 3601
     assert previous("claude-a", "conversation") is None
+    assert not lineage.accepts_predecessor(first, "msg_a1")
 
 
 def test_an_earlier_request_finishing_last_does_not_replace_the_reference() -> None:
@@ -258,6 +262,8 @@ def test_an_earlier_request_finishing_last_does_not_replace_the_reference() -> N
     later = lineage.begin_diagnostics(source_id="claude-a", conversation_id="conversation")
     lineage.complete_diagnostics(later, "msg_later")
     lineage.complete_diagnostics(earlier, "msg_earlier")
+    assert lineage.accepts_predecessor(later, "msg_earlier")
+    assert lineage.accepts_predecessor(earlier, "msg_later")
 
     assert lineage.begin_diagnostics(source_id="claude-a", conversation_id="conversation").previous_message_id == (
         "msg_later"
@@ -286,6 +292,25 @@ def test_diagnostics_field_is_not_a_prompt_parameter(caplog: pytest.LogCaptureFi
 
     [line] = _misses(caplog)
     assert "params=same" in line
+
+
+def test_only_volatile_fields_on_first_billing_line_are_ignored() -> None:
+    from app.core.types import JsonValue as BodyValue
+    from app.modules.claude.cache_lineage import PrefixShape
+
+    def digest(billing: str, instruction: str) -> str:
+        body: dict[str, BodyValue] = {
+            "system": [
+                {"type": "text", "text": "x-anthropic-billing-header: " + billing},
+                {"type": "text", "text": instruction},
+            ]
+        }
+        return PrefixShape.of(body, source_id="account", observed_at=0).system
+
+    original = digest("cc_version=1; cc_turn_index=1;", "example cch=A")
+    assert original == digest("cc_version=1; cc_prev_req=id; cc_turn_index=2;", "example cch=A")
+    assert original != digest("cc_version=2; cc_turn_index=1;", "example cch=A")
+    assert original != digest("cc_version=1; cc_turn_index=1;", "example cch=B")
 
 
 def test_anthropic_diagnosis_is_logged_as_reported(caplog: pytest.LogCaptureFixture) -> None:

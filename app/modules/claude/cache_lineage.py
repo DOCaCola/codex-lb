@@ -22,12 +22,14 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from collections import Counter, OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
 
 from app.core.clock import REAL_CLOCK, Clock
 from app.core.types import JsonValue
+from app.modules.claude.billing import BILLING_PREFIX, billing_text
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +53,26 @@ def _without_markers(value: JsonValue) -> JsonValue:
 def _digest(value: JsonValue) -> str:
     encoded = json.dumps(_without_markers(value), ensure_ascii=False, separators=(",", ":")).encode()
     return hashlib.blake2b(encoded, digest_size=8).hexdigest()
+
+
+def _system_digest(system: JsonValue) -> str:
+    text = billing_text(system)
+    if text is not None:
+        fields, newline, instructions = text[len(BILLING_PREFIX) :].partition("\n")
+        # A previous-request ID first appears on the second turn. Ignore both
+        # presence and value, but only inside the actual first billing line.
+        stable = [
+            part
+            for part in fields.split(";")
+            if part.strip()
+            and not re.match(r"\s*(?:cc_prev_req|cc_prompt_id|cc_prompt_index|cc_turn_index|cch)\s*=", part)
+        ]
+        normalized = BILLING_PREFIX + ";".join(stable) + newline + instructions
+        if isinstance(system, list) and isinstance(system[0], dict):
+            system = [{**system[0], "text": normalized}, *system[1:]]
+        else:
+            system = normalized
+    return _digest(system)
 
 
 def _names(names: list[str]) -> str:
@@ -80,7 +102,7 @@ class PrefixShape:
                 for tool in (tools if isinstance(tools, list) else [])
                 if isinstance(tool, dict) and not tool.get("defer_loading")
             ),
-            system=_digest(body.get("system")),
+            system=_system_digest(body.get("system")),
             params=tuple((key, _digest(value)) for key, value in body.items() if key not in _UNCACHED_PARAMS),
             messages=tuple(
                 _digest({"role": message.get("role"), "content": message.get("content")})
@@ -149,6 +171,8 @@ class CacheLineage:
         self._clock = clock
         self._shapes: OrderedDict[str, PrefixShape] = OrderedDict()
         self._completed: OrderedDict[tuple[str, str], _CompletedMessage] = OrderedDict()
+        # A caller may explicitly continue an earlier completed message on the same branch.
+        self._accepted: OrderedDict[tuple[str, str, str], float] = OrderedDict()
         self._sequence = 0
 
     def begin_diagnostics(self, *, source_id: str, conversation_id: str) -> DiagnosticsTicket:
@@ -169,6 +193,11 @@ class CacheLineage:
     def complete_diagnostics(self, ticket: DiagnosticsTicket, message_id: str) -> None:
         """Record a completed message; a request sent earlier never replaces a later one."""
         key = (ticket.source_id, ticket.conversation_id)
+        accepted = (*key, message_id)
+        self._accepted[accepted] = self._clock.monotonic()
+        self._accepted.move_to_end(accepted)
+        while len(self._accepted) > _DIAGNOSTICS_CAPACITY:
+            self._accepted.popitem(last=False)
         current = self._completed.get(key)
         if current is not None and current.sequence > ticket.sequence:
             return
@@ -176,6 +205,10 @@ class CacheLineage:
         self._completed.move_to_end(key)
         while len(self._completed) > _DIAGNOSTICS_CAPACITY:
             self._completed.popitem(last=False)
+
+    def accepts_predecessor(self, ticket: DiagnosticsTicket, message_id: str) -> bool:
+        completed = self._accepted.get((ticket.source_id, ticket.conversation_id, message_id))
+        return completed is not None and self._clock.monotonic() - completed <= _DIAGNOSTICS_TTL_SECONDS
 
     def observe(
         self,

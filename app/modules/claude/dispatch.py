@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Mapping
 from copy import deepcopy
@@ -13,6 +14,7 @@ from app.core.types import JsonValue
 from app.db.models import ModelSource
 from app.modules.api_keys.service import ApiKeyData
 from app.modules.claude.auth import ClaudeAuth
+from app.modules.claude.billing import has_signature, require_intact
 from app.modules.claude.cache_lineage import CACHE_DIAGNOSIS_BETA, CACHE_LINEAGE, DiagnosticsTicket
 from app.modules.claude.caching import (
     CONTEXT_MANAGEMENT_BETA,
@@ -24,11 +26,11 @@ from app.modules.claude.client import ClaudeClient
 from app.modules.claude.credentials import ClaudeError
 from app.modules.claude.failover import SendBudget
 from app.modules.claude.identity import ClaudeIdentityChanged
-from app.modules.claude.profile import RequestProfile, recognize_native
+from app.modules.claude.profile import MID_SYSTEM_BETA, RequestProfile, recognize_native
 from app.modules.claude.protocol import ADVANCED_TOOL_USE_BETA, THINKING_DISPLAY_UPDATES_BETA, defers_tools
 from app.modules.claude.recovery import THINKING_BINDING_BETA, bind_replayed_thinking
 from app.modules.claude.repository import ClaudeRepository
-from app.modules.claude.request import has_native_identity, project_request, unforce_tool_choice
+from app.modules.claude.request import cache_feature_betas, has_native_identity, project_request, unforce_tool_choice
 from app.modules.claude.resources import ResourceScope, resolve_origins, resource_ids
 from app.modules.claude.routing import ClaudePoolUnavailable, select_account
 from app.modules.claude.schemas import CLAUDE_BASE_URL, AccountState, ClaudePlanType
@@ -60,6 +62,7 @@ class PreparedClaudeRequest:
     reasoning_effort: str | None = None
     session_id: str | None = None
     diagnostics: DiagnosticsTicket | None = None
+    ingress_body: bytes | None = field(default=None, repr=False)
 
 
 class ClaudeDispatchPreparer:
@@ -76,6 +79,7 @@ class ClaudeDispatchPreparer:
         incoming_headers: Mapping[str, str],
         endpoint: Literal["messages", "count_tokens"],
         translated: bool,
+        ingress_body: bytes | None = None,
         owner_source_id: str | None = None,
         excluded_source_ids: frozenset[str] = frozenset(),
         reasoning_effort: str | None = None,
@@ -213,6 +217,8 @@ class ClaudeDispatchPreparer:
             conversation_id=conversation_id,
             native=native,
         )
+        if not translated and has_signature(logical) and (not native or ingress_body is None):
+            raise ClaudeError("Signed Claude requests require byte-preserving native Messages passthrough")
         body = deepcopy(logical)
         body["model"] = model.removeprefix("anthropic/")
         projected = project_request(body, profile, endpoint=endpoint, translated=translated)
@@ -230,11 +236,44 @@ class ClaudeDispatchPreparer:
         if translated:
             cache_translated(projected.body, instruction_turn=projected.instruction_turn)
             transformations += ("translated_cache_boundaries",)
+        identity_generation = AccountState.model_validate_json(account.state_json).identity_generation
         diagnostics = None
-        if translated and endpoint == "messages":
-            diagnostics = CACHE_LINEAGE.begin_diagnostics(source_id=account.source_id, conversation_id=conversation_id)
-            projected.body["diagnostics"] = {"previous_message_id": diagnostics.previous_message_id}
-            transformations += ("cache_diagnostics",)
+        if endpoint == "messages":
+            # Helpers share their parent's session header, but have their own message chain.
+            helper = native and has_helper_identity(logical, incoming_headers, count_tokens=False)
+            if native:
+                branch = (
+                    client_headers.get("x-claude-code-agent-id"),
+                    client_headers.get("x-claude-code-request-class"),
+                    client_headers.get("x-claude-1p-request-class"),
+                    (model, logical.get("max_tokens")) if helper else None,
+                )
+            else:
+                branch = (
+                    client_headers.get("x-codex-window-id"),
+                    client_headers.get("x-codex-parent-thread-id"),
+                    client_headers.get("x-openai-subagent"),
+                )
+            scope_key = json.dumps(
+                [scope.client_scope, identity_generation, conversation_id, translated, native, branch]
+            )
+            if conversation_id == "source-responses":
+                scope_key = profile.request_id
+            diagnostics = CACHE_LINEAGE.begin_diagnostics(source_id=account.source_id, conversation_id=scope_key)
+            if translated:
+                projected.body["diagnostics"] = {"previous_message_id": diagnostics.previous_message_id}
+                transformations += ("cache_diagnostics",)
+            elif "diagnostics" in projected.body:
+                supplied = projected.body["diagnostics"]
+                if not isinstance(supplied, dict):
+                    raise ClaudeError("Claude diagnostics must be an object")
+                predecessor = supplied.get("previous_message_id")
+                if predecessor is not None and (
+                    not isinstance(predecessor, str) or not CACHE_LINEAGE.accepts_predecessor(diagnostics, predecessor)
+                ):
+                    raise ClaudeError("Claude diagnostic predecessor is unknown for this account, client or branch")
+        elif "diagnostics" in projected.body:
+            raise ClaudeError("Claude diagnostic continuity requires the Messages endpoint")
         if retains_thinking:
             transformations += ("thinking_retention",)
         if bind_replayed_thinking(projected.body):
@@ -246,7 +285,7 @@ class ClaudeDispatchPreparer:
             feature_betas.append(EXTENDED_CACHE_TTL_BETA)
         if retains_thinking:
             feature_betas.append(CONTEXT_MANAGEMENT_BETA)
-        if diagnostics is not None:
+        if "diagnostics" in projected.body:
             feature_betas.append(CACHE_DIAGNOSIS_BETA)
         # Upstream rejects a binding without its beta, whoever supplied the binding.
         thinking = projected.body.get("thinking")
@@ -255,17 +294,28 @@ class ClaudeDispatchPreparer:
         # The display, like a binding, is rejected without its beta.
         if isinstance(thinking, dict) and thinking.get("display") == "updates":
             feature_betas.append(THINKING_DISPLAY_UPDATES_BETA)
-        if not native:
-            if isinstance(thinking, dict) and thinking.get("type") in {"enabled", "adaptive"}:
-                feature_betas.append("interleaved-thinking-2025-05-14")
-            if defers_tools(projected.body):
-                feature_betas.append(ADVANCED_TOOL_USE_BETA)
-            output = projected.body.get("output_config")
-            if isinstance(output, dict):
-                if "effort" in output:
-                    feature_betas.append("effort-2025-11-24")
-                if "format" in output:
-                    feature_betas.append("structured-outputs-2025-12-15")
+        if isinstance(thinking, dict) and thinking.get("type") in {"enabled", "adaptive"}:
+            feature_betas.append("interleaved-thinking-2025-05-14")
+        if defers_tools(projected.body):
+            feature_betas.append(ADVANCED_TOOL_USE_BETA)
+        output = projected.body.get("output_config")
+        if isinstance(output, dict):
+            if "effort" in output:
+                feature_betas.append("effort-2025-11-24")
+            if "format" in output:
+                feature_betas.append("structured-outputs-2025-12-15")
+        messages = projected.body.get("messages")
+        if isinstance(messages, list):
+            for message in messages:
+                if isinstance(message, dict) and message.get("role") == "system":
+                    feature_betas.append(MID_SYSTEM_BETA)
+                    if "clear_at" in message:
+                        feature_betas.append("mid-conversation-system-clear-at-2026-08-21")
+        if "context_management" in projected.body:
+            feature_betas.append(CONTEXT_MANAGEMENT_BETA)
+        if "safeguards" in projected.body:
+            feature_betas.append("dangerous-tool-use-2026-09-03")
+        feature_betas.extend(cache_feature_betas(projected.body))
         headers = profile.headers(
             "",
             endpoint=endpoint,
@@ -274,7 +324,19 @@ class ClaudeDispatchPreparer:
             stream=projected.body.get("stream") is True,
         )
         source_id = account.source_id
-        identity_generation = AccountState.model_validate_json(account.state_json).identity_generation
+        signed_account_uuid = account.provider_account_uuid
+        if ingress_body is not None:
+            if metadata_identity is not None:
+                if signed_account_uuid is None:
+                    raise ClaudeError("Signed Claude session metadata requires a verified serving account")
+                project_session(
+                    projected.body,
+                    profile,
+                    source_id=source_id,
+                    account_uuid=signed_account_uuid,
+                    client_scope=scope.client_scope,
+                )
+            require_intact(ingress_body, projected.body)
         snapshot = await self.auth.snapshot(source_id)
         # A pause or quota refresh may have committed while token
         # rotation was in flight. Re-read instead of using the earlier ORM view.
@@ -296,7 +358,13 @@ class ClaudeDispatchPreparer:
         if AccountState.model_validate_json(account.state_json).identity_generation != identity_generation:
             raise ClaudeIdentityChanged()
         assert account.provider_account_uuid is not None
-        if project_session(
+        if (
+            ingress_body is not None
+            and metadata_identity is not None
+            and account.provider_account_uuid != signed_account_uuid
+        ):
+            raise ClaudeIdentityChanged()
+        if ingress_body is None and project_session(
             projected.body,
             profile,
             source_id=source_id,
@@ -321,6 +389,7 @@ class ClaudeDispatchPreparer:
             plan_type=subscription_plan(AccountState.model_validate_json(account.state_json).subscription),
             reasoning_effort=reasoning_effort,
             diagnostics=diagnostics,
+            ingress_body=ingress_body,
             native_binding=NativeSessionBinding(
                 client_scope=api_key.id if api_key else "anonymous",
                 conversation_id=conversation_id,

@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
@@ -343,6 +344,7 @@ async def test_prepare_native_billing_first_preserves_cache_layout(pool):
             logical,
             key(),
             conversation_id="native-billing-first",
+            ingress_body=json.dumps({**logical, "model": MODEL.removeprefix("anthropic/")}, indent=2).encode(),
             incoming_headers={
                 "user-agent": f"claude-cli/{version} (external, cli)",
                 "x-app": "cli",

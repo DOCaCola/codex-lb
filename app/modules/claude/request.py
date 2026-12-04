@@ -11,6 +11,8 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 from app.core.types import JsonValue
+from app.modules.claude.billing import billing_text
+from app.modules.claude.caching import EXTENDED_CACHE_TTL_BETA
 from app.modules.claude.capabilities import rejects_forced_tool_choice, supports_mid_system
 from app.modules.claude.credentials import ClaudeError
 from app.modules.claude.profile import CLI_IDENTITY, MID_SYSTEM_BETA, RequestProfile
@@ -45,9 +47,7 @@ def has_native_identity(body: dict[str, JsonValue]) -> bool:
     # Claude Code's volatile billing marker must stay first: moving it into
     # the ordinary cached prefix changes every subsequent cache key. Identity
     # recognition still requires the software/OAuth signals in recognize_native.
-    first_block = blocks[0] if blocks else None
-    first_text = first_block.get("text") if isinstance(first_block, dict) else None
-    billing_first = isinstance(first_text, str) and first_text.startswith("x-anthropic-billing-header:")
+    billing_first = billing_text(body.get("system")) is not None
     return billing_first or any(isinstance(block, dict) and block.get("text") == CLI_IDENTITY for block in blocks)
 
 
@@ -98,6 +98,16 @@ def _cache_controls(body: dict[str, JsonValue]) -> list[dict[str, JsonValue]]:
     controls = [block.get("cache_control") for block in blocks if isinstance(block, dict)]
     controls.append(body.get("cache_control"))
     return [control for control in controls if isinstance(control, dict)]
+
+
+def cache_feature_betas(body: dict[str, JsonValue]) -> list[str]:
+    controls = _cache_controls(body)
+    betas = []
+    if any(control.get("ttl") == "1h" for control in controls):
+        betas.append(EXTENDED_CACHE_TTL_BETA)
+    if any(control.get("scope") == "global" for control in controls):
+        betas.append("prompt-caching-scope-2026-01-05")
+    return betas
 
 
 def cache_write_ttl(body: dict[str, JsonValue]) -> str | None:
