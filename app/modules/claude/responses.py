@@ -141,6 +141,15 @@ def _declared_tools(tools: ClaudeToolNames) -> str:
     return ",".join(entries)
 
 
+def _shows_output(event: dict[str, JsonValue]) -> bool:
+    """Whether the client renders this event as output: answer text, a progress update or a tool call."""
+    if event["type"] == "response.output_text.delta":
+        return True
+    if event["type"] not in ("response.output_item.added", "response.output_item.done"):
+        return False
+    return cast(dict[str, JsonValue], event["item"])["type"] != "reasoning"
+
+
 @dataclass
 class ResponsesProjection:
     scope: OpaqueScope
@@ -190,6 +199,14 @@ class ResponsesProjection:
     held: list[dict[str, JsonValue]] | None = None
     # Whether any item reached the client as done; the client commits those items to its history.
     delivered_output: bool = False
+    # Client-visible timing on the monotonic clock, from projection creation just before the request is sent:
+    # when readable thinking and visible output first reached the client, and its longest silence. Logged at
+    # the stop so a long silent think can be told apart from summaries that streamed but showed no heading.
+    opened_at: float = field(default_factory=time.monotonic)
+    last_released_at: float | None = None
+    first_reasoning_at: float | None = None
+    first_visible_at: float | None = None
+    longest_gap: float = 0.0
     started: bool = False
     stopped: bool = False
 
@@ -420,7 +437,24 @@ class ResponsesProjection:
             self.held.extend(events)
             return []
         self.delivered_output |= any(item["type"] == "response.output_item.done" for item in events)
+        if events:
+            self._mark_released(events)
         return events
+
+    def _mark_released(self, events: list[dict[str, JsonValue]]) -> None:
+        now = time.monotonic()
+        if self.last_released_at is not None:
+            self.longest_gap = max(self.longest_gap, now - self.last_released_at)
+        self.last_released_at = now
+        if self.first_reasoning_at is None and any(
+            event["type"] == "response.reasoning_summary_text.delta" for event in events
+        ):
+            self.first_reasoning_at = now
+        if self.first_visible_at is None and any(_shows_output(event) for event in events):
+            self.first_visible_at = now
+
+    def _elapsed_ms(self, moment: float | None) -> int | None:
+        return None if moment is None else round((moment - self.opened_at) * 1000)
 
     def _close_message(self, phase: str | None) -> list[dict[str, JsonValue]]:
         index = self.open_message
@@ -824,10 +858,13 @@ class ResponsesProjection:
             if refused
             else set()
         )
+        # The terminal events go out now, releasing held calls unless the turn was refused.
+        self._mark_released([] if refused else held)
         logger.info(
             "claude_message_stop request_id=%s response_id=%s model=%s stop_reason=%s status=%s "
             "blocks=%s output_tokens=%d open=%s pending_search=%d deferred_search=%d refusal_category=%s "
-            "withheld=%d delivered_output=%s progress_updates=%d display=%s summary=%s",
+            "withheld=%d delivered_output=%s progress_updates=%d display=%s summary=%s "
+            "first_reasoning_ms=%s first_visible_ms=%s longest_gap_ms=%d",
             get_request_id(),
             self.response_id,
             self.scope.model,
@@ -844,6 +881,9 @@ class ResponsesProjection:
             self.progress_update_count,
             self.thinking_display,
             self.reasoning_summary,
+            self._elapsed_ms(self.first_reasoning_at),
+            self._elapsed_ms(self.first_visible_at),
+            round(self.longest_gap * 1000),
         )
         if not valid:
             if self.stop_reason is not None and self.stop_reason not in _STOP_REASONS:

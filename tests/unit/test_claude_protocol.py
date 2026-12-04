@@ -9,6 +9,7 @@ from pydantic import JsonValue
 from app.core.crypto import TokenEncryptor
 from app.core.openai.exceptions import ClientPayloadError
 from app.core.openai.memory_citation import OPEN
+from app.modules.claude import responses as responses_module
 from app.modules.claude.capabilities import ReasoningSpec, reasoning_spec, served_model_substituted
 from app.modules.claude.credentials import ClaudeError
 from app.modules.claude.opaque import ClaudeOpaqueState, OpaqueScope
@@ -1109,6 +1110,50 @@ def test_refusal_discards_held_tool_calls_and_logs_its_category(caplog):
     [line] = [record.getMessage() for record in caplog.records if "claude_message_stop" in record.getMessage()]
     assert "refusal_category=cyber withheld=2 delivered_output=True" in line
     assert "private" not in line
+
+
+def test_stop_log_reports_client_visible_timing(caplog, monkeypatch):
+    projected = project(request(tools=NO_ARGUMENT_TOOL), max_output_tokens=8192)
+    adapter = ResponsesProjection(scope(), projected.tools, codec(), show_summary=True)
+    adapter.opened_at = 0.0
+    clock = [0.0]
+    monkeypatch.setattr(responses_module.time, "monotonic", lambda: clock[0])
+    tool: dict[str, JsonValue] = {
+        "type": "tool_use",
+        "id": "call",
+        "name": next(iter(projected.tools.by_wire)),
+        "input": {},
+    }
+    timed_stream: list[tuple[float, dict[str, JsonValue]]] = [
+        (1.0, {"type": "message_start", "message": {"id": "m", "usage": {}}}),
+        (2.0, {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}),
+        (5.0, {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "plan"}}),
+        (6.0, {"type": "content_block_stop", "index": 0}),
+        (20.0, {"type": "content_block_start", "index": 1, "content_block": tool}),
+        (21.0, {"type": "content_block_stop", "index": 1}),
+        (22.0, {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {}}),
+        (30.0, {"type": "message_stop"}),
+    ]
+    with caplog.at_level(logging.INFO, logger="app.modules.claude.responses"):
+        for moment, event in timed_stream:
+            clock[0] = moment
+            adapter.consume(event)
+    [line] = [record.getMessage() for record in caplog.records if "claude_message_stop" in record.getMessage()]
+    assert line.endswith("first_reasoning_ms=5000 first_visible_ms=20000 longest_gap_ms=14000")
+
+
+def test_stop_log_reports_missing_timing_as_none(caplog):
+    adapter = ResponsesProjection(scope(), ClaudeToolNames(), codec())
+    stream: list[dict[str, JsonValue]] = [
+        {"type": "message_start", "message": {"id": "m", "usage": {}}},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {}},
+        {"type": "message_stop"},
+    ]
+    with caplog.at_level(logging.INFO, logger="app.modules.claude.responses"):
+        for event in stream:
+            adapter.consume(event)
+    [line] = [record.getMessage() for record in caplog.records if "claude_message_stop" in record.getMessage()]
+    assert "first_reasoning_ms=None first_visible_ms=None" in line
 
 
 @pytest.mark.parametrize(

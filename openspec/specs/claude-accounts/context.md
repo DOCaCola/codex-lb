@@ -981,6 +981,13 @@ turns (seen 2026-10-03 00:45–01:09 UTC on Opus 5.5) can be classified. An
 empty-completion guard is deferred until those logs show the cause; Codex
 already retries stream errors itself and persists reasoning items as they finish.
 
+The same line carries client-visible timing (2026-12-04): milliseconds from
+projection creation to the first forwarded summary delta and to the first
+visible output (text, progress update or tool call, held calls counted when
+released), plus the longest silence between released events. A 104-second
+Opus 5.5 high think in thread 01a23e71 looked stalled in Codex; the fields show
+whether summaries streamed during such a think or nothing reached the client.
+
 ## Progress updates as commentary (2026-10-18)
 
 Opus 5.5, Fable 5.1, Mythos 5.1, Sonnet 5 and Sonnet 5.5 answer a mid-turn steer
