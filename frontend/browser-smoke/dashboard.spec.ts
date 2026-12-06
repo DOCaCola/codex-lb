@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { AuthSessionSchema } from "../src/features/auth/schemas";
 import { DashboardProjectionsSchema } from "../src/features/dashboard/schemas";
 import { createOpenRouterAccount } from "../src/features/openrouter/test-fixtures";
-import { ClaudeAccountSchema } from "../src/features/claude/api";
+import { createClaudeAccount, createClaudeQuotaWindow } from "../src/features/claude/test-fixtures";
 import {
   createAccountSummary,
   createDashboardAuthSession,
@@ -15,13 +15,21 @@ import {
   createRequestLogsResponse,
 } from "../src/test/mocks/factories";
 
-const REQUIRED_API_PATHS = [
+const REQUIRED_DASHBOARD_API_PATHS = [
   "/api/dashboard-auth/session",
   "/api/dashboard/overview",
   "/api/dashboard/projections",
-  "/api/request-logs/options",
-  "/api/request-logs",
 ] as const;
+
+const REQUIRED_LOGS_API_PATHS = ["/api/request-logs/options", "/api/request-logs"] as const;
+
+function waitForApiResponses(page: Page, paths: readonly string[]) {
+  return Promise.all(
+    paths.map((requiredPath) =>
+      page.waitForResponse((response) => new URL(response.url()).pathname === requiredPath),
+    ),
+  );
+}
 
 async function installMobileContainmentFixtures(page: Page, accounts = [
     createAccountSummary({
@@ -72,28 +80,28 @@ for (const width of [320, 390, 1440]) {
       await page.setViewportSize({ width, height: 1000 });
       const native = createAccountSummary({ accountId: "brand-native", displayName: "Codex account with a long operator alias" });
       const openrouter = createOpenRouterAccount({ id: "brand-router", name: "OpenRouter account with a long operator alias" });
-      const claude = ClaudeAccountSchema.parse({
-        id: "brand-claude", name: "Claude account with a long operator alias",
-        planType: "pro", maxConcurrency: null, routingPolicy: "normal", isEnabled: true,
-        credentialStatus: "ready", expiresAt: "2027-01-01T00:00:00Z",
-        state: { all_models: true, reasoning_restrictions: {}, selections: [], catalog: [],
-          catalog_updated_at: null, catalog_error: null, usage_updated_at: null, usage_error: null,
-          subscription: null, subscription_updated_at: null, subscription_error: null },
+      const claude = createClaudeAccount({
+        id: "brand-claude", name: "Claude account with a long operator alias", expiresAt: "2027-01-01T00:00:00Z",
         quota: { observedAt: null, models: [], windows: [
-          { name: "five_hour", utilization: 20, resetsAt: "2026-10-02T00:00:00Z", freshness: "fresh", exhausted: false },
-          { name: "seven_day", utilization: 40, resetsAt: "2026-10-07T00:00:00Z", freshness: "fresh", exhausted: false },
+          createClaudeQuotaWindow({ name: "five_hour", utilization: 20, resetsAt: "2026-10-02T00:00:00Z" }),
+          createClaudeQuotaWindow({ name: "seven_day", utilization: 40, resetsAt: "2026-10-07T00:00:00Z" }),
         ] },
       });
       await installMobileContainmentFixtures(page, [native]);
-      await page.route("**/api/claude-accounts", (route) => route.fulfill({ json: { accounts: [claude] } }));
+      await page.route("**/api/account-colors", (route) => route.fulfill({ json: { colors: [
+        { accountId: native.accountId, modelSourceId: null, chartColor: null, color: 0, automaticColor: 0 },
+        { accountId: null, modelSourceId: claude.id, chartColor: null, color: 1, automaticColor: 1 },
+        { accountId: null, modelSourceId: openrouter.id, chartColor: null, color: 2, automaticColor: 2 },
+      ] } }));
+      await page.route(/\/api\/claude-accounts(?:\?|$)/, (route) => route.fulfill({ json: { accounts: [claude] } }));
       await page.route("**/api/openrouter-accounts", (route) => route.fulfill({ json: { accounts: [openrouter] } }));
       await page.route("**/api/models", (route) => route.fulfill({ json: { models: [
         { id: "gpt-6-astra", name: "GPT 6 Astra" },
         { id: "openrouter/z-ai/glm-5.3-flash", name: "Z.ai: GLM 5.3 Flash" },
       ] } }));
       await page.route(/\/api\/request-logs(?:\?|$)/, (route) => route.fulfill({ json: createRequestLogsResponse([
-        createRequestLogEntry({ requestId: "brand-native", accountId: native.accountId, model: "gpt-6-astra", modelSourceKind: null, reasoningEffort: "medium", actualServiceTier: "default" }),
-        createRequestLogEntry({ requestId: "brand-router", accountId: null, modelSourceId: openrouter.id, modelSourceKind: "openrouter", modelSourceName: openrouter.name, model: "openrouter/z-ai/glm-5.3-flash", reasoningEffort: "high", actualServiceTier: "priority" }),
+        createRequestLogEntry({ requestId: "brand-native", accountId: native.accountId, model: "gpt-6-astra", modelSourceKind: null, reasoningEffort: "medium", serviceTier: "default" }),
+        createRequestLogEntry({ requestId: "brand-router", accountId: null, modelSourceId: openrouter.id, modelSourceKind: "openrouter", modelSourceName: openrouter.name, model: "openrouter/z-ai/glm-5.3-flash", reasoningEffort: "high", serviceTier: "priority" }),
         createRequestLogEntry({ requestId: "brand-claude", accountId: null, modelSourceId: claude.id, modelSourceKind: "claude", modelSourceName: claude.name, model: "anthropic/claude-haiku-4-5-20251001", reasoningEffort: "high" }),
       ], 3, false) }));
       await page.goto("/dashboard");
@@ -106,7 +114,7 @@ for (const width of [320, 390, 1440]) {
         expect(svg).toContain("#000");
         expect(svg).not.toMatch(/<(?:script|text|image|foreignObject|use|style)\b|onload|onclick|href=/);
         // Account logos are masks filled with the account's chart colour.
-        const mark = cards.locator(`[data-provider="${provider}"][aria-hidden="true"]`).first();
+        const mark = cards.locator(`span[data-provider="${provider}"][aria-hidden="true"]`).first();
         await expect(mark).toBeVisible();
         expect(await mark.evaluate((element) => getComputedStyle(element).maskImage)).toContain(assetPath);
       }
@@ -120,9 +128,12 @@ for (const width of [320, 390, 1440]) {
       await expect(nativeLabel).toHaveText("GPT 6 Astra medium");
       await expect(nativeLabel.getByText("medium", { exact: true })).toHaveClass("text-muted-foreground");
       await expect(nativeLabel.getByText("medium", { exact: true })).toHaveCSS("color", await table.getByText("Unknown", { exact: true }).first().evaluate((element) => getComputedStyle(element).color));
-      await expect(table.getByTitle("openrouter/z-ai/glm-5.3-flash", { exact: true })).toHaveText("Z.ai: GLM 5.3 Flash high · priority");
+      const routerLabel = table.getByTitle("openrouter/z-ai/glm-5.3-flash", { exact: true });
+      await expect(routerLabel).toHaveText("Z.ai: GLM 5.3 Flash high");
+      await expect(routerLabel.getByRole("img", { name: "Fast", exact: true })).toHaveAttribute("data-service-tier", "priority");
       await expect(table.getByTitle("anthropic/claude-haiku-4-5-20251001", { exact: true })).toHaveText("Claude Haiku 4.5 high");
-      await expect(table.locator("tbody img[data-provider]")).toHaveCount(3);
+      // Account colours are loaded, so every provider logo is a colour mask.
+      await expect(table.locator('tbody span[data-provider][aria-hidden="true"]')).toHaveCount(3);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       await page.screenshot({ path: testInfo.outputPath(`provider-logs-${theme}-${width}.png`), fullPage: true });
       for (const [provider, id, name] of [
@@ -130,10 +141,11 @@ for (const width of [320, 390, 1440]) {
         ["claude", claude.id, claude.name],
         ["openrouter", openrouter.id, openrouter.name],
       ]) {
-        await page.goto(`/accounts?selected=${id}`);
-        const heading = page.getByRole("heading", { name, exact: true });
-        await expect(heading.locator(`img[data-provider="${provider}"]`)).toBeVisible();
-        await expect(page.locator(`button[aria-pressed] img[data-provider="${provider}"]`)).toHaveCount(1);
+        await page.goto(`/providers/${id}`);
+        const detail = page.getByTestId(`${provider}-account-detail`);
+        await expect(detail.getByRole("heading", { name, exact: true })).toBeVisible();
+        await expect(detail.locator(`span[data-provider="${provider}"][aria-hidden="true"]`).first()).toBeVisible();
+        await expect(page.locator(`a[aria-current="page"] span[data-provider="${provider}"]`)).toHaveCount(1);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
         await page.screenshot({ path: testInfo.outputPath(`provider-accounts-${provider}-${theme}-${width}.png`), fullPage: true });
       }
@@ -168,15 +180,9 @@ for (const width of [320, 390, 1440]) {
       route.fulfill({ json: createDashboardOverview({ accounts, topConsumers }) }));
     await page.route("**/api/openrouter-accounts", (route) =>
       route.fulfill({ json: { accounts: [createOpenRouterAccount()] } }));
-    await page.route("**/api/claude-accounts", (route) => route.fulfill({ json: { accounts: [{
-      planType: "pro", routingPolicy: "normal", maxConcurrency: null,
-      id: "claude-test", name: "Claude account", isEnabled: true, credentialStatus: "ready",
-      expiresAt: "2027-01-01T00:00:00Z",
-      state: { all_models: true, reasoning_restrictions: {}, selections: [], catalog: [], catalog_updated_at: null,
-        subscription: null, subscription_updated_at: null, subscription_error: null,
-        catalog_error: null, usage_updated_at: null, usage_error: null },
-      quota: { observedAt: null, models: [], windows: [] },
-    }] } }));
+    await page.route(/\/api\/claude-accounts(?:\?|$)/, (route) => route.fulfill({ json: { accounts: [
+      createClaudeAccount({ name: "Claude account", expiresAt: "2027-01-01T00:00:00Z" }),
+    ] } }));
     await page.goto("/dashboard");
     const consumersCard = page.getByTestId("top-consumers-card");
     await expect(consumersCard.getByText("Codex · last 2h", { exact: true })).toBeVisible();
@@ -257,7 +263,7 @@ for (const width of [390, 1440]) {
           secondaryWindow: { usedPercent: 60, windowMinutes: 10080, resetAt: null } },
       ],
     })]);
-    await page.goto("/accounts?selected=reserve-account");
+    await page.goto("/providers/reserve-account");
     await expect(page.getByText("Luna Reserve", { exact: true })).toBeVisible();
     await expect(page.getByText("25% used", { exact: true })).toBeVisible();
     await expect(page.getByText("60% used", { exact: true })).toBeVisible();
@@ -279,24 +285,19 @@ for (const width of [390, 1440]) {
       await page.emulateMedia({ reducedMotion: "reduce" });
       await page.setViewportSize({ width, height: 1000 });
       await installMobileContainmentFixtures(page, []);
-      const account = provider === "openrouter" ? createOpenRouterAccount({ id: "provider-test" }) : {
-        planType: "pro", maxConcurrency: null, routingPolicy: "normal",
-        id: "provider-test", name: "Claude test", isEnabled: true, credentialStatus: "ready",
-        expiresAt: "2027-01-01T00:00:00Z",
-        state: { subscription: null, subscription_updated_at: null, subscription_error: null,
-          all_models: false, reasoning_restrictions: {}, selections: [], catalog: [], catalog_updated_at: null, catalog_error: null,
-          usage_updated_at: null, usage_error: null },
-        quota: { observedAt: null, models: [], windows: [] },
-      };
-      await page.route(`**/api/${provider}-accounts`, (route) => route.fulfill({ json: { accounts: [account] } }));
+      const account = provider === "openrouter"
+        ? createOpenRouterAccount({ id: "provider-test" })
+        : createClaudeAccount({ id: "provider-test", name: "Claude test", expiresAt: "2027-01-01T00:00:00Z",
+          quota: { observedAt: null, models: [], windows: [] } });
+      await page.route(new RegExp(`/api/${provider}-accounts(?:\\?|$)`), (route) => route.fulfill({ json: { accounts: [account] } }));
       const series = (provider === "claude" ? ["5-hour", "Weekly"] : ["Requests"]).map((label, j) => ({
-        key: `series${j}`, label, points: Array.from({ length: 168 }, (_, i) => ({
+        key: `series${j}`, label, dashed: false, colorIndex: j, points: Array.from({ length: 168 }, (_, i) => ({
           t: new Date(Date.UTC(2026, 8, 19) + i * 3600000).toISOString(),
           v: provider === "claude" ? 100 - ((i + j * 15) % 100) : i % 12,
         })),
       }));
       await page.route(`**/api/${provider}-accounts/provider-test/trends`, (route) => route.fulfill({ json: { series } }));
-      await page.goto("/accounts?selected=provider-test");
+      await page.goto("/providers/provider-test");
       const chart = page.getByRole("region", { name: provider === "claude" ? "Claude quota history" : "OpenRouter activity" });
       await expect(chart).toBeVisible();
       await expect(chart.locator(".recharts-surface")).toBeVisible();
@@ -393,29 +394,27 @@ test("the built dashboard accepts real backend responses", async ({ page }) => {
 
   // Intentionally do not register page.route handlers: every response must
   // come from the uvicorn/FastAPI process started by the smoke harness.
-  const requiredResponsesPromise = Promise.all(
-    REQUIRED_API_PATHS.map((requiredPath) =>
-      page.waitForResponse((response) => new URL(response.url()).pathname === requiredPath),
-    ),
-  );
+  const dashboardResponsesPromise = waitForApiResponses(page, REQUIRED_DASHBOARD_API_PATHS);
   await page.goto("/dashboard", { waitUntil: "domcontentloaded" });
-  const requiredResponses = await requiredResponsesPromise;
+  const dashboardResponses = await dashboardResponsesPromise;
 
-  for (const response of requiredResponses) {
+  for (const response of dashboardResponses) {
     expect(response.ok(), `${response.request().method()} ${new URL(response.url()).pathname}`).toBe(true);
   }
-  const sessionResponse = requiredResponses[0];
+  const sessionResponse = dashboardResponses[0];
   AuthSessionSchema.parse(await sessionResponse.json());
-  const projectionsResponse = requiredResponses.find(
-    (response) => new URL(response.url()).pathname === "/api/dashboard/projections",
-  );
-  if (!projectionsResponse) {
-    throw new Error("Dashboard projections response was not captured");
-  }
-  DashboardProjectionsSchema.parse(await projectionsResponse.json());
+  DashboardProjectionsSchema.parse(await dashboardResponses[2].json());
 
   await expect(page.getByRole("heading", { name: "Dashboard", exact: true })).toBeVisible();
   await expect(page.getByText("No accounts connected yet", { exact: true })).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await page.waitForLoadState("networkidle");
+
+  const logsResponsesPromise = waitForApiResponses(page, REQUIRED_LOGS_API_PATHS);
+  await page.goto("/logs", { waitUntil: "domcontentloaded" });
+  for (const response of await logsResponsesPromise) {
+    expect(response.ok(), `${response.request().method()} ${new URL(response.url()).pathname}`).toBe(true);
+  }
   await expect(page.getByText("No requests yet", { exact: true })).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
 
@@ -478,7 +477,7 @@ test("request log table scrolls locally within supported viewports", async ({ pa
       scrollWidth: document.documentElement.scrollWidth,
     }));
     const tableMetrics = await requestTable.evaluate((table) => {
-      const scroller = table.closest('[data-slot="table-container"]');
+      const scroller = table.closest('[data-testid="log-table-scroll-region"]');
       if (!scroller) {
         throw new Error("Expected the request table's local scroller");
       }
@@ -698,12 +697,12 @@ test("the OpenAI-compatible provider dialogs stay inside supported viewports", a
     { width: 1440, height: 900 },
   ] as const;
 
-  await page.goto("/accounts", { waitUntil: "domcontentloaded" });
+  await page.goto("/providers", { waitUntil: "domcontentloaded" });
 
   const addAccountButton = page.getByRole("button", { name: "Add account", exact: true });
   const apiEndpointOption = page
     .getByRole("dialog", { name: "Add account" })
-    .getByRole("button", { name: /^API endpoint/ });
+    .getByRole("button", { name: /^OpenAI-compatible/ });
   const dialog = page.getByRole("dialog", { name: "Add OpenAI-compatible provider" });
   const title = dialog.getByRole("heading", { name: "Add OpenAI-compatible provider" });
   const closeButton = dialog.getByRole("button", { name: "Close" });
@@ -787,8 +786,8 @@ test("the OpenAI-compatible provider edit dialog keeps Save visible in compact v
   expect(created.ok()).toBe(true);
   const source = await created.json() as { id: string };
   try {
-    await page.goto("/accounts", { waitUntil: "domcontentloaded" });
-    await page.getByText("Viewport regression source", { exact: true }).first().click();
+    // Connection settings, and their Edit action, live on the provider's Settings tab.
+    await page.goto(`/providers/${source.id}/settings`, { waitUntil: "domcontentloaded" });
     for (const size of [{ width: 320, height: 568 }, { width: 390, height: 844 }, { width: 1440, height: 900 }]) {
       await page.setViewportSize(size);
       await page.getByRole("button", { name: "Edit", exact: true }).click();
