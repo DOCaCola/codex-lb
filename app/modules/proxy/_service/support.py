@@ -18,6 +18,7 @@ from uuid import uuid4
 import anyio
 
 from app.core.auth.refresh import RefreshError, is_transient_refresh_contention, refresh_contention_kind
+from app.core.balancer.logic import upstream_reset_deadline
 from app.core.balancer.types import UpstreamError
 from app.core.clients.proxy import (
     CodexControlRequestPrivacyPolicy,
@@ -52,7 +53,7 @@ from app.modules.api_keys.service import (
 )
 from app.modules.proxy.affinity import _AffinityPolicy
 from app.modules.proxy.affinity_observation import AffinityObservation
-from app.modules.proxy.helpers import _normalize_error_code, _parse_openai_error
+from app.modules.proxy.helpers import _normalize_error_code, _parse_openai_error, classify_upstream_failure
 from app.modules.proxy.load_balancer import (
     AccountLease,
     AccountSelection,
@@ -128,6 +129,9 @@ _WEBSOCKET_PRELUDE_EVENT_TYPES = frozenset({"response.created", "response.in_pro
 # overload refusals on the ChatGPT backend arrived 0.9-36.5s after acceptance,
 # most of them after 15s, so a shorter hold commits before the refusal arrives.
 _WEBSOCKET_PRELUDE_HOLD_SECONDS = 40.0
+_UPSTREAM_WEBSOCKET_PAYLOAD_TOO_LARGE_MESSAGE = (
+    "Upstream websocket closed with code 1009 (message too big): a message exceeded a size limit."
+)
 _WEBSOCKET_FULL_REPLAY_WAIT_MIN_ITEMS = 20
 _WEBSOCKET_FULL_REPLAY_WAIT_POLL_SECONDS = 0.05
 _HARD_HTTP_BRIDGE_AFFINITY_KINDS = frozenset(
@@ -1003,6 +1007,26 @@ class _DeferredKeyedStreamHealthPenalty:
     account: Account
     error: UpstreamError
     code: str
+    observed_at: float = field(default_factory=REAL_CLOCK.time)
+
+    def error_at_settlement(self, now: float) -> UpstreamError | None:
+        """Keep a quota deadline relative to the original rejection."""
+        if "resets_at" not in self.error and "resets_in_seconds" not in self.error:
+            return self.error
+        failure = classify_upstream_failure(
+            error_code=self.code, error=self.error, http_status=None, phase="first_event"
+        )
+        if failure["failure_class"] not in {"rate_limit", "quota"}:
+            return self.error
+        deadline = upstream_reset_deadline(self.error, now=self.observed_at)
+        if deadline is not None and deadline <= now:
+            return None
+        error = self.error.copy()
+        error.pop("resets_in_seconds", None)
+        error.pop("resets_at", None)
+        if deadline is not None:
+            error["resets_at"] = deadline
+        return error
 
 
 @dataclass(eq=False, slots=True)

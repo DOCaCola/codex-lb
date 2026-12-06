@@ -24,6 +24,7 @@ from websockets.exceptions import (
     InvalidProxy,
     InvalidStatus,
 )
+from websockets.protocol import State
 from websockets.typing import Origin, Subprotocol
 
 from app.core.clients.codex import (
@@ -204,6 +205,7 @@ class UpstreamWebSocketMessage:
     data: bytes | None = None
     close_code: int | None = None
     close_reason: str | None = None
+    close_frame_received: bool = False
     error: str | None = None
     error_code: str | None = None
     # Where and how a terminal ``error`` message's transport failed, recorded
@@ -215,6 +217,34 @@ class UpstreamWebSocketMessage:
     event_type: str | None = None
     payload: dict[str, JsonValue] | None = None
     routing: NativeWebSocketRoutingMetadata | None = None
+    transport_ended: bool = False
+
+
+# Helper phases are untrusted strings. Only stable transport classifications
+# may reach request logs; raw errors can contain credentials or peer payloads.
+_NATIVE_WEBSOCKET_FAILURE_PHASES = frozenset(
+    {
+        "cancelled",
+        "connect",
+        "consumer_backpressure",
+        "helper_exit",
+        "helper_read",
+        "helper_write",
+        "liveness_timeout",
+        "protocol",
+        "request",
+        "shutdown",
+        "timeout",
+        "transport",
+        "websocket",
+        "websocket_receive",
+        "websocket_send",
+    }
+)
+
+
+def normalize_native_websocket_failure_phase(phase: object) -> str | None:
+    return phase if isinstance(phase, str) and phase in _NATIVE_WEBSOCKET_FAILURE_PHASES else None
 
 
 class UpstreamWebSocketTransportError(RuntimeError):
@@ -233,6 +263,11 @@ def _websocket_transport_error_code(exc: BaseException, *, uses_proxy: bool) -> 
         fallback="upstream_unavailable",
         include_permanent_dns=not uses_proxy,
     )
+
+
+def is_upstream_message_too_big_close_code(close_code: int | None) -> bool:
+    """Recognize a surfaced RFC 6455 message-too-big close, not arbitrary errors."""
+    return close_code == 1009
 
 
 def is_account_neutral_websocket_error_code(error_code: str | None) -> bool:
@@ -384,6 +419,8 @@ class WebsocketsUpstreamWebSocket:
                 kind="close",
                 close_code=_close_code_from_exception(exc),
                 close_reason=_close_reason_from_exception(exc),
+                close_frame_received=exc.rcvd is not None,
+                transport_ended=True,
             )
         except ConnectionClosedError as exc:
             if self._preserve_close_semantics and exc.rcvd is not None:
@@ -391,6 +428,8 @@ class WebsocketsUpstreamWebSocket:
                     kind="close",
                     close_code=_close_code_from_exception(exc),
                     close_reason=_close_reason_from_exception(exc),
+                    close_frame_received=True,
+                    transport_ended=True,
                 )
             error_code = _websocket_transport_error_code(exc, uses_proxy=self._uses_proxy)
             await _rotate_after_websocket_network_failure(error_code)
@@ -412,6 +451,8 @@ class WebsocketsUpstreamWebSocket:
                     else str(exc)
                 ),
                 error_code=relay_error_code,
+                close_frame_received=exc.rcvd is not None,
+                transport_ended=True,
             )
         except Exception as exc:
             error_code = _websocket_transport_error_code(exc, uses_proxy=self._uses_proxy)
@@ -420,6 +461,7 @@ class WebsocketsUpstreamWebSocket:
                 kind="error",
                 error=codex_transport_error_message("websocket receive", None, exc),
                 error_code=_relay_receive_error_code(error_code),
+                transport_ended=self._connection.state is State.CLOSED or isinstance(exc, ConnectionError),
             )
 
         if isinstance(message, str):
@@ -472,7 +514,7 @@ class NativeUpstreamWebSocket:
         except NativeEgressError as exc:
             error = _native_websocket_transport_error(exc, operation="receive")
             if isinstance(exc, NativeEgressTransportError):
-                phase = exc.failure_phase if exc.failure_phase in _NATIVE_RECEIVE_FAILURE_PHASES else "unknown"
+                phase = normalize_native_websocket_failure_phase(exc.failure_phase) or "unknown"
                 detail = exc.failure_detail or exc.queue_name
             else:
                 # The helper's own stdio framing broke, not the upstream socket.
@@ -489,6 +531,7 @@ class NativeUpstreamWebSocket:
                 kind="error",
                 error=str(error),
                 error_code=_relay_receive_error_code(error.error_code),
+                transport_ended=isinstance(exc, NativeEgressTransportError),
                 failure_phase=phase,
                 failure_detail=detail,
             )
@@ -502,6 +545,8 @@ class NativeUpstreamWebSocket:
             event_type=message.event_type,
             payload=message.payload,
             routing=message.routing,
+            close_frame_received=message.close_frame_received,
+            transport_ended=message.kind == "close",
         )
 
     async def close(self, code: int = 1000, reason: str = "") -> None:
@@ -509,26 +554,6 @@ class NativeUpstreamWebSocket:
 
     def response_header(self, name: str) -> str | None:
         return self._websocket.response_header(name)
-
-
-_NATIVE_RECEIVE_FAILURE_PHASES = frozenset(
-    {
-        "request",
-        "connect",
-        "timeout",
-        "transport",
-        "protocol",
-        "websocket_receive",
-        "websocket_send",
-        "consumer_backpressure",
-        "liveness_timeout",
-        "helper_exit",
-        "helper_read",
-        "helper_write",
-        "shutdown",
-        "cancelled",
-    }
-)
 
 
 def _native_websocket_transport_error(
@@ -603,6 +628,8 @@ class CodexUpstreamWebSocket:
                 error_code=_relay_receive_error_code(error_code),
                 failure_phase="websocket_receive",
                 failure_detail=type(classification_exc).__name__,
+                transport_ended=isinstance(classification_exc, (ConnectionError, aiohttp.ServerDisconnectedError))
+                or self._websocket.closed,
             )
         if msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.CLOSED):
             liveness_exception = _aiohttp_stored_liveness_exception(self._websocket)
@@ -618,11 +645,14 @@ class CodexUpstreamWebSocket:
                     error_code=UPSTREAM_WEBSOCKET_LIVENESS_TIMEOUT_CODE,
                     failure_phase="liveness_timeout",
                     failure_detail=type(liveness_exception).__name__,
+                    transport_ended=True,
                 )
             return UpstreamWebSocketMessage(
                 kind="close",
                 close_code=_aiohttp_ws_close_code(self._websocket, msg),
                 close_reason=_aiohttp_ws_close_reason(msg),
+                close_frame_received=msg.type == aiohttp.WSMsgType.CLOSE,
+                transport_ended=True,
             )
         if msg.type == aiohttp.WSMsgType.ERROR:
             exception = (
@@ -634,8 +664,10 @@ class CodexUpstreamWebSocket:
                 else "upstream_unavailable"
             )
             await _rotate_after_websocket_network_failure(error_code)
+            protocol_error = isinstance(exception, aiohttp.WebSocketError)
             return UpstreamWebSocketMessage(
                 kind="error",
+                close_code=exception.code if protocol_error else None,
                 error=(
                     codex_transport_error_message("websocket receive", self._endpoint_id, exception)
                     if exception is not None
@@ -644,6 +676,7 @@ class CodexUpstreamWebSocket:
                 error_code=_relay_receive_error_code(error_code),
                 failure_phase="websocket_receive",
                 failure_detail=type(exception).__name__ if exception is not None else None,
+                transport_ended=not protocol_error,
             )
         if msg.type == aiohttp.WSMsgType.TEXT:
             text = msg.data if isinstance(msg.data, str) else str(msg.data)

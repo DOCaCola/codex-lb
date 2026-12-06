@@ -67,6 +67,7 @@ from app.core.clients.proxy_websocket import (
     filter_inbound_websocket_headers,
     is_account_neutral_websocket_error_code,
     is_upstream_lifecycle_close,
+    is_upstream_message_too_big_close_code,
 )
 from app.core.clients.responses_transport import ResponsesTransport
 from app.core.clock import Clock, Scheduler, clock_for, scheduler_for
@@ -353,6 +354,7 @@ from app.modules.proxy._service.support import (
     _MODEL_OUTPUT_EVENT_TYPES,
     _REQUEST_TRANSPORT_HTTP,
     _REQUEST_TRANSPORT_WEBSOCKET,
+    _UPSTREAM_WEBSOCKET_PAYLOAD_TOO_LARGE_MESSAGE,
     _WEBSOCKET_FULL_REPLAY_WAIT_POLL_SECONDS,  # noqa: F401
     _account_capacity_wait_payload,
     _clear_websocket_precreated_replay_fallback,
@@ -479,6 +481,7 @@ from app.modules.proxy._service.websocket.helpers import (
     _websocket_event_error_param,
     _websocket_event_error_type,
     _websocket_event_incomplete_reason,
+    _websocket_event_upstream_error,
     _websocket_full_resend_conflicts_with_visible_pending,
     _websocket_input_items_are_self_contained_fresh_replay,
     _websocket_owner_bound_only_by_client_anchor,
@@ -1387,6 +1390,14 @@ async def _process_upstream_websocket_transport_end(
     replay_refusal_reasons: list[str] = []
     replay_request_state = None
     message_error_code = getattr(message, "error_code", None)
+    payload_too_large_close = is_upstream_message_too_big_close_code(message.close_code)
+    if payload_too_large_close:
+        message_error_code = "payload_too_large"
+        for state in reader_owned:
+            if state.error_code_override == _facade()._SECURITY_WORK_AUTHORIZATION_REQUIRED_CODE:
+                # This fallback describes the previous attempt, before the
+                # replacement socket explicitly rejected the message size.
+                _clear_websocket_request_error_overrides(state)
     # A classified local transport failure says nothing about whether an
     # already-sent response.create was accepted. Keep it account-neutral and
     # terminal: replay here could duplicate work, billing, or tool side effects.
@@ -1394,7 +1405,7 @@ async def _process_upstream_websocket_transport_end(
     if account_neutral:
         if any(state.last_downstream_sequence_number is not None for state in reader_owned):
             replay_refusal_reasons.append("sequenced_downstream_frame")
-    else:
+    elif not payload_too_large_close:
         replay_request_state = await _pop_replayable_precreated_websocket_request_state(
             reader_owned,
             pending_lock=anyio.Lock(),
@@ -1433,13 +1444,19 @@ async def _process_upstream_websocket_transport_end(
         pending_requests=reader_owned,
         pending_lock=anyio.Lock(),
         error_code=message_error_code or "stream_incomplete",
-        error_message=_upstream_websocket_disconnect_message(message),
+        error_message=(
+            _UPSTREAM_WEBSOCKET_PAYLOAD_TOO_LARGE_MESSAGE
+            if payload_too_large_close
+            else _upstream_websocket_disconnect_message(message)
+        ),
         api_key=api_key,
         websocket=websocket,
         client_send_lock=client_send_lock,
         response_create_gate=response_create_gate,
         downstream_activity=downstream_activity,
-        penalize_account=not account_neutral and not is_upstream_lifecycle_close(message),
+        penalize_account=not account_neutral
+        and not is_upstream_lifecycle_close(message)
+        and not payload_too_large_close,
         suppress_sequenced_downstream_errors=sequenced_downstream_replay_refused,
     )
     # A terminal receive can race the outer session cleanup, especially when
@@ -5979,6 +5996,12 @@ class _WebSocketMixin:
         failure_detail: str | None = None,
         clock: Clock | None = None,
     ) -> str:
+        """Apply one upstream frame and return the text to forward downstream.
+
+        Pending-request matching and replay guards retain account ownership.
+        Eligible retries carry the original health evidence and signal frame
+        suppression through upstream_control while a replay is staged.
+        """
         proxy = cast(_WebSocketServiceProtocol, self)
         # The reader loop resolves the owner clock once per connection and
         # passes it per frame; the fallback only serves direct callers (tests).
@@ -6559,7 +6582,7 @@ class _WebSocketMixin:
         ):
             await proxy._handle_stream_error(
                 account,
-                {"message": _websocket_event_error_message(event_type, payload) or "Upstream error"},
+                _websocket_event_upstream_error(event_type, payload),
                 owner_rejection_code,
             )
             # The refusal just updated the owner's persisted status, which
@@ -6581,7 +6604,7 @@ class _WebSocketMixin:
             if safe_request_text is None:
                 await proxy._handle_stream_error(
                     account,
-                    {"message": _websocket_event_error_message(event_type, payload) or "Upstream error"},
+                    _websocket_event_upstream_error(event_type, payload),
                     owner_rejection_code,
                 )
                 event, payload, event_type, downstream_text = (
@@ -6776,13 +6799,13 @@ class _WebSocketMixin:
                         proxy,
                         request_state,
                         account=account,
-                        error_message=_websocket_event_error_message(event_type, payload),
+                        error=_websocket_event_upstream_error(event_type, payload),
                         error_code=retry_error_code,
                     )
                 else:
                     await proxy._handle_stream_error(
                         account,
-                        {"message": _websocket_event_error_message(event_type, payload) or "Upstream error"},
+                        _websocket_event_upstream_error(event_type, payload),
                         retry_error_code,
                     )
             if retry_error_code is not None:
@@ -7837,6 +7860,13 @@ class _WebSocketMixin:
                 error_type=request_error_type,
                 error_param=request_error_param,
             )
+            if request_error_code == "payload_too_large":
+                if request_state.error_http_status_override is None:
+                    request_state.error_http_status_override = 400
+                if request_state.error_type_override is None:
+                    request_error_type = "invalid_request_error"
+                if request_state.error_param_override is None:
+                    request_error_param = "input"
             if index == last_index:
                 try:
                     _facade()._maybe_dump_oversized_response_create_request(

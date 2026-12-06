@@ -23,6 +23,7 @@ from app.core.clients.native_egress import (
     NativeWebSocketRequest,
     NativeWebSocketRoutingMetadata,
     SubprocessNativeEgressClient,
+    _websocket_error_from_event,
     close_discovered_native_egress_client,
     discover_native_egress_client,
 )
@@ -72,6 +73,7 @@ print(json.dumps({
         "websocket",
         "websocket_responses_events_v1",
         "websocket_responses_routing_v1",
+        "websocket_close_frame_provenance_v1",
         "websocket_send_ack",
     ],
 }), flush=True)
@@ -89,6 +91,22 @@ def _write_helper(path: Path, source: str) -> None:
         )
     path.write_text(source, encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+def test_native_websocket_protocol_event_preserves_protocol_error_type() -> None:
+    error = _websocket_error_from_event(
+        {
+            "message": "native websocket protocol failed",
+            "failure_phase": "protocol",
+            "retryable_same_contract": False,
+            "is_tls_verification_failure": False,
+            "status": None,
+            "headers": [],
+            "body": None,
+        }
+    )
+
+    assert isinstance(error, NativeEgressProtocolError)
 
 
 def _echo_helper_source() -> str:
@@ -217,6 +235,28 @@ sys.stdin.read()
     client = SubprocessNativeEgressClient(helper)
 
     with pytest.raises(NativeEgressProtocolError, match="unsupported protocol version"):
+        await client.request(NativeEgressRequest(account_id=None, method="GET", url="https://example.test", headers={}))
+
+    assert client._process is None
+
+
+@pytest.mark.asyncio
+async def test_subprocess_native_egress_rejects_missing_close_provenance(tmp_path: Path) -> None:
+    capabilities = sorted(native_egress_module._REQUIRED_NATIVE_CAPABILITIES - {"websocket_close_frame_provenance_v1"})
+    helper = tmp_path / "native-helper"
+    helper.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "json.loads(sys.stdin.readline())\n"
+        "print(json.dumps({'type': 'server_hello', 'protocol_version': 1, "
+        f"'capabilities': {capabilities!r}" + "}), flush=True)\n"
+        "sys.stdin.read()\n",
+        encoding="utf-8",
+    )
+    helper.chmod(helper.stat().st_mode | stat.S_IXUSR)
+    client = SubprocessNativeEgressClient(helper)
+
+    with pytest.raises(NativeEgressProtocolError, match="websocket_close_frame_provenance_v1"):
         await client.request(NativeEgressRequest(account_id=None, method="GET", url="https://example.test", headers={}))
 
     assert client._process is None
@@ -682,6 +722,7 @@ for command in commands():
         print(json.dumps({
             "type": "websocket_close", "request_id": request_id,
             "code": command["code"], "reason": command["reason"],
+            "close_frame_received": False,
         }), flush=True)
     elif kind == "cancel":
         print(json.dumps({"type": "cancelled", "request_id": request_id}), flush=True)
@@ -815,7 +856,12 @@ async def test_native_websocket_routes_frames_and_send_acknowledgements(tmp_path
 
     process = client._process
     await websocket.close(code=1000, reason="done")
-    assert await websocket.receive() == NativeWebSocketMessage(kind="close", close_code=1000, close_reason="done")
+    assert await websocket.receive() == NativeWebSocketMessage(
+        kind="close",
+        close_code=1000,
+        close_reason="done",
+        close_frame_received=False,
+    )
     with pytest.raises(NativeEgressTransportError, match="closed"):
         await asyncio.wait_for(websocket.receive(), timeout=0.1)
     assert client._process is process
@@ -928,6 +974,7 @@ for command in commands():
         print(json.dumps({
             "type": "websocket_close", "request_id": request_id,
             "code": 1000, "reason": "peer done",
+            "close_frame_received": True,
         }), flush=True)
     elif command["type"] == "websocket_close":
         print(json.dumps({
@@ -956,6 +1003,7 @@ for command in commands():
         kind="close",
         close_code=1000,
         close_reason="peer done",
+        close_frame_received=True,
     )
     await websocket.close()
     await websocket.close()
@@ -1078,8 +1126,8 @@ request_id = command["request_id"]
 print(json.dumps({"type": "websocket_open", "request_id": request_id, "status": 101, "headers": []}), flush=True)
 print(json.dumps({
     "type": "websocket_error", "request_id": request_id,
-    "command_id": None, "message": "native websocket protocol failed",
-    "failure_phase": "protocol", "failure_detail": "protocol_reset_without_closing_handshake",
+    "command_id": None, "message": "native websocket transport failed",
+    "failure_phase": "transport", "failure_detail": "protocol_reset_without_closing_handshake",
     "retryable_same_contract": False, "status": None, "headers": [], "body": None,
 }), flush=True)
 for command in commands():
@@ -1099,7 +1147,7 @@ for command in commands():
     with pytest.raises(NativeEgressTransportError) as exc_info:
         await websocket.receive()
 
-    assert exc_info.value.failure_phase == "protocol"
+    assert exc_info.value.failure_phase == "transport"
     assert exc_info.value.failure_detail == "protocol_reset_without_closing_handshake"
     await client.aclose()
 

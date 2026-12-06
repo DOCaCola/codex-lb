@@ -12,6 +12,12 @@ Cost is recorded estimated API cost, not subscription charges. Tokens match indi
 
 Hourly areas show each series' usage independently from zero, without stacking, for both costs and tokens. For example, costs of 2 and 3 appear at heights 2 and 3, not 2 and 5. Translucent fills, colored strokes and legend filtering distinguish overlapping areas. Cumulative lines sum only the current seven-day window. Cost-coverage counts accumulate alongside dollars. Unknown-only cost points are gaps and tooltips say Unknown; a priced free request is zero. Known subtotals keep compact currency formatting, with a brief tooltip notice for incomplete coverage. Controls transform the same response locally, without additional requests. The query refreshes every five minutes and is invalidated by key mutations; errors offer an explicit retry.
 
+## Background reset sweep progress
+
+The sweep pages by increasing limit ID and advances from the last selected row even when a guarded update misses. This keeps batches bounded without accumulating skipped IDs or weakening the exact `reset_at` ownership guard.
+
+For example, SQLite text `2026-09-19 10:30:18` parses to the same datetime as `2026-09-19 10:30:18.000000`, but does not equal SQLAlchemy's bound representation. That row remains expired and unchanged; it no longer keeps the sweep in a busy loop or blocks later rows. Timestamp normalization and compatibility in lazy-reset/reservation paths are outside this fix. A row already passed by the cursor is reconsidered on the next scheduled sweep.
+
 ## Request-aware reservation estimate
 
 The admission budget for token and `cost_usd` limits (Requirement

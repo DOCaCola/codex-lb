@@ -293,7 +293,7 @@ async fn dropped_connection_names_the_underlying_error() {
 
     let failure = read_event(&mut lines, "drop event timeout").await;
     assert_eq!(failure["type"], "websocket_error");
-    assert_eq!(failure["failure_phase"], "protocol");
+    assert_eq!(failure["failure_phase"], "transport");
     assert_eq!(
         failure["failure_detail"],
         "protocol_reset_without_closing_handshake"

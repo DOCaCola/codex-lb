@@ -7431,7 +7431,7 @@ async def _stream_responses(
             enforce_openai_sdk_contract=enforce_openai_sdk_contract,
         )
 
-    stream = build_response_stream()
+    probed_source = build_response_stream()
     startup_handoff_tasks: list[asyncio.Task[str]] = []
     capacity_wait_token = _bind_propagated_capacity_startup_wait(capacity_wait_event)
     capacity_ready_token = _bind_propagated_capacity_startup_ready(capacity_ready_event)
@@ -7447,7 +7447,7 @@ async def _stream_responses(
     try:
         try:
             stream, startup_error = await _probe_stream_startup_error(
-                stream,
+                probed_source,
                 convert_event_errors=bridge_active and enforce_openai_sdk_contract,
                 timeout_seconds=(
                     _HTTP_BRIDGE_STARTUP_ERROR_PROBE_SECONDS
@@ -7552,12 +7552,11 @@ async def _stream_responses(
             keepalive_frame=keepalive_frame,
             on_keepalive=lambda: _record_stream_keepalive("responses"),
         )
-    # Outermost so a client close after the initial heartbeat still closes
-    # the service stream, including when the startup probe already completed.
-    stream = _guard_responses_startup_handoff(
-        stream,
+    # Close the body wrappers before the source so any keepalive pull settles
+    # first. The probe can start the source before the normalizer ever runs.
+    startup_handoff = _guard_responses_startup_handoff(
         startup_task=startup_handoff_tasks[0] if startup_handoff_tasks else None,
-        streams_to_close=(service_stream,),
+        streams_to_close=(probed_source, service_stream, stream),
         reservation_cleanup=reservation_cleanup,
         responses_service_cleanup_ready_event=responses_service_cleanup_ready_event,
         responses_owner_forward_dispatched_event=responses_owner_forward_dispatched_event,
@@ -7566,6 +7565,7 @@ async def _stream_responses(
     return DeliveryTracedStreamingResponse(
         stream,
         surface="responses",
+        body_context=startup_handoff,
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",
@@ -9097,8 +9097,8 @@ def _record_stream_keepalive(surface: str) -> None:
         stream_keepalive_sent_total.labels(surface=surface).inc()
 
 
+@asynccontextmanager
 async def _guard_responses_startup_handoff(
-    stream: AsyncIterator[str],
     *,
     startup_task: asyncio.Task[str] | None,
     streams_to_close: tuple[AsyncIterator[str], ...],
@@ -9106,10 +9106,9 @@ async def _guard_responses_startup_handoff(
     responses_service_cleanup_ready_event: asyncio.Event,
     responses_owner_forward_dispatched_event: asyncio.Event,
     responses_owner_forward_rejected_event: asyncio.Event,
-) -> AsyncIterator[str]:
+) -> AsyncGenerator[None, None]:
     try:
-        async for line in stream:
-            yield line
+        yield
     finally:
         with anyio.CancelScope(shield=True):
             release_candidate = startup_task is None
@@ -9254,6 +9253,10 @@ async def _stream_response_error_events(
             failed_event = synthetic_transport_failure_event(failed_event)
         yield retry_hint + format_sse_event(failed_event)
     finally:
+        # The native Responses path may stop consuming this wrapper after the
+        # terminal event. Close the inner lease-holding generator explicitly;
+        # async-generator ``aclose()`` does not cascade through a suspended
+        # ``async for`` by itself.
         await _close_responses_stream_best_effort(stream, action="response error events")
 
 
@@ -9514,14 +9517,9 @@ def _redact_realtime_live_websocket_scope(websocket: WebSocket, *, path: str) ->
 async def _validate_internal_bridge_api_key(
     request: Request,
 ) -> tuple[ApiKeyData | None, JSONResponse | None]:
-    dashboard_settings = await get_settings_cache().get()
-    if not dashboard_settings.api_key_auth_enabled:
-        return None, None
     try:
-        api_key = await _validate_proxy_api_key_authorization_for_connection(
-            request.headers.get("authorization"),
-            request,
-        )
+        # The signed bridge envelope already authenticates the forwarding peer.
+        api_key = await validate_proxy_api_key_authorization(request.headers.get("authorization"))
     except ProxyAuthError as exc:
         return None, JSONResponse(
             status_code=exc.status_code,
@@ -10002,7 +10000,7 @@ async def _normalize_public_responses_stream(
     enforce_openai_sdk_contract: bool = True,
     forward_unparseable_data: bool = False,
     preserve_native_failure_lifecycle: bool = False,
-) -> AsyncIterator[str]:
+) -> AsyncGenerator[str, None]:
     """Normalize upstream SSE for public-contract and native Codex clients.
 
     Args:
@@ -10019,6 +10017,7 @@ async def _normalize_public_responses_stream(
             rewrite reasoning, error, and terminal response payloads.
     """
     stream = _normalize_reasoning_summary_stream(stream)
+
     try:
         terminal_seen = False
         done_seen = False
@@ -10136,6 +10135,7 @@ async def _normalize_public_responses_stream(
                 payload = dict(payload)
                 payload.pop(SYNTHETIC_TRANSPORT_FAILURE_MARKER, None)
                 if preserve_native_failure_lifecycle:
+                    await _close_responses_stream_best_effort(stream, action="native transport failure")
                     raise ProxyResponseError(
                         502,
                         openai_error("stream_incomplete", "Native upstream transport ended before a terminal event"),
@@ -10293,7 +10293,10 @@ async def _normalize_public_responses_stream(
         ):
             yield formatted_payload
     finally:
-        await _close_responses_stream_best_effort(stream, action="public normalizer")
+        # Close the reasoning-summary wrapper on every exit (normal end, early
+        # return, exception, cancellation) so its own finally reaches the retry
+        # generator and releases the account lease.
+        await _close_responses_stream_best_effort(stream, action="public responses normalizer")
 
 
 def _should_buffer_public_pre_created_event(event_type: str) -> bool:
@@ -11006,6 +11009,8 @@ async def _normalize_reasoning_summary_stream(stream: AsyncIterator[str]) -> Asy
             for buffered in flush(key):
                 yield buffered
     finally:
+        # Close the normalizer below this wrapper so a downstream early return
+        # reaches the retry generator and releases its account leases.
         await _close_responses_stream_best_effort(stream, action="reasoning summary")
 
 
