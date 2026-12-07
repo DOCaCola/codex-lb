@@ -1324,7 +1324,8 @@ async def responses(
                 context,
                 api_key,
                 raw_model=raw_source_model,
-                require_streaming=not backend_non_streaming_requested,
+                # Source compaction always streams its summarization turn.
+                require_streaming=terminal_compaction or not backend_non_streaming_requested,
             )
         )
     except ProxyResponseError as exc:
@@ -1342,7 +1343,7 @@ async def responses(
             api_key,
             route="responses",
             raw_model=raw_source_model,
-            require_streaming=not backend_non_streaming_requested,
+            require_streaming=terminal_compaction or not backend_non_streaming_requested,
         )
         if disabled_denial is not None:
             return disabled_denial
@@ -1364,6 +1365,10 @@ async def responses(
                 api_key=api_key,
                 rate_limit_headers=rate_limit_headers,
                 pre_normalization_effort=pre_normalization_effort,
+                keepalive_frame=_source_keepalive_frame(
+                    enforce_openai_sdk_contract=openai_sdk_request,
+                    native_codex_heartbeat=native_codex_heartbeat,
+                ),
             )
         if not backend_non_streaming_requested:
             responses_payload.stream = True
@@ -1575,7 +1580,7 @@ async def _serve_v1_responses(
                 context,
                 api_key,
                 raw_model=raw_source_model,
-                require_streaming=responses_payload.stream is True,
+                require_streaming=terminal_compaction or responses_payload.stream is True,
             )
         )
     except ProxyResponseError as exc:
@@ -1593,7 +1598,7 @@ async def _serve_v1_responses(
             api_key,
             route="responses",
             raw_model=raw_source_model,
-            require_streaming=responses_payload.stream is True,
+            require_streaming=terminal_compaction or responses_payload.stream is True,
         )
         if disabled_denial is not None:
             return disabled_denial
@@ -1615,6 +1620,7 @@ async def _serve_v1_responses(
                 api_key=api_key,
                 rate_limit_headers=rate_limit_headers,
                 pre_normalization_effort=pre_normalization_effort,
+                keepalive_frame=SSE_KEEPALIVE_FRAME,
             )
         return await _source_responses_response(
             request,
@@ -5203,6 +5209,7 @@ async def _source_synthetic_compaction_response(
     api_key: ApiKeyData | None,
     rate_limit_headers: Mapping[str, str],
     pre_normalization_effort: str | None,
+    keepalive_frame: str,
     context: ProxyContext | None = None,
 ) -> Response:
     try:
@@ -5219,7 +5226,7 @@ async def _source_synthetic_compaction_response(
         rate_limit_headers=rate_limit_headers,
         pre_normalization_effort=pre_normalization_effort,
         context=context,
-        streaming=True,
+        keepalive_frame=keepalive_frame,
     )
 
 
@@ -5232,8 +5239,16 @@ async def _source_compaction_response(
     rate_limit_headers: Mapping[str, str],
     pre_normalization_effort: str | None,
     context: ProxyContext | None,
-    streaming: bool,
+    keepalive_frame: str | None,
 ) -> Response:
+    """Summarize ``payload`` on ``source`` and answer with a proxy compaction checkpoint.
+
+    The summarization turn streams from the source and is collected here. With
+    ``keepalive_frame`` the client receives an SSE stream that carries that
+    frame while the summary is generated, so its idle timer does not expire
+    during a long generation; ``None`` answers the compact endpoint with its
+    JSON envelope. A client that leaves either way closes the source stream.
+    """
     try:
         resolve_checkpoint = _source_checkpoint_resolver(request, api_key, context)
         if source.kind in _STATELESS_ADAPTER_KINDS:
@@ -5268,58 +5283,149 @@ async def _source_compaction_response(
         context=context,
         require_complete_history=True,
     )
-    if source_response.status_code != 200:
+    if not isinstance(source_response, SourceStreamingResponse):
         return source_response
-    try:
-        source_payload = json.loads(bytes(source_response.body))
-        if not isinstance(source_payload, dict):
-            raise SourceCompactionResultError("source compaction returned malformed output")
-        summary = extract_completed_source_compaction_summary(source_payload)
-    except (JSONDecodeError, UnicodeDecodeError, SourceCompactionResultError) as exc:
-        return _logged_error_json_response(
-            request,
-            502,
-            openai_error(
-                "model_source_compaction_invalid",
-                str(exc),
-                error_type="upstream_error",
-            ),
-            headers=rate_limit_headers,
-        )
-
-    response_id_value = source_payload.get("id")
-    response_id = (
-        response_id_value if isinstance(response_id_value, str) and response_id_value else f"resp_{uuid4().hex}"
-    )
-    compact_item: dict[str, JsonValue] = {
-        "id": f"cmp_{uuid4().hex}",
-        "type": "compaction",
-        "status": "completed",
-        "encrypted_content": encode_codex_lb_compaction_summary(summary),
-    }
-    if not streaming:
-        return JSONResponse(
-            content={
-                "id": response_id,
-                "object": "response.compaction",
-                "output": [compact_item],
-                "usage": source_payload.get("usage"),
-            },
-            headers=rate_limit_headers,
-        )
-    stream = _synthetic_compaction_response_stream(
-        compact_item,
-        response_id=response_id,
-        usage=source_payload.get("usage"),
-    )
-    return StreamingResponse(
-        stream,
-        media_type="text/event-stream",
+    if keepalive_frame is None:
+        return await _collected_source_compaction_response(request, source_response, rate_limit_headers)
+    settings = with_dashboard_overrides(get_settings())
+    return SourceStreamingResponse(
+        inject_sse_keepalives(
+            _source_compaction_frames(source_response.body_iterator),
+            settings.sse_keepalive_interval_seconds,
+            keepalive_frame=keepalive_frame,
+            on_keepalive=lambda: _record_stream_keepalive("responses_source_compaction"),
+        ),
+        owner=source_response.owner,
         headers={
             "Cache-Control": "no-cache, no-transform",
             "X-Accel-Buffering": "no",
             **rate_limit_headers,
         },
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _SourceCompactionOutcome:
+    """The first terminal of a source summarization stream, as relayed by the public wrapper."""
+
+    response: Mapping[str, JsonValue] | None = None
+    failure_frame: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _SourceCompactionCheckpoint:
+    response_id: str
+    item: dict[str, JsonValue]
+    usage: JsonValue
+
+
+async def _collect_source_compaction(body: AsyncIterable[bytes | str | memoryview[int]]) -> _SourceCompactionOutcome:
+    """Drain a source summarization stream; its settlement completes with the source's EOF."""
+
+    terminal: str | None = None
+    async for block in _iter_source_sse_event_blocks(body):
+        if terminal is None and relayed_terminal_kind(block) is not None:
+            terminal = block
+    if terminal is None:
+        return _SourceCompactionOutcome()
+    if relayed_terminal_kind(terminal) in ("failed", "error"):
+        return _SourceCompactionOutcome(failure_frame=terminal)
+    event = parse_sse_data_json(terminal)
+    response = event.get("response") if event is not None else None
+    return _SourceCompactionOutcome(response=response if is_json_mapping(response) else None)
+
+
+def _source_compaction_checkpoint(outcome: _SourceCompactionOutcome) -> _SourceCompactionCheckpoint:
+    """Turn a completed summarization response into the proxy's compaction item."""
+
+    if outcome.response is None:
+        raise SourceCompactionResultError("source compaction ended without a completed response")
+    summary = extract_completed_source_compaction_summary(outcome.response)
+    response_id = outcome.response.get("id")
+    return _SourceCompactionCheckpoint(
+        response_id=response_id if isinstance(response_id, str) and response_id else f"resp_{uuid4().hex}",
+        item={
+            "id": f"cmp_{uuid4().hex}",
+            "type": "compaction",
+            "status": "completed",
+            "encrypted_content": encode_codex_lb_compaction_summary(summary),
+        },
+        usage=outcome.response.get("usage"),
+    )
+
+
+def _source_compaction_invalid_error(exc: SourceCompactionResultError) -> OpenAIErrorEnvelope:
+    return openai_error("model_source_compaction_invalid", str(exc), error_type="upstream_error")
+
+
+async def _source_compaction_frames(body: AsyncIterable[bytes | str | memoryview[int]]) -> AsyncIterator[str]:
+    """The client's compaction stream: silent while the source generates, then the checkpoint or the failure."""
+
+    try:
+        outcome = await _collect_source_compaction(body)
+    finally:
+        await _aclose_stream(body)
+    if outcome.failure_frame is not None:
+        yield outcome.failure_frame
+        return
+    try:
+        checkpoint = _source_compaction_checkpoint(outcome)
+    except SourceCompactionResultError as exc:
+        logger.warning("source_compaction_invalid request_id=%s reason=%s", get_request_id(), exc)
+        error = _source_compaction_invalid_error(exc)["error"]
+        yield format_sse_event(cast(dict[str, JsonValue], {"type": "error", "status": 502, "error": error}))
+        return
+    async for frame in _synthetic_compaction_response_stream(
+        checkpoint.item, response_id=checkpoint.response_id, usage=checkpoint.usage
+    ):
+        yield frame
+
+
+async def _collected_source_compaction_response(
+    request: Request,
+    source_response: SourceStreamingResponse,
+    rate_limit_headers: Mapping[str, str],
+) -> Response:
+    """The compact endpoint's JSON envelope, collected from the streamed summarization turn."""
+
+    owner = source_response.owner
+    assert isinstance(owner, SourceDispatch)
+    try:
+        outcome = await open_with_disconnect_watch(
+            request, owner, _collect_source_compaction(source_response.body_iterator)
+        )
+    except ClientDisconnectedDuringOpen:
+        return Response()
+    finally:
+        await owner.finalize_transport()
+    if outcome.failure_frame is not None:
+        # The relayed failure terminal: a typed ``error`` event (carrying the
+        # proxy's status when it serialized a forwarding failure) or
+        # ``response.failed`` with the error on its response.
+        event = parse_sse_data_json(outcome.failure_frame)
+        assert event is not None
+        status = event.get("status")
+        failure = event.get("response") if event.get("type") == "response.failed" else event
+        return _logged_error_json_response(
+            request,
+            status if isinstance(status, int) else 502,
+            _parse_error_envelope(failure),
+            headers=rate_limit_headers,
+        )
+    try:
+        checkpoint = _source_compaction_checkpoint(outcome)
+    except SourceCompactionResultError as exc:
+        return _logged_error_json_response(
+            request, 502, _source_compaction_invalid_error(exc), headers=rate_limit_headers
+        )
+    return JSONResponse(
+        content={
+            "id": checkpoint.response_id,
+            "object": "response.compaction",
+            "output": [checkpoint.item],
+            "usage": checkpoint.usage,
+        },
+        headers=rate_limit_headers,
     )
 
 
@@ -7039,6 +7145,14 @@ async def _withhold_source_rate_limit_event(_payload: dict[str, JsonValue]) -> d
     return None
 
 
+def _source_keepalive_frame(*, enforce_openai_sdk_contract: bool, native_codex_heartbeat: bool) -> str:
+    """Native Codex clients get the typed ``codex.keepalive`` event (their idle timer ignores SSE comments)."""
+
+    if native_codex_heartbeat or not enforce_openai_sdk_contract:
+        return CODEX_KEEPALIVE_FRAME
+    return SSE_KEEPALIVE_FRAME
+
+
 async def _wrap_source_responses_public_stream(
     stream: AsyncIterable[bytes | str | memoryview[int]],
     *,
@@ -7056,8 +7170,11 @@ async def _wrap_source_responses_public_stream(
     comment keepalives; native Codex clients keep ``codex.*`` events and
     ``codex.keepalive`` framing like the subscription path.
     """
-    use_codex_keepalive = native_codex_heartbeat or not enforce_openai_sdk_contract
-    keepalive_frame = CODEX_KEEPALIVE_FRAME if use_codex_keepalive else SSE_KEEPALIVE_FRAME
+    keepalive_frame = _source_keepalive_frame(
+        enforce_openai_sdk_contract=enforce_openai_sdk_contract,
+        native_codex_heartbeat=native_codex_heartbeat,
+    )
+    use_codex_keepalive = keepalive_frame == CODEX_KEEPALIVE_FRAME
     settings = with_dashboard_overrides(get_settings())
     event_blocks = _iter_source_sse_event_blocks(stream)
     normalized = _normalize_public_responses_stream(
@@ -7975,7 +8092,11 @@ async def _compact_responses(
     )
     try:
         source_selection = await select_responses_model_source(
-            payload.model, api_key, raw_model=raw_source_model, reasoning_effort=payload.routing_reasoning_effort
+            payload.model,
+            api_key,
+            raw_model=raw_source_model,
+            require_streaming=True,
+            reasoning_effort=payload.routing_reasoning_effort,
         )
     except ProxyResponseError as exc:
         return _logged_error_json_response(request, exc.status_code, exc.payload)
@@ -7988,9 +8109,9 @@ async def _compact_responses(
             rate_limit_headers={},
             pre_normalization_effort=pre_normalization_effort,
             context=context,
-            streaming=False,
+            keepalive_frame=None,
         )
-    disabled = await select_responses_model_source(payload.model, api_key, only_disabled=True)
+    disabled = await select_responses_model_source(payload.model, api_key, require_streaming=True, only_disabled=True)
     if disabled is not None:
         return _logged_error_json_response(
             request,

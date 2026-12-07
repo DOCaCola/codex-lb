@@ -99,6 +99,53 @@ async def test_native_source_turn_opens_with_the_pool_usage_event(monkeypatch, n
     assert [event["type"] for event in events] == ["response.completed"]
 
 
+@pytest.mark.parametrize("native", [False, True])
+async def test_source_turn_keeps_native_client_alive_until_its_stream(monkeypatch, native):
+    incoming, outgoing = asyncio.Queue(), asyncio.Queue()
+    await incoming.put({"type": "websocket.connect"})
+    websocket = WebSocket({"type": "websocket", "path": "/v1/responses", "headers": []}, incoming.get, outgoing.put)
+    await websocket.accept()
+    await outgoing.get()
+    settings = bridge.get_settings().model_copy(update={"sse_keepalive_interval_seconds": 0.01})
+    monkeypatch.setattr(bridge, "get_settings", lambda: settings)
+
+    async def body():
+        yield 'data: {"type":"response.completed","response":{"id":"resp_src","status":"completed"}}\n\n'
+
+    async def slow_open(*args, **kwargs):
+        await asyncio.sleep(0.1)
+        return StreamingResponse(body())
+
+    source = Mock(spec=ModelSource)
+    monkeypatch.setattr(bridge, "select_responses_model_source", AsyncMock(return_value=(source, "test")))
+    monkeypatch.setattr(api, "responses" if native else "v1_responses", slow_open)
+    service = Mock(spec=ProxyService)
+    service._refresh_websocket_api_key_policy = AsyncMock(return_value=None)
+    await bridge.handle_source_frame(
+        websocket,
+        bridge.SourceWebSocketReceiver(websocket),
+        {"type": "response.create", "model": "test", "input": "Hi"},
+        service=service,
+        api_key=None,
+        send_lock=anyio.Lock(),
+        native_turn_pending=False,
+        native_codex=native,
+        model_resolution=resolve_model_without_redirect("test", None),
+        prohibit_fast_mode=False,
+    )
+
+    events = [json.loads(outgoing.get_nowait()["text"]) for _ in range(outgoing.qsize())]
+    assert events[-1]["type"] == "response.completed"
+    keepalives = events[:-1]
+    if native:
+        assert len(keepalives) >= 2
+        assert {(event["type"], event["status"]) for event in keepalives} == {
+            ("codex.keepalive", "pending_response_created")
+        }
+    else:
+        assert keepalives == []
+
+
 @pytest.mark.parametrize("external_cancel", [False, True])
 async def test_disconnect_closes_owned_stream_and_preserves_outer_cancellation(monkeypatch, external_cancel):
     incoming = asyncio.Queue()

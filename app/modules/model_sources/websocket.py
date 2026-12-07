@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import json
 import time
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -17,6 +18,8 @@ from starlette.types import Message
 from starlette.websockets import WebSocket
 
 from app.core.clients.proxy import _safe_retry_after_header
+from app.core.config.dashboard_overrides import with_dashboard_overrides
+from app.core.config.settings import get_settings
 from app.core.exceptions import AppError
 from app.core.openai.model_redirects import reset_request_model_redirect, set_request_model_redirect
 from app.core.openai.v1_requests import V1ResponsesRequest
@@ -58,6 +61,21 @@ class SourceWebSocketReceiver:
                 if isinstance(event, dict) and event.get("type") == "response.processed":
                     continue
             return message
+
+
+async def _send_pending_keepalives(
+    send: Callable[[dict[str, JsonValue]], Awaitable[None]], request_id: str, interval_seconds: float
+) -> None:
+    """Keep a native Codex client's idle timer alive until the source turn yields its stream.
+
+    The source open lasts until the first content frame, which can take minutes
+    for a long prompt; Codex times the socket out on silence and does not count
+    pings. Mirrors the native relay's keepalive for a request with no response yet.
+    """
+
+    while True:
+        await asyncio.sleep(interval_seconds)
+        await send({"type": "codex.keepalive", "request_id": request_id, "status": "pending_response_created"})
 
 
 async def handle_source_frame(
@@ -173,15 +191,27 @@ async def handle_source_frame(
                 )
                 await send({"type": "response.completed", "sequence_number": 1, "response": response})
                 return
-            if native_codex:
-                result = await api.responses(request, body, context=ProxyContext(service=service), api_key=api_key)
-            else:
-                result = await api.v1_responses(
-                    request,
-                    V1ResponsesRequest.model_validate(body),
-                    context=ProxyContext(service=service),
-                    api_key=api_key,
-                )
+            keepalive_interval = with_dashboard_overrides(get_settings()).sse_keepalive_interval_seconds
+            keepalive = (
+                asyncio.create_task(_send_pending_keepalives(send, request_id, keepalive_interval))
+                if native_codex and keepalive_interval > 0
+                else None
+            )
+            try:
+                if native_codex:
+                    result = await api.responses(request, body, context=ProxyContext(service=service), api_key=api_key)
+                else:
+                    result = await api.v1_responses(
+                        request,
+                        V1ResponsesRequest.model_validate(body),
+                        context=ProxyContext(service=service),
+                        api_key=api_key,
+                    )
+            finally:
+                if keepalive is not None:
+                    keepalive.cancel()
+                    # A failed send means the client left; the receiver task observes that disconnect.
+                    await asyncio.gather(keepalive, return_exceptions=True)
             if isinstance(result, StreamingResponse):
                 try:
                     # A WebSocket client reads usage only from events, not the stream's headers.

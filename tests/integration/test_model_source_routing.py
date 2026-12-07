@@ -25,6 +25,7 @@ from tests.integration.model_source_helpers import (
     _create_model_source,
     _enable_api_key_auth,
     _free_port,
+    completed_responses_sse,
     stub_source_upstreams,
 )
 
@@ -3588,10 +3589,11 @@ async def test_source_terminal_compaction_runs_plain_summary_turn_and_returns_pr
 ) -> None:
     captured: dict[str, object] = {}
 
-    async def responses(request: web.Request) -> web.Response:
+    async def responses(request: web.Request) -> web.StreamResponse:
         captured["path"] = request.path
         captured["payload"] = await request.json()
-        return web.json_response(
+        return await completed_responses_sse(
+            request,
             {
                 "id": "resp_source_compact",
                 "object": "response",
@@ -3606,7 +3608,7 @@ async def test_source_terminal_compaction_runs_plain_summary_turn_and_returns_pr
                     }
                 ],
                 "usage": {"input_tokens": 100, "output_tokens": 20, "total_tokens": 120},
-            }
+            },
         )
 
     base_url = await source_upstream(responses)
@@ -3636,7 +3638,7 @@ async def test_source_terminal_compaction_runs_plain_summary_turn_and_returns_pr
     assert response.status_code == 200
     upstream_payload = cast(dict[str, object], captured["payload"])
     assert captured["path"] == "/v1/responses"
-    assert upstream_payload["stream"] is False
+    assert upstream_payload["stream"] is True
     assert "tools" not in upstream_payload
     assert "tool_choice" not in upstream_payload
     assert "text" not in upstream_payload

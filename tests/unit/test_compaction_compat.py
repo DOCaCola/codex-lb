@@ -150,7 +150,7 @@ def test_source_compaction_request_is_plain_tool_free_summary_turn() -> None:
     request = build_source_compaction_request(compact, keep_tool_declarations=False)
     wire = request.model_dump_for_forwarding()
 
-    assert wire["stream"] is False
+    assert wire["stream"] is True
     assert wire["store"] is False
     assert "tools" not in wire
     assert "text" not in wire

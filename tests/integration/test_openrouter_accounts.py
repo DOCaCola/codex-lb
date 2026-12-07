@@ -20,7 +20,11 @@ from app.modules.model_sources import pooled_accounts as routing
 from app.modules.model_sources.continuation import SourceContinuation
 from app.modules.openrouter.client import OpenRouterClient, OpenRouterError
 from app.modules.openrouter.schemas import CatalogResponse, CreditInfo, KeyInfo
-from tests.integration.model_source_helpers import _enable_api_key_auth, stub_source_upstreams
+from tests.integration.model_source_helpers import (
+    _enable_api_key_auth,
+    completed_responses_sse,
+    stub_source_upstreams,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -851,14 +855,15 @@ async def test_source_compaction_uses_selected_provider(async_client, provider, 
     async def upstream(request):
         payload = await request.json()
         assert payload["model"] == "vendor/test"
-        assert payload["stream"] is False
+        assert payload["stream"] is True
         assert payload["store"] is False
         assert payload["truncation"] == "disabled"
         assert payload["input"][:-1] == history
         assert payload["input"][-1]["role"] == "user"
         # OpenRouter summarization stays tool-free even when the client declares tools.
         assert not {"tools", "tool_choice", "parallel_tool_calls"} & payload.keys()
-        return web.json_response(
+        return await completed_responses_sse(
+            request,
             {
                 "id": "resp_summary",
                 "object": "response",
@@ -871,7 +876,7 @@ async def test_source_compaction_uses_selected_provider(async_client, provider, 
                     }
                 ],
                 "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
-            }
+            },
         )
 
     async with stub_source_upstreams() as start:

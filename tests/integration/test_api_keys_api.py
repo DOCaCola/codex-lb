@@ -40,7 +40,6 @@ from app.modules.api_keys.repository import ApiKeysRepository
 from app.modules.api_keys.service import ApiKeyCreateData, ApiKeyInvalidError, ApiKeysService, LimitRuleInput
 from app.modules.model_sources.forwarding import (
     SourceChatCompletion,
-    SourceResponsesCompletion,
     SourceResponsesStream,
     SourceTimings,
     SourceUsage,
@@ -48,6 +47,7 @@ from app.modules.model_sources.forwarding import (
 )
 from app.modules.proxy.native_images import DEFAULT_IMAGE_MODEL
 from app.modules.request_logs.repository import RequestLogsRepository
+from tests.integration.model_source_helpers import completed_responses_sse_frames
 
 pytestmark = pytest.mark.integration
 
@@ -1950,12 +1950,13 @@ async def test_backend_codex_responses_compaction_trigger_uses_model_source(asyn
     )
     observed: dict[str, object] = {}
 
-    async def fake_forward_source(source, payload):
+    async def fake_stream(source, payload, **_kwargs):
         observed["source_id"] = source.id
         observed["model"] = payload.get("model")
         observed["input"] = payload.get("input")
-        return SourceResponsesCompletion(
-            payload={
+        usage_holder = SourceUsageHolder()
+        frames = completed_responses_sse_frames(
+            {
                 "id": "resp_codex_compact_source",
                 "status": "completed",
                 "output": [
@@ -1967,17 +1968,21 @@ async def test_backend_codex_responses_compaction_trigger_uses_model_source(asyn
                     }
                 ],
                 "usage": {"input_tokens": 10, "output_tokens": 2, "total_tokens": 12},
-            },
-            usage=SourceUsage(input_tokens=10, output_tokens=2, cached_input_tokens=0),
-            timings=None,
-            upstream_status_code=200,
+            }
         )
+
+        async def body():
+            usage_holder.usage = SourceUsage(input_tokens=10, output_tokens=2, cached_input_tokens=0)
+            for frame in frames:
+                yield frame
+
+        return SourceResponsesStream(body=body(), usage_holder=usage_holder, upstream_status_code=200)
 
     async def fail_subscription(*args, **kwargs):
         del args, kwargs
         pytest.fail("routed compaction must not use a subscription account")
 
-    monkeypatch.setattr(proxy_api, "forward_source_responses", fake_forward_source)
+    monkeypatch.setattr(proxy_api, "stream_source_responses", fake_stream)
     monkeypatch.setattr(proxy_api, "_stream_responses", fail_subscription)
 
     response = await async_client.post(
@@ -2322,12 +2327,13 @@ async def test_v1_responses_compaction_trigger_keeps_model_source(async_client, 
     )
     observed: dict[str, object] = {}
 
-    async def fake_forward_source(source, payload):
+    async def fake_stream(source, payload, **_kwargs):
         observed["source_id"] = source.id
         observed["model"] = payload.get("model")
         observed["input"] = payload.get("input")
-        return SourceResponsesCompletion(
-            payload={
+        usage_holder = SourceUsageHolder()
+        frames = completed_responses_sse_frames(
+            {
                 "id": "resp_v1_compact_source",
                 "status": "completed",
                 "output": [
@@ -2339,17 +2345,21 @@ async def test_v1_responses_compaction_trigger_keeps_model_source(async_client, 
                     }
                 ],
                 "usage": {"input_tokens": 10, "output_tokens": 2, "total_tokens": 12},
-            },
-            usage=SourceUsage(input_tokens=10, output_tokens=2, cached_input_tokens=0),
-            timings=None,
-            upstream_status_code=200,
+            }
         )
+
+        async def body():
+            usage_holder.usage = SourceUsage(input_tokens=10, output_tokens=2, cached_input_tokens=0)
+            for frame in frames:
+                yield frame
+
+        return SourceResponsesStream(body=body(), usage_holder=usage_holder, upstream_status_code=200)
 
     async def fail_subscription(*args, **kwargs):
         del args, kwargs
         pytest.fail("v1 compaction_trigger must remain eligible for model sources")
 
-    monkeypatch.setattr(proxy_api, "forward_source_responses", fake_forward_source)
+    monkeypatch.setattr(proxy_api, "stream_source_responses", fake_stream)
     monkeypatch.setattr(proxy_api, "_stream_responses", fail_subscription)
 
     async with async_client.stream(

@@ -74,6 +74,10 @@ def build_source_compaction_request(
 ) -> ResponsesRequest:
     """Build the summarization turn sent to a model source.
 
+    The turn streams: a summary can take minutes to generate, and only a
+    streamed source shows progress while it does, so the proxy keeps the
+    client's idle timer alive and a client that leaves ends the generation.
+
     With ``keep_tool_declarations`` the turn carries the conversation's tool
     declarations unchanged so a prefix-cached source reuses the conversation
     cache; the instruction forbids tool calls and the result is rejected if the
@@ -101,7 +105,7 @@ def build_source_compaction_request(
         "instructions": payload.instructions,
         "input": [*history, source_compaction_instruction()],
         "store": False,
-        "stream": False,
+        "stream": True,
         "truncation": "disabled",
     }
     if payload.reasoning is not None:

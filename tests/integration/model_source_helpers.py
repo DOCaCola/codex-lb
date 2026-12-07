@@ -8,6 +8,7 @@ dashboard helpers without importing a test module.
 from __future__ import annotations
 
 import asyncio
+import json
 import socket
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -24,6 +25,32 @@ def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
+
+
+def completed_responses_sse_frames(response: dict[str, Any]) -> list[bytes]:
+    """A source's streamed Responses answer: ``response.created``, each output item, ``response.completed``."""
+
+    def frame(event: dict[str, Any]) -> bytes:
+        return f"event: {event['type']}\ndata: {json.dumps(event, separators=(',', ':'))}\n\n".encode()
+
+    output = response.get("output", [])
+    frames = [frame({"type": "response.created", "response": {**response, "status": "in_progress", "output": []}})]
+    for index, item in enumerate(output):
+        frames.append(frame({"type": "response.output_item.added", "output_index": index, "item": item}))
+        frames.append(frame({"type": "response.output_item.done", "output_index": index, "item": item}))
+    frames.append(frame({"type": "response.completed", "response": response}))
+    return frames
+
+
+async def completed_responses_sse(request: web.Request, response: dict[str, Any]) -> web.StreamResponse:
+    """Answer a stub source request with ``completed_responses_sse_frames(response)``."""
+
+    stream = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+    await stream.prepare(request)
+    for chunk in completed_responses_sse_frames(response):
+        await stream.write(chunk)
+    await stream.write_eof()
+    return stream
 
 
 async def _create_model_source(
