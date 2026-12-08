@@ -542,9 +542,17 @@ async def test_cancel_with_captured_usage_settles_at_that_usage(recorder: _Recor
 
 
 @pytest.mark.asyncio
-async def test_error_releases_even_when_usage_is_present(recorder: _Recorder) -> None:
+async def test_error_charges_usage_the_source_reported(recorder: _Recorder) -> None:
     owner = _owner(recorder, reservation=_reservation(limited=True))
     await owner.finish(status="error", error_code="model_source_idle_timeout", usage=SourceUsage(1, 1))
+    assert len(recorder.settle_calls) == 1
+    assert recorder.release_calls == []
+
+
+@pytest.mark.asyncio
+async def test_error_without_usage_releases(recorder: _Recorder) -> None:
+    owner = _owner(recorder, reservation=_reservation(limited=True))
+    await owner.finish(status="error", error_code="model_source_idle_timeout")
     assert recorder.settle_calls == []
     assert recorder.release_calls == [owner.reservation]
 
@@ -1367,7 +1375,7 @@ async def test_settlement_stream_cancel_after_a_relayed_typeless_error_record_re
     assert recorder.release_calls == [owner.reservation]
     assert stream.closed == 1
     assert recorder.rows[0]["status"] == "error"
-    assert recorder.rows[0]["error_code"] == "model_source_response_failed"
+    assert recorder.rows[0]["error_code"] == "server_error"
 
 
 @pytest.mark.asyncio
@@ -1493,7 +1501,7 @@ async def test_settlement_stream_success_terminal_rewritten_into_a_relayed_failu
     assert recorder.release_calls == [owner.reservation]
     assert stream.closed == 1
     assert recorder.rows[0]["status"] == "error"
-    assert recorder.rows[0]["error_code"] == "model_source_response_invalid"
+    assert recorder.rows[0]["error_code"] == "invalid_json"
     assert recorder.rows[0]["input_tokens"] is None
     assert owner.claims.released is True
 
@@ -1525,7 +1533,7 @@ async def test_settlement_stream_typed_event_trailing_a_rewritten_terminal_keeps
     assert recorder.release_calls == [owner.reservation]
     assert stream.closed == 1
     assert recorder.rows[0]["status"] == "error"
-    assert recorder.rows[0]["error_code"] == "model_source_response_invalid"
+    assert recorder.rows[0]["error_code"] == "invalid_json"
 
 
 @pytest.mark.asyncio

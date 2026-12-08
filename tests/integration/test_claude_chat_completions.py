@@ -1121,7 +1121,7 @@ async def test_claude_chat_has_one_finalized_api_key_reservation(async_client, p
     assert reservations[0].output_tokens == 7
 
 
-async def test_claude_chat_stream_error_releases_single_reservation(async_client, pool, monkeypatch):
+async def test_claude_chat_stream_error_charges_reported_usage_once(async_client, pool, monkeypatch):
     await _enable_api_key_auth(async_client)
     key, key_id = await _create_limited_key(async_client, pool[0], name="claude-chat-stream-error")
     _, closed = install_upstream(monkeypatch, truncate=True)
@@ -1134,4 +1134,4 @@ async def test_claude_chat_stream_error_releases_single_reservation(async_client
     assert '"error"' in response.text
     assert closed == [pool[0]]
     reservations = await _reservations(key_id)
-    assert [reservation.status for reservation in reservations] == ["released"]
+    assert [reservation.status for reservation in reservations] == ["finalized"]

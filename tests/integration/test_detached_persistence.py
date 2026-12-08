@@ -90,6 +90,67 @@ async def test_stream_close_does_not_wait_for_request_log_persistence(raw_client
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "input_tokens", "output_tokens", "expected_status", "expected_value"),
+    [
+        ("cancelled", 4, 6, "finalized", 10),
+        ("error", 4, 6, "finalized", 10),
+        ("error", None, None, "released", 0),
+    ],
+)
+async def test_stream_settlement_charges_reported_usage_whatever_the_outcome(
+    raw_client, status, input_tokens, output_tokens, expected_status, expected_value
+):
+    """An interrupted or failed response the upstream billed counts against the
+    key's limits; one without reported usage is released."""
+    _, app = raw_client
+
+    async with SessionLocal() as session:
+        api_keys = ApiKeysService(ApiKeysRepository(session))
+        created = await api_keys.create_key(
+            ApiKeyCreateData(
+                name=f"reported-usage-{status}-{input_tokens}",
+                allowed_models=None,
+                expires_at=None,
+                limits=[LimitRuleInput(limit_type="total_tokens", limit_window="weekly", max_value=100)],
+            )
+        )
+        api_key = await api_keys.get_key_by_id(created.id)
+        reservation = await api_keys.enforce_limits_for_request(
+            created.id,
+            request_model="gpt-5.5",
+            request_usage_budget=ApiKeyRequestUsageBudget(input_tokens=4, output_tokens=6),
+        )
+        assert reservation is not None
+
+    settlement = proxy_service_module._StreamSettlement(
+        status=status,
+        model="gpt-5.5",
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+    )
+    from app.dependencies import get_proxy_service_for_app
+
+    service = get_proxy_service_for_app(app)
+    assert await service._settle_stream_api_key_usage(
+        api_key,
+        reservation,
+        settlement,
+        request_id=f"req_reported_usage_{status}",
+        wait_for_settlement=True,
+    )
+
+    async with SessionLocal() as session:
+        repo = ApiKeysRepository(session)
+        stored = await repo.get_usage_reservation(reservation.reservation_id)
+        limits = await repo.get_limits_by_key(created.id)
+
+    assert stored is not None
+    assert stored.status == expected_status
+    assert limits[0].current_value == expected_value
+
+
+@pytest.mark.asyncio
 async def test_drain_persistence_tasks_reports_timeout():
     import asyncio
     from contextlib import asynccontextmanager

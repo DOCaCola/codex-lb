@@ -27,9 +27,11 @@ Composition rules:
   allowance for this module) and every cleanup await defers cancellation
   (``scripts/check_cancellation_safety.py``).
 
-Settle policy (design §6.1, CL-8/P4/CP-16): ``success`` with usage finalizes
-at the source's usage and cost; ``success`` without usage on a limited key
-settles at an estimate (never at zero, never released); a cancel *after*
+Settle policy (design §6.1, CL-8/P4/CP-16): usage the source reported finalizes
+at the source's usage and cost whatever the outcome -- the source billed it, so
+a failure or cancel the client received does not refund it. Without reported
+usage, a ``success`` on a limited key settles at an estimate (never at zero,
+never released); a cancel *after*
 content was delivered to the client (an event frame ``settlement_stream``
 handed to the transport -- not the parser's observation, nor the body's flush
 point, which sits below wrapper layers that can still drop or park a frame)
@@ -37,8 +39,8 @@ on a limited key settles at the estimate (a key must not consume most of an
 answer and disconnect unmetered); a cancel before it, and every
 ``error``, release. A stream the source ends with a failure terminal, or
 closes without any terminal the client could complete on, is an ``error``
-(``model_source_response_failed`` / ``model_source_stream_truncated``) and
-releases: the client received a failure, so nothing is charged. Estimates are
+(``model_source_response_failed`` / ``model_source_stream_truncated``): it
+is charged only for usage the source reported, never at an estimate. Estimates are
 never written to the request-log row
 as usage -- they are visible through the WARN line and the
 ``codex_lb_model_source_usage_estimated_total`` counter.
@@ -279,6 +281,16 @@ def error_message_from_payload(payload: Mapping[str, JsonValue]) -> str | None:
     return message if isinstance(message, str) else None
 
 
+def _relayed_failure_payload(frame: str) -> Mapping[str, JsonValue]:
+    """The error-carrying payload of a relayed failure: an ``error`` event or ``response.failed``'s response."""
+
+    event = parse_sse_data_json(frame) or {}
+    if event.get("type") == "response.failed":
+        response = event.get("response")
+        return response if isinstance(response, Mapping) else {}
+    return event
+
+
 def source_usage_cost_usd(source: ModelSource, model: str, usage: SourceUsage | None) -> float | None:
     """API-equivalent estimate; missing prices are unknown, not free."""
 
@@ -423,6 +435,13 @@ class SourceDispatch:
             )
 
     async def settle_or_release(self, status: DispatchStatus, usage: SourceUsage | None) -> None:
+        """Settle or release the reservation once.
+
+        Usage the source reported is charged whatever the outcome, because the
+        source billed it. Without reported usage the module's settle policy
+        decides between an estimate and a release.
+        """
+
         if self._reservation_done:
             return
         self._reservation_done = True
@@ -430,9 +449,6 @@ class SourceDispatch:
         if reservation is None:
             return
         self.observe_stream()
-        if status == "error":
-            await self._release_reservation_step(reservation)
-            return
         if usage is not None:
             await self._settle_reservation_step(reservation, usage, cause=None)
             return
@@ -667,7 +683,8 @@ class SourceDispatch:
                 timings = holder.timings
             try:
                 await _await_cleanup_deferring_cancellation(
-                    self.settle_or_release(status, usage), scheduler=self.scheduler
+                    self.settle_or_release(status, usage),
+                    scheduler=self.scheduler,
                 )
             finally:
                 if self.settlement_failed:
@@ -951,7 +968,7 @@ async def settlement_stream(
     into ``response.failed``, a vendor frame after ``response.completed``)
     must not reset the classification, and a relayed failure terminal is
     sticky -- once the client received a failure, nothing that follows turns
-    the attempt back into a charged success. The latch costs one
+    the attempt back into a success. The latch costs one
     ``startswith`` and a string slice per ``event:``-framed event; only a raw
     data-only pass-through block (a native-mode terminal, an unparseable
     block) pays a JSON parse.
@@ -962,6 +979,7 @@ async def settlement_stream(
     error_message: str | None = None
     timeout_phase: TimeoutPhase | None = None
     relayed_kind: str | None = None
+    relayed_failure: str | None = None
     holder = owner.usage_holder
     owner.body_started = True
     try:
@@ -971,6 +989,8 @@ async def settlement_stream(
                     frame_kind = terminal_classifier(chunk)
                     if frame_kind is not None:
                         relayed_kind = frame_kind
+                        if frame_kind in _FAILURE_TERMINAL_KINDS:
+                            relayed_failure = chunk
                 if not owner.content_delivered and content_classifier(chunk):
                     owner.content_delivered = True
             yield chunk
@@ -978,8 +998,9 @@ async def settlement_stream(
         if holder is not None:
             if holder.terminal_kind in _FAILURE_TERMINAL_KINDS:
                 # The public wrapper relays a failure terminal and ends the
-                # stream normally; a limited key must not be charged (not even
-                # at the estimate) for an answer the source never produced.
+                # stream normally. Usage the source reported with it is still
+                # charged; without it the key is never charged an estimate for
+                # an answer the source never produced.
                 status = "error"
                 error_code = holder.terminal_error_code or ERROR_MODEL_SOURCE_RESPONSE_FAILED
                 error_message = (
@@ -987,14 +1008,21 @@ async def settlement_stream(
                     or f"source terminated the stream with response.{holder.terminal_kind}"
                 )
             elif holder.terminal_kind in _SUCCESS_TERMINAL_KINDS and relayed_kind in _FAILURE_TERMINAL_KINDS:
-                # The parser read the source's success terminal, but the public
-                # contract rewrote it into ``response.failed`` (``response`` not
-                # an object, invalid output items): the client received a
-                # failure, so the row and the settlement follow the wire, not
-                # the parser's observation.
+                # The parser read the source's success terminal, but a layer
+                # above it turned the answer into a failure: the public contract
+                # (``response`` not an object, invalid output items) or a
+                # projection that rejects the answer (a compaction without a
+                # summary). The client received that failure, so the row follows
+                # the wire, including its error code, not the parser's
+                # observation, and usage the source reported is charged.
+                assert relayed_failure is not None
+                failure_payload = _relayed_failure_payload(relayed_failure)
                 status = "error"
-                error_code = ERROR_MODEL_SOURCE_RESPONSE_INVALID
-                error_message = f"source response.{holder.terminal_kind} was relayed to the client as response.failed"
+                error_code = error_code_from_payload(failure_payload) or ERROR_MODEL_SOURCE_RESPONSE_INVALID
+                error_message = (
+                    error_message_from_payload(failure_payload)
+                    or f"source response.{holder.terminal_kind} was relayed to the client as a failure"
+                )
             elif holder.terminal_kind is None and relayed_kind not in _SUCCESS_TERMINAL_KINDS:
                 # The source closed without a terminal the parser could read
                 # and the client did not receive a success terminal either (the
@@ -1010,9 +1038,9 @@ async def settlement_stream(
         # A client that disconnects right after a relayed failure terminal --
         # Codex tears the stream down on ``response.failed``/``error`` while
         # many sources still send ``[DONE]``/keepalives before their own EOF --
-        # received a failure, not a partial answer, so this is an ``error`` that
-        # releases the reservation, never a cancel-after-first-item estimate
-        # (design §6.4; api-keys "Failure terminal is never charged"). The
+        # received a failure, not a partial answer, so this is an ``error``:
+        # charged only for usage the source reported, never a
+        # cancel-after-first-item estimate (design §6.4). The
         # completed-normally branch already classifies this.
         owner.observe_stream()
         holder = owner.usage_holder
@@ -1026,6 +1054,10 @@ async def settlement_stream(
             if failure is not None:
                 error_code = failure.terminal_error_code or error_code
                 error_message = failure.terminal_error_message or error_message
+            elif relayed_failure is not None:
+                failure_payload = _relayed_failure_payload(relayed_failure)
+                error_code = error_code_from_payload(failure_payload) or error_code
+                error_message = error_message_from_payload(failure_payload) or error_message
         elif relayed_kind in _SUCCESS_TERMINAL_KINDS:
             # Symmetric: the client received the success terminal before
             # leaving (Codex tears the stream down on ``response.completed``

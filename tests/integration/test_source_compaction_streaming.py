@@ -247,3 +247,100 @@ async def test_compact_endpoint_collects_streamed_summary(async_client, source_u
         assert body["usage"]["output_tokens"] == 40
     else:
         assert response.json()["error"]["code"] == "model_source_compaction_invalid"
+
+
+_REASONING_ONLY_RESPONSE: dict[str, Any] = {
+    **_SUMMARY_RESPONSE,
+    "id": "resp_reasoning_only",
+    "output": [{"type": "reasoning", "id": "rs_1", "summary": []}],
+    "usage": {"input_tokens": 300, "output_tokens": 25, "total_tokens": 325},
+}
+_TOOL_CALL_RESPONSE: dict[str, Any] = {
+    **_SUMMARY_RESPONSE,
+    "id": "resp_tool_call",
+    "output": [{"type": "function_call", "call_id": "call_1", "name": "inspect", "arguments": "{}"}],
+}
+
+
+class _Answers:
+    """A source that answers successive summarization turns with the given responses."""
+
+    def __init__(self, *responses: dict[str, Any]) -> None:
+        self.responses = list(responses)
+        self.calls = 0
+
+    async def handle(self, request: web.Request) -> web.StreamResponse:
+        response = self.responses[self.calls]
+        self.calls += 1
+        stream = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await stream.prepare(request)
+        for frame in completed_responses_sse_frames(response):
+            await stream.write(frame)
+        await stream.write_eof()
+        return stream
+
+
+async def _request_logs(model: str) -> list[tuple[str, str | None, int | None]]:
+    async with SessionLocal() as session:
+        rows = (
+            await session.execute(select(RequestLog).where(RequestLog.model == model).order_by(RequestLog.id))
+        ).scalars()
+        return [(row.status, row.error_code, row.output_tokens) for row in rows]
+
+
+_EMPTY = ("error", "model_source_compaction_empty", 25)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("responses", "rows"),
+    [
+        ((_REASONING_ONLY_RESPONSE, _SUMMARY_RESPONSE), [_EMPTY, ("success", None, 40)]),
+        ((_REASONING_ONLY_RESPONSE, _REASONING_ONLY_RESPONSE), [_EMPTY, _EMPTY]),
+        ((_TOOL_CALL_RESPONSE,), [("error", "model_source_compaction_invalid", 40)]),
+    ],
+)
+async def test_streamed_compaction_resends_a_summary_turn_without_text_once(
+    async_client, source_upstream, responses, rows
+):
+    source = _Answers(*responses)
+    base_url = await source_upstream(source.handle)
+    model = f"source-empty-summary-{len(rows)}-{rows[-1][0]}"
+    await _create_model_source(async_client, name=model, model=model, base_url=base_url, supports_responses=True)
+
+    response = await async_client.post(
+        "/backend-api/codex/responses",
+        content=_compaction_body(model),
+        headers={"originator": "codex_cli_rs", "content-type": "application/json"},
+    )
+
+    assert response.status_code == 200
+    assert source.calls == len(responses)
+    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: {")]
+    errors = [event["error"]["code"] for event in events if event["type"] == "error"]
+    if rows[-1][0] == "success":
+        assert errors == []
+        completed = next(event for event in events if event["type"] == "response.completed")
+        assert completed["response"]["output"][0]["encrypted_content"].startswith("clb1:")
+    else:
+        assert errors == [rows[-1][1]]
+        assert '"type":"compaction"' not in response.text
+    assert await _request_logs(model) == rows
+
+
+@pytest.mark.asyncio
+async def test_compact_endpoint_resends_a_summary_turn_without_text_once(async_client, source_upstream):
+    source = _Answers(_REASONING_ONLY_RESPONSE, _SUMMARY_RESPONSE)
+    base_url = await source_upstream(source.handle)
+    model = "source-compact-empty-summary"
+    await _create_model_source(async_client, name=model, model=model, base_url=base_url, supports_responses=True)
+
+    response = await async_client.post(
+        "/backend-api/codex/responses/compact",
+        json={"model": model, "instructions": "work", "input": [{"role": "user", "content": "keep this"}]},
+    )
+
+    assert response.status_code == 200, response.text
+    assert source.calls == 2
+    assert response.json()["output"][0]["encrypted_content"].startswith("clb1:")
+    assert await _request_logs(model) == [_EMPTY, ("success", None, 40)]

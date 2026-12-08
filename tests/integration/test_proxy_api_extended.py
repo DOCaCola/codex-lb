@@ -3571,8 +3571,8 @@ async def test_source_responses_normalize_error_still_settles_reservation(monkey
 
     The source ends with an ``error`` terminal the client receives as
     ``response.failed``, so the outer reservation is disposed of exactly once
-    on the normal-completion path -- released, never charged and never
-    recorded as a client disconnect.
+    on the normal-completion path -- charged the usage the source reported,
+    never released and never recorded as a client disconnect.
     """
     from app.db.models import ModelSource, ModelSourceModel
     from app.modules.model_sources.forwarding import SourceResponsesStream, SourceUsage, SourceUsageHolder
@@ -3654,10 +3654,11 @@ async def test_source_responses_normalize_error_still_settles_reservation(monkey
     assert "response.created" in joined
     assert "response.failed" in joined
     assert "resp_should_not_matter" not in joined
-    # The client received a failure terminal: the reservation is released on the
-    # normal-completion path (never charged, never a client disconnect).
-    assert release_calls, "normalize early-return must still dispose of the outer reservation"
-    assert settle_calls == []
+    # The client received a failure terminal for usage the source reported: the
+    # reservation is charged once on the normal-completion path (never a client
+    # disconnect).
+    assert len(settle_calls) == 1, "normalize early-return must still dispose of the outer reservation"
+    assert release_calls == []
     assert "cancelled" not in log_statuses
 
 

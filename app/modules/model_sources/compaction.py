@@ -49,6 +49,10 @@ class SourceCompactionResultError(ValueError):
     pass
 
 
+class SourceCompactionEmptyError(SourceCompactionResultError):
+    """The summarization turn completed without summary text, e.g. after spending its output on reasoning."""
+
+
 _Item = TypeVar("_Item")
 
 
@@ -160,7 +164,7 @@ def extract_completed_source_compaction_summary(payload: Mapping[str, JsonValue]
                 text_parts.append(text)
     summary = "".join(text_parts).strip()
     if not summary:
-        raise SourceCompactionResultError("source compaction returned no summary text")
+        raise SourceCompactionEmptyError("source compaction returned no summary text")
     return summary
 
 

@@ -1333,7 +1333,7 @@ async def test_success_terminal_the_public_wrapper_rewrites_into_a_failure_is_an
     reservations = await _reservations(key_id)
     assert [reservation.status for reservation in reservations] == ["released"]
     rows = await _source_rows(source_id)
-    assert [(row.status, row.error_code) for row in rows] == [("error", "model_source_response_invalid")]
+    assert [(row.status, row.error_code) for row in rows] == [("error", "invalid_json")]
     assert rows[0].input_tokens is None and rows[0].output_tokens is None
     assert rows[0].request_id == "resp_dispatch_1"
     assert get_source_bulkhead().in_flight(source_id) == 0
@@ -1380,7 +1380,7 @@ async def test_typed_event_trailing_a_rewritten_terminal_keeps_the_error_and_the
     reservations = await _reservations(key_id)
     assert [reservation.status for reservation in reservations] == ["released"]
     rows = await _source_rows(source_id)
-    assert [(row.status, row.error_code) for row in rows] == [("error", "model_source_response_invalid")]
+    assert [(row.status, row.error_code) for row in rows] == [("error", "invalid_json")]
     assert get_source_bulkhead().in_flight(source_id) == 0
 
 

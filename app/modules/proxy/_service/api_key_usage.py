@@ -506,7 +506,12 @@ class _ApiKeyUsageMixin:
         *,
         wait_for_settlement: bool = False,
     ) -> bool:
-        """Settle stream reservation. Returns True if settled."""
+        """Settle stream reservation. Returns True if settled.
+
+        Usage the upstream reported is charged whatever the outcome: an
+        interrupted, incomplete or failed response the upstream billed counts
+        against the key's limits. A settlement without reported usage releases.
+        """
         if api_key is None or api_key_reservation is None:
             return True
 
@@ -538,11 +543,7 @@ class _ApiKeyUsageMixin:
             try:
                 async with proxy._repo_factory() as repos:
                     api_keys_service = _service_api_keys_service()(repos.api_keys)
-                    if (
-                        settlement.status == "success"
-                        and settlement.input_tokens is not None
-                        and settlement.output_tokens is not None
-                    ):
+                    if settlement.input_tokens is not None and settlement.output_tokens is not None:
                         await api_keys_service.finalize_usage_reservation(
                             reservation_id,
                             model=model_name,

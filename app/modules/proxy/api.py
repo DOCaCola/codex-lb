@@ -284,6 +284,7 @@ from app.modules.model_sources.catalog import (
     is_image_only_source_model as _is_image_only_source_model,
 )
 from app.modules.model_sources.compaction import (
+    SourceCompactionEmptyError,
     SourceCompactionResultError,
     build_source_compaction_request,
     extract_completed_source_compaction_summary,
@@ -3850,6 +3851,8 @@ _SOURCE_KIND_ORDER: Final[Mapping[str, int]] = {"claude": 0, "antigravity": 1}
 _STATELESS_ADAPTER_KINDS: Final = frozenset({"openrouter", "openai_apikey", "claude", "antigravity"})
 # Sources whose adapter translates Responses itself: tools, namespaces and item IDs stay intact.
 _TRANSLATING_ADAPTER_KINDS: Final = frozenset({"claude", "antigravity"})
+# A source summarization turn that completed without summary text; the compaction resends it once.
+_SOURCE_COMPACTION_EMPTY_CODE: Final = "model_source_compaction_empty"
 # Tool types the Antigravity adapter declares; web_search runs as the native CLI's search_web.
 _ANTIGRAVITY_TOOL_TYPES: Final = frozenset({"custom", "namespace", "tool_search", "web_search"})
 
@@ -5243,11 +5246,13 @@ async def _source_compaction_response(
 ) -> Response:
     """Summarize ``payload`` on ``source`` and answer with a proxy compaction checkpoint.
 
-    The summarization turn streams from the source and is collected here. With
-    ``keepalive_frame`` the client receives an SSE stream that carries that
-    frame while the summary is generated, so its idle timer does not expire
-    during a long generation; ``None`` answers the compact endpoint with its
-    JSON envelope. A client that leaves either way closes the source stream.
+    The summarization turn streams from the source; the dispatch projects it
+    into the checkpoint below its settlement (``_source_compaction_projection``).
+    With ``keepalive_frame`` the client receives an SSE stream that carries
+    that frame while the summary is generated, so its idle timer does not
+    expire during a long generation; ``None`` answers the compact endpoint
+    with its JSON envelope. A client that leaves either way closes the source
+    stream. A turn that completes without summary text is resent once.
     """
     try:
         resolve_checkpoint = _source_checkpoint_resolver(request, api_key, context)
@@ -5273,24 +5278,29 @@ async def _source_compaction_response(
         retry_after = _safe_retry_after_header({"Retry-After": exc.retry_after_header})
         headers = {**rate_limit_headers, **({"Retry-After": retry_after} if retry_after is not None else {})}
         return _logged_error_json_response(request, exc.status_code, exc.payload, headers=headers)
-    source_response = await _source_responses_response(
-        request,
-        source_request,
-        source=source,
-        api_key=api_key,
-        rate_limit_headers=rate_limit_headers,
-        pre_normalization_effort=pre_normalization_effort,
-        context=context,
-        require_complete_history=True,
-    )
+
+    async def summarize() -> Response:
+        return await _source_responses_response(
+            request,
+            source_request,
+            source=source,
+            api_key=api_key,
+            rate_limit_headers=rate_limit_headers,
+            pre_normalization_effort=pre_normalization_effort,
+            context=context,
+            require_complete_history=True,
+            source_compaction=True,
+        )
+
+    source_response = await summarize()
     if not isinstance(source_response, SourceStreamingResponse):
         return source_response
     if keepalive_frame is None:
-        return await _collected_source_compaction_response(request, source_response, rate_limit_headers)
+        return await _collected_source_compaction_response(request, source_response, summarize, rate_limit_headers)
     settings = with_dashboard_overrides(get_settings())
     return SourceStreamingResponse(
         inject_sse_keepalives(
-            _source_compaction_frames(source_response.body_iterator),
+            _source_compaction_frames(source_response, summarize),
             settings.sse_keepalive_interval_seconds,
             keepalive_frame=keepalive_frame,
             on_keepalive=lambda: _record_stream_keepalive("responses_source_compaction"),
@@ -5355,11 +5365,22 @@ def _source_compaction_checkpoint(outcome: _SourceCompactionOutcome) -> _SourceC
 
 
 def _source_compaction_invalid_error(exc: SourceCompactionResultError) -> OpenAIErrorEnvelope:
-    return openai_error("model_source_compaction_invalid", str(exc), error_type="upstream_error")
+    code = (
+        _SOURCE_COMPACTION_EMPTY_CODE
+        if isinstance(exc, SourceCompactionEmptyError)
+        else "model_source_compaction_invalid"
+    )
+    return openai_error(code, str(exc), error_type="upstream_error")
 
 
-async def _source_compaction_frames(body: AsyncIterable[bytes | str | memoryview[int]]) -> AsyncIterator[str]:
-    """The client's compaction stream: silent while the source generates, then the checkpoint or the failure."""
+async def _source_compaction_projection(body: AsyncIterator[str]) -> AsyncIterator[str]:
+    """The dispatch's summarization turn as the proxy checkpoint, or the failure the client receives instead.
+
+    It runs below ``settlement_stream``, so the request log records what the
+    client receives: a summary the proxy rejects is relayed as an ``error``
+    and settled as one, while the row keeps the usage the source billed.
+    Nothing reaches the client before the summary is complete.
+    """
 
     try:
         outcome = await _collect_source_compaction(body)
@@ -5381,23 +5402,89 @@ async def _source_compaction_frames(body: AsyncIterable[bytes | str | memoryview
         yield frame
 
 
-async def _collected_source_compaction_response(
-    request: Request,
-    source_response: SourceStreamingResponse,
-    rate_limit_headers: Mapping[str, str],
-) -> Response:
-    """The compact endpoint's JSON envelope, collected from the streamed summarization turn."""
+def _is_empty_source_compaction(frame: str) -> bool:
+    event = parse_sse_data_json(frame)
+    error = event.get("error") if event is not None and event.get("type") == "error" else None
+    return is_json_mapping(error) and error.get("code") == _SOURCE_COMPACTION_EMPTY_CODE
+
+
+def _source_response_error_frame(response: Response) -> str | None:
+    """A non-streaming dispatch answer as the stream's ``error`` event; ``None`` for a client that already left."""
+
+    if response.status_code < 400:
+        return None
+    event: dict[str, JsonValue] = {"type": "error", "status": response.status_code, **json.loads(bytes(response.body))}
+    retry_after = _safe_retry_after_header(response.headers)
+    if retry_after is not None:
+        event["headers"] = {"retry-after": retry_after}
+    return format_sse_event(event)
+
+
+async def _source_compaction_frames(
+    first: SourceStreamingResponse, summarize: Callable[[], Awaitable[Response]]
+) -> AsyncIterator[str]:
+    """The client's compaction stream: silent while the source generates, then the checkpoint or the failure.
+
+    The client sees nothing but keepalives before the projected checkpoint, so a
+    turn without summary text is resent once without duplicating output; each
+    attempt is its own dispatch with its own request-log row.
+    """
+
+    body = first.body_iterator
+    retry: Response | None = None
+    try:
+        frames = [frame async for frame in _iter_source_sse_event_blocks(body)]
+        if frames and _is_empty_source_compaction(frames[-1]):
+            await _aclose_stream(body)
+            logger.info("source_compaction_empty_retry request_id=%s", get_request_id())
+            retry = await summarize()
+            if isinstance(retry, SourceStreamingResponse):
+                frames = [frame async for frame in _iter_source_sse_event_blocks(retry.body_iterator)]
+            else:
+                error_frame = _source_response_error_frame(retry)
+                frames = [error_frame] if error_frame is not None else []
+        for frame in frames:
+            yield frame
+    finally:
+        await _aclose_stream(body)
+        if isinstance(retry, SourceStreamingResponse):
+            await retry.owner.finalize_transport()
+
+
+async def _collect_source_compaction_attempt(
+    request: Request, source_response: SourceStreamingResponse
+) -> _SourceCompactionOutcome | None:
+    """One attempt's projected outcome for the compact endpoint; ``None`` when the client left."""
 
     owner = source_response.owner
     assert isinstance(owner, SourceDispatch)
     try:
-        outcome = await open_with_disconnect_watch(
+        return await open_with_disconnect_watch(
             request, owner, _collect_source_compaction(source_response.body_iterator)
         )
     except ClientDisconnectedDuringOpen:
-        return Response()
+        return None
     finally:
         await owner.finalize_transport()
+
+
+async def _collected_source_compaction_response(
+    request: Request,
+    source_response: SourceStreamingResponse,
+    summarize: Callable[[], Awaitable[Response]],
+    rate_limit_headers: Mapping[str, str],
+) -> Response:
+    """The compact endpoint's JSON envelope, collected from the projected summarization turn (resent once if empty)."""
+
+    outcome = await _collect_source_compaction_attempt(request, source_response)
+    if outcome is not None and outcome.failure_frame is not None and _is_empty_source_compaction(outcome.failure_frame):
+        logger.info("source_compaction_empty_retry request_id=%s", get_request_id())
+        retry = await summarize()
+        if not isinstance(retry, SourceStreamingResponse):
+            return retry
+        outcome = await _collect_source_compaction_attempt(request, retry)
+    if outcome is None:
+        return Response()
     if outcome.failure_frame is not None:
         # The relayed failure terminal: a typed ``error`` event (carrying the
         # proxy's status when it serialized a forwarding failure) or
@@ -5412,18 +5499,14 @@ async def _collected_source_compaction_response(
             _parse_error_envelope(failure),
             headers=rate_limit_headers,
         )
-    try:
-        checkpoint = _source_compaction_checkpoint(outcome)
-    except SourceCompactionResultError as exc:
-        return _logged_error_json_response(
-            request, 502, _source_compaction_invalid_error(exc), headers=rate_limit_headers
-        )
+    response = outcome.response
+    assert response is not None  # The projection ends every attempt with the checkpoint or a failure.
     return JSONResponse(
         content={
-            "id": checkpoint.response_id,
+            "id": response.get("id"),
             "object": "response.compaction",
-            "output": [checkpoint.item],
-            "usage": checkpoint.usage,
+            "output": response.get("output"),
+            "usage": response.get("usage"),
         },
         headers=rate_limit_headers,
     )
@@ -5444,6 +5527,7 @@ async def _source_responses_response(
     chat_history: ChatHistory | None = None,
     chat_include_usage: bool = False,
     require_complete_history: bool = False,
+    source_compaction: bool = False,
 ) -> Response:
     from app.core.routing_diagnostics import RoutingExclusion, explain_unavailable
     from app.modules.model_sources.pooled_accounts import (
@@ -5497,6 +5581,7 @@ async def _source_responses_response(
                     chat_history=chat_history,
                     chat_include_usage=chat_include_usage,
                     require_complete_history=require_complete_history,
+                    source_compaction=source_compaction,
                 )
             except ModelSourceForwardingError as exc:
                 error = exc
@@ -5570,6 +5655,7 @@ async def _dispatch_source_responses_response(
     chat_history: ChatHistory | None = None,
     chat_include_usage: bool = False,
     require_complete_history: bool = False,
+    source_compaction: bool = False,
 ) -> Response:
     from app.modules.claude.admission import ClaudeCapacityBusy
     from app.modules.claude.failover import (
@@ -5597,6 +5683,7 @@ async def _dispatch_source_responses_response(
             chat_projection=chat_projection,
             chat_include_usage=chat_include_usage,
             require_complete_history=require_complete_history,
+            source_compaction=source_compaction,
         )
     recovery = FailoverState() if source.kind == "claude" else None
     recovery_clock = clock_for(context.service) if context is not None else REAL_CLOCK
@@ -5623,6 +5710,7 @@ async def _dispatch_source_responses_response(
                 chat_history=chat_history,
                 chat_include_usage=chat_include_usage,
                 require_complete_history=require_complete_history,
+                source_compaction=source_compaction,
                 claude_recovery=recovery,
             )
         except ClaudeCapacityBusy as exc:
@@ -5723,6 +5811,7 @@ async def _dispatch_antigravity_responses_response(
     chat_projection: bool,
     chat_include_usage: bool,
     require_complete_history: bool,
+    source_compaction: bool,
 ) -> Response:
     """Antigravity's bounded recovery loop; each attempt reselects within the conversation's pool."""
     from app.modules.antigravity.recovery import RecoveryState, plan_retry
@@ -5746,6 +5835,7 @@ async def _dispatch_antigravity_responses_response(
                 chat_projection=chat_projection,
                 chat_include_usage=chat_include_usage,
                 require_complete_history=require_complete_history,
+                source_compaction=source_compaction,
                 antigravity_recovery=recovery,
             )
         except ModelSourceForwardingError as exc:
@@ -5775,6 +5865,7 @@ async def _dispatch_source_responses_attempt(
     chat_include_usage: bool = False,
     require_complete_history: bool = False,
     antigravity_recovery: RecoveryState | None = None,
+    source_compaction: bool = False,
 ) -> Response:
     """Serve a Responses request from an OpenAI-compatible model source.
 
@@ -6064,6 +6155,8 @@ async def _dispatch_source_responses_attempt(
                 )
             if continuation is not None:
                 public_body = continuation.stream(public_body)
+            if source_compaction:
+                public_body = _source_compaction_projection(public_body)
             if chat_projection:
                 public_body = inject_sse_keepalives(
                     stream_chat_chunks(
