@@ -8,7 +8,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 
 from app.modules.shared.schemas import DashboardModel
 
-ResetWindow = Literal["five_hour", "seven_day", "seven_day_overage_included"]
+# Upstream names the quota windows a grant clears; new names must not invalidate a grant read or a settled claim.
+ResetWindow = Annotated[str, Field(min_length=1, max_length=64)]
 GrantId = Annotated[str, Field(pattern=r"^[a-z0-9_-]{1,40}$")]
 Count = Annotated[int, Field(strict=True, ge=0)]
 

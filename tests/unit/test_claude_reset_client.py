@@ -23,7 +23,8 @@ ORG = UUID("f737e84e-fd7d-4d90-8e19-a39f26b333cd")
         (429, {}, "rate_limited"),
         (500, {}, None),
         (200, {"result": "unexpected"}, None),
-        (200, {"result": "reset", "cleared": ["unknown_window"]}, None),
+        (200, {"result": "reset", "cleared": ["five_hour", "seven_day_new_window"]}, "reset"),
+        (200, {"result": "reset", "cleared": [""]}, None),
         (200, {"result": "reset", "resets_left": -1}, None),
     ],
 )
@@ -66,3 +67,26 @@ def test_missing_and_malformed_grants_are_not_zero():
         GrantStatus.model_validate({"eligible": True, "at_limit": True, "grants": [{"id": "x"}]})
     empty = GrantStatus(eligible=True, at_limit=True, grants=[])
     assert not empty.usable("missing", datetime.now(UTC))
+
+
+def test_grant_with_unknown_cleared_window_stays_readable():
+    status = GrantStatus.model_validate(
+        {
+            "eligible": True,
+            "at_limit": False,
+            "grants": [
+                {
+                    "id": "full-reset",
+                    "label": "Full reset",
+                    "resets_total": 1,
+                    "resets_left": 1,
+                    "clears": ["five_hour", "seven_day_new_window"],
+                    "paused": False,
+                    "usable_now": True,
+                    "use_requires_limit": False,
+                }
+            ],
+        }
+    )
+    assert status.grants[0].clears == ["five_hour", "seven_day_new_window"]
+    assert status.usable("full-reset", datetime.now(UTC))
