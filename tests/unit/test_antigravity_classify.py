@@ -128,6 +128,55 @@ def test_bare_resource_exhausted_keeps_a_long_header_delay_without_becoming_quot
     assert (failure.kind, failure.retry_after) == ("unexplained_429", timedelta(minutes=10))
 
 
+def _localized(message: str) -> dict[str, Any]:
+    return {"@type": "type.googleapis.com/google.rpc.LocalizedMessage", "locale": "en-US", "message": message}
+
+
+def test_reset_stated_in_the_message_sets_the_quota_reset() -> None:
+    failure = classify(429, _error("RESOURCE_EXHAUSTED", "Individual quota reached. Resets in 1h19m6s."), now=NOW)
+    assert failure.kind == "quota"
+    assert failure.reset_at == NOW + timedelta(hours=1, minutes=19, seconds=6)
+
+
+def test_localized_message_explains_a_generic_resource_exhausted() -> None:
+    """CLIProxyAPI #8891: the outer message is generic and only the LocalizedMessage says why."""
+    failure = classify(
+        429,
+        _error("RESOURCE_EXHAUSTED", "Resource exhausted", _localized("Individual quota reached. Resets in 1h19m6s.")),
+        now=NOW,
+    )
+    assert failure.kind == "quota"
+    assert failure.reset_at == NOW + timedelta(hours=1, minutes=19, seconds=6)
+
+
+def test_stated_reset_outranks_a_shorter_retry_after_header() -> None:
+    failure = classify(
+        429,
+        _error("RESOURCE_EXHAUSTED", "Individual quota reached. Resets in 1h19m6s."),
+        retry_after_header="8",
+        now=NOW,
+    )
+    assert failure.reset_at == NOW + timedelta(hours=1, minutes=19, seconds=6)
+
+
+def test_structured_reset_wins_over_the_stated_one() -> None:
+    failure = classify(
+        429,
+        _error(
+            "RESOURCE_EXHAUSTED",
+            "Individual quota reached. Resets in 1h19m6s.",
+            _info("QUOTA_EXHAUSTED", quotaResetTimeStamp="2026-10-29T15:00:00Z"),
+        ),
+        now=NOW,
+    )
+    assert failure.reset_at == datetime(2026, 10, 29, 15, tzinfo=UTC)
+
+
+def test_a_stated_reset_is_not_a_bare_resource_exhausted() -> None:
+    failure = classify(429, _error("RESOURCE_EXHAUSTED", "Resource has been exhausted. Resets in 2h."), now=NOW)
+    assert (failure.kind, failure.reset_at) == ("quota", NOW + timedelta(hours=2))
+
+
 def test_capacity_errors_carry_their_retry_delay() -> None:
     capacity = _error("UNAVAILABLE", "No capacity available for model", _info("MODEL_CAPACITY_EXHAUSTED"))
     assert classify(503, capacity, retry_after_header="17", now=NOW).retry_after == timedelta(seconds=17)

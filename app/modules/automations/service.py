@@ -21,6 +21,7 @@ from app.core.config.background_jobs import resolve_background_job_toggle
 from app.core.config.dashboard_overrides import dashboard_overrides_bound
 from app.core.config.settings_cache import get_settings_cache
 from app.core.crypto import TokenEncryptor
+from app.core.errors import UPSTREAM_USAGE_LIMIT_CODES
 from app.core.openai.model_registry import get_model_registry
 from app.core.openai.requests import ResponsesCompactRequest, ResponsesReasoning
 from app.core.resilience.toggles import bind_resilience_toggles
@@ -69,7 +70,7 @@ _WEEKDAY_INDEX_TO_CODE = {index: code for index, code in enumerate(AUTOMATION_WE
 _RETRYABLE_ACCOUNT_FAILURE_CODES = frozenset(
     {
         "rate_limit_exceeded",
-        "usage_limit_reached",
+        *UPSTREAM_USAGE_LIMIT_CODES,
         "insufficient_quota",
         "usage_not_included",
         "quota_exceeded",

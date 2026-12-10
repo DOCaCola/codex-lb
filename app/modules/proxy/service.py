@@ -97,6 +97,7 @@ from app.core.errors import (
     PREVIOUS_RESPONSE_NOT_FOUND_MESSAGE as PREVIOUS_RESPONSE_NOT_FOUND_MESSAGE,
 )
 from app.core.errors import (
+    UPSTREAM_USAGE_LIMIT_CODES,
     OpenAIErrorEnvelope,
     OpenAIErrorParam,
     ResponseFailedEvent,
@@ -819,7 +820,7 @@ _COMPACT_SAME_CONTRACT_RETRY_BUDGET = 1
 _ACCOUNT_RECOVERY_RETRY_CODES = frozenset(
     {
         "rate_limit_exceeded",
-        "usage_limit_reached",
+        *UPSTREAM_USAGE_LIMIT_CODES,
         "insufficient_quota",
         "usage_not_included",
         "quota_exceeded",

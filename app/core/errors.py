@@ -120,6 +120,11 @@ SYNTHETIC_TRANSPORT_FAILURE_MARKER = "_codex_lb_synthetic_transport_failure"
 SYNTHETIC_TRANSPORT_FAILURE_CODES = frozenset(
     {"stream_incomplete", "stream_idle_timeout", "upstream_request_timeout", "upstream_unavailable"}
 )
+# Codes upstream uses to say the account's usage limit is spent. The Subscription
+# Sharing allowance arrives typed ``invalid_request_error`` under its own code,
+# but it is the same account-wide exhaustion with the same reset hints
+# (CLIProxyAPI #8929).
+UPSTREAM_USAGE_LIMIT_CODES = frozenset({"usage_limit_reached", "subscription_sharing_usage_limit_exceeded"})
 # Every sentence upstream uses to say the account's subscription window is
 # spent, written in the form ``is_upstream_usage_limit_message`` normalizes to:
 # lowercase alphanumeric words joined by single spaces. The passive

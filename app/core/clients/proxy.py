@@ -74,6 +74,7 @@ from app.core.config.dashboard_overrides import with_dashboard_overrides
 from app.core.config.settings import Settings, get_settings
 from app.core.conversation_archive import archive_json, archive_text
 from app.core.errors import (
+    UPSTREAM_USAGE_LIMIT_CODES,
     OpenAIErrorDetail,
     OpenAIErrorEnvelope,
     ResponseFailedEvent,
@@ -1939,8 +1940,8 @@ def _status_code_from_openai_error(error: OpenAIError) -> int | None:
         return 404
     if error_type == "rate_limit_error" or error_code in {
         "rate_limit_exceeded",
-        "usage_limit_reached",
         "insufficient_quota",
+        *UPSTREAM_USAGE_LIMIT_CODES,
     }:
         return 429
     if error_type == "invalid_request_error":

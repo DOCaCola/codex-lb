@@ -814,6 +814,11 @@ def test_failures_before_and_after_output():
     ("status", "error", "expected"),
     [
         (429, {"code": "usage_limit_reached", "message": "limit"}, (429, "rate_limit_error")),
+        (
+            400,
+            {"code": "subscription_sharing_usage_limit_exceeded", "type": "invalid_request_error", "message": "limit"},
+            (429, "rate_limit_error"),
+        ),
         (502, {"code": "server_is_overloaded", "message": "busy"}, (529, "overloaded_error")),
         (401, {"message": "bad"}, (401, "authentication_error")),
         (403, {"type": "permission_error", "message": "no"}, (403, "permission_error")),

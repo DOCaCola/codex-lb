@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from app.core.errors import UPSTREAM_USAGE_LIMIT_CODES
 from app.core.types import JsonValue
 
 _PROMPT_TOO_LONG = "prompt is too long"
@@ -15,7 +16,7 @@ _OVERFLOW_MARKERS = (
     "maximum context length",
     "input token limit",
 )
-_RATE_LIMIT_CODES = frozenset({"rate_limit_exceeded", "usage_limit_reached", "insufficient_quota"})
+_RATE_LIMIT_CODES = frozenset({"rate_limit_exceeded", "insufficient_quota", *UPSTREAM_USAGE_LIMIT_CODES})
 _AUTHENTICATION_CODES = frozenset({"invalid_api_key", "invalid_authentication", "token_invalidated"})
 _NOT_FOUND_CODES = frozenset({"not_found", "model_not_found"})
 

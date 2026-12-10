@@ -17,7 +17,11 @@ from app.core.balancer.logic import (
     select_account,
 )
 from app.core.balancer.types import FailureClass, UpstreamError
+from app.core.clients.proxy import _status_code_from_openai_error
+from app.core.openai.models import OpenAIError
 from app.db.models import AccountStatus
+from app.modules.proxy._service.websocket.helpers import _websocket_transparent_replay_error_code
+from app.modules.proxy.api import _status_for_error
 from app.modules.proxy.helpers import (
     classify_upstream_failure,
     is_upstream_burst_rejection,
@@ -25,6 +29,11 @@ from app.modules.proxy.helpers import (
 )
 
 pytestmark = pytest.mark.unit
+
+_SHARING_LIMIT_MESSAGE = (
+    "The ChatGPT user has reached their Subscription Sharing usage limit. "
+    "Ask the user to try again after their usage limit resets or use an API key instead."
+)
 
 
 class TestClassifyUpstreamFailure:
@@ -63,6 +72,20 @@ class TestClassifyUpstreamFailure:
             error_code="usage_limit_reached",
             error=UpstreamError(message="Usage limit"),
             http_status=429,
+            phase="first_event",
+        )
+        assert result["failure_class"] == "rate_limit"
+
+    def test_subscription_sharing_usage_limit_is_a_rate_limit_whatever_its_status(self) -> None:
+        """Upstream files the Subscription Sharing allowance as ``invalid_request_error`` (a 400 on the
+        HTTP form), but it is the account's spent usage limit, not a defect of the request."""
+        result = classify_upstream_failure(
+            error_code="subscription_sharing_usage_limit_exceeded",
+            error=UpstreamError(
+                message=_SHARING_LIMIT_MESSAGE,
+                resets_in_seconds=3600,
+            ),
+            http_status=400,
             phase="first_event",
         )
         assert result["failure_class"] == "rate_limit"
@@ -311,6 +334,11 @@ class TestIsUpstreamUsageLimitRejection:
         [
             ("usage_limit_reached", "The usage limit has been reached"),
             ("usage_limit_reached", None),
+            (
+                "subscription_sharing_usage_limit_exceeded",
+                _SHARING_LIMIT_MESSAGE,
+            ),
+            ("subscription_sharing_usage_limit_exceeded", None),
             # The delivery form that carries no code: the message is the only
             # evidence there is.
             ("upstream_error", "The usage limit has been reached"),
@@ -366,6 +394,26 @@ class TestIsUpstreamUsageLimitRejection:
 
 class TestUsageLimitClassificationDeliveryForm:
     """Upstream picks the delivery form; the classification must not depend on which it picked."""
+
+    def test_subscription_sharing_limit_is_surfaced_as_429(self) -> None:
+        error = OpenAIError(
+            message=_SHARING_LIMIT_MESSAGE,
+            type="invalid_request_error",
+            code="subscription_sharing_usage_limit_exceeded",
+        )
+        assert _status_code_from_openai_error(error) == 429
+        assert _status_for_error(error) == 429
+
+    def test_subscription_sharing_limit_replays_a_websocket_turn_under_the_usage_limit_code(self) -> None:
+        """Later questions about the turn key on ``usage_limit_reached``, so the sharing form answers
+        under it, like the code-less form does."""
+        assert (
+            _websocket_transparent_replay_error_code(
+                "subscription_sharing_usage_limit_exceeded",
+                _SHARING_LIMIT_MESSAGE,
+            )
+            == "usage_limit_reached"
+        )
 
     @pytest.mark.parametrize("http_status", [429, None])
     def test_the_same_rejection_classifies_alike_with_and_without_a_status(self, http_status: int | None) -> None:

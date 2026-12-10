@@ -29,6 +29,7 @@ import asyncio
 import logging
 from typing import Literal
 
+from app.core.errors import UPSTREAM_USAGE_LIMIT_CODES
 from app.core.openai.encrypted_content import ENCRYPTED_CONTENT_REJECTION_CODE
 from app.core.types import JsonValue
 from app.modules.proxy._service.http_bridge.rejected_encrypted_content import request_state_encrypted_content_rejection
@@ -63,7 +64,7 @@ _ACCEPTED_CAPACITY_REPLAY_REPORTED_CODES = {
 # acceptance even when the message names the selected-model capacity: an
 # accepted turn that hit a quota wall may already be billed.
 _ACCEPTED_REPLAY_FAIL_CLOSED_ERROR_CODES = frozenset(
-    {"rate_limit_exceeded", "usage_limit_reached", "insufficient_quota", "usage_not_included", "quota_exceeded"}
+    {"rate_limit_exceeded", "insufficient_quota", "usage_not_included", "quota_exceeded", *UPSTREAM_USAGE_LIMIT_CODES}
 )
 _TERMINAL_EVENT_TYPES = frozenset({"error", "response.failed"})
 

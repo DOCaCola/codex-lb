@@ -70,6 +70,9 @@ _TRANSIENT_WORDS = (
 # Wording that, like transient-limit wording, is evidence a replay can succeed (opencodex #8897).
 _RETRY_WORDS = ("try again later",)
 _GO_DURATION = re.compile(r"(\d+(?:\.\d+)?)(h|ms|m|s)")
+# "Individual quota reached. Resets in 1h19m6s." -- the reset stated only in words, in the message or in a
+# LocalizedMessage detail behind a generic "Resource exhausted" (CLIProxyAPI #8891).
+_RESET_HINT = re.compile(r"\bresets?\s+in\s+((?:\d+(?:\.\d+)?(?:ms|h|m|s))+)")
 
 
 @dataclass(frozen=True)
@@ -164,6 +167,7 @@ def classify(
     reason: str | None = None
     metadata: dict[str, JsonValue] = {}
     retry_after: timedelta | None = None
+    localized: list[str] = []
     for detail in details:
         kind = str(detail.get("@type", ""))
         if kind.endswith("google.rpc.ErrorInfo") and isinstance(detail.get("reason"), str):
@@ -172,6 +176,8 @@ def classify(
             metadata = meta if isinstance(meta, dict) else {}
         elif kind.endswith("google.rpc.RetryInfo") and isinstance(detail.get("retryDelay"), str):
             retry_after = go_duration(str(detail["retryDelay"]))
+        elif kind.endswith("google.rpc.LocalizedMessage") and isinstance(detail.get("message"), str):
+            localized.append(" ".join(str(detail["message"]).split())[:500].lower())
     lower = message.lower()
 
     def failure(
@@ -190,22 +196,29 @@ def classify(
             return failure("verification", verification_url=_verification_url(details, message))
         return failure("permission")
     if status == 429 or rpc_status == "RESOURCE_EXHAUSTED":
+        # The localized message is Google's own wording of the same rejection, and may be the only one that
+        # explains it.
+        wording = " ".join((lower, *localized))
+        reset_hint = _reset_hint(wording)
         if retry_after is None:
-            retry_after = header_delay(retry_after_header, now)
+            # A stated reset outranks a shorter front-door Retry-After: waiting less cannot succeed.
+            delays = [delay for delay in (header_delay(retry_after_header, now), reset_hint) if delay is not None]
+            retry_after = max(delays) if delays else None
         reset_delay = metadata.get("quotaResetDelay")
         reset_at = _timestamp(metadata.get("quotaResetTimeStamp"))
         if reset_at is None and isinstance(reset_delay, str) and (delay := go_duration(reset_delay)) is not None:
             reset_at = now + delay
         quota = reason in _QUOTA_REASONS or (
             reason is None
-            and any(word in lower for word in _QUOTA_WORDS)
-            and not any(word in lower for word in _TRANSIENT_WORDS)
+            and any(word in wording for word in _QUOTA_WORDS)
+            and not any(word in wording for word in _TRANSIENT_WORDS)
         )
         if (
             not quota
             and reason is None
             and not details
-            and not any(word in lower for word in (*_TRANSIENT_WORDS, *_RETRY_WORDS))
+            and reset_hint is None
+            and not any(word in wording for word in (*_TRANSIENT_WORDS, *_RETRY_WORDS))
         ):
             # A bare RESOURCE_EXHAUSTED may be content-gated (CLIProxyAPI #5751, #6280); it is not quota, and
             # nothing in it says a replay can succeed (opencodex #8897). Only Google's Retry-After, kept as its
@@ -235,3 +248,8 @@ def classify(
     if status >= 500:
         return failure("transient")
     return failure("upstream")
+
+
+def _reset_hint(wording: str) -> timedelta | None:
+    found = _RESET_HINT.search(wording)
+    return go_duration(found.group(1)) if found is not None else None

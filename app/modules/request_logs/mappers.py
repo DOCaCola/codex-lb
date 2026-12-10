@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import cast as typing_cast
 
+from app.core.errors import UPSTREAM_USAGE_LIMIT_CODES
 from app.core.usage.logs import (
     CANCELLED_STATUS,
     CLIENT_INTERRUPT_ERROR_CODE,
@@ -16,7 +17,7 @@ from app.core.usage.request_operation import RequestOperation
 from app.db.models import RequestLog
 from app.modules.request_logs.schemas import RequestLogCostBreakdown, RequestLogEntry
 
-RATE_LIMIT_CODES = {"rate_limit_exceeded", "usage_limit_reached"}
+RATE_LIMIT_CODES = {"rate_limit_exceeded", *UPSTREAM_USAGE_LIMIT_CODES}
 QUOTA_CODES = {"insufficient_quota", "usage_not_included", "quota_exceeded"}
 # Cancelled rows whose error code names why the turn ended get their own public
 # status; every other cancelled row is public status ``cancelled``.

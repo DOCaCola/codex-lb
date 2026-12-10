@@ -377,6 +377,10 @@ _USAGE_LIMIT_FRAME_ERRORS = (
     # The coded form, which the code table already answered for.
     {"code": "usage_limit_reached", "message": "The usage limit has been reached"},
 )
+_SHARING_LIMIT_MESSAGE = (
+    "The ChatGPT user has reached their Subscription Sharing usage limit. "
+    "Ask the user to try again after their usage limit resets or use an API key instead."
+)
 
 
 @pytest.mark.asyncio
@@ -482,6 +486,56 @@ async def test_stream_usage_limit_frame_after_a_visible_event_still_benches_the_
         account = await session.get(Account, account_id)
         assert account is not None
         assert account.status == AccountStatus.RATE_LIMITED
+
+
+@pytest.mark.asyncio
+async def test_stream_subscription_sharing_limit_walks_the_pool_and_benches_until_its_reset(async_client, monkeypatch):
+    """The Subscription Sharing allowance arrives as an ``invalid_request_error`` frame under its own
+    code, after HTTP 200 (CLIProxyAPI #8929). It is the account's spent usage limit: the turn moves to
+    the next account and the spent one waits for the reset upstream stated."""
+    account_a_id = await _import_account(async_client, "acc_stream_sharing_limit_a", "streamsharinga@example.com")
+    await _import_account(async_client, "acc_stream_sharing_limit_b", "streamsharingb@example.com")
+
+    seen_account_ids: list[str | None] = []
+
+    async def fake_stream(payload, headers, access_token, account_id, base_url=None, raise_for_status=False):
+        seen_account_ids.append(account_id)
+        if account_id == "acc_stream_sharing_limit_a":
+            yield _sse_event(
+                {
+                    "type": "error",
+                    "error": {
+                        "message": _SHARING_LIMIT_MESSAGE,
+                        "type": "invalid_request_error",
+                        "param": None,
+                        "code": "subscription_sharing_usage_limit_exceeded",
+                        "resets_in_seconds": 3600,
+                    },
+                    "sequence_number": 3,
+                }
+            )
+            return
+        yield _success_sse_event("resp_stream_sharing_limit_ok")
+
+    monkeypatch.setattr(proxy_module, "core_stream_responses", fake_stream)
+
+    started = int(time.time())
+    payload = {"model": "gpt-5.1", "instructions": "hi", "input": [], "stream": True}
+    async with async_client.stream("POST", "/backend-api/codex/responses", json=payload) as resp:
+        assert resp.status_code == 200
+        lines = [line async for line in resp.aiter_lines() if line]
+
+    events = _extract_events(lines)
+    assert [event for event in events if event.get("type") in {"error", "response.failed"}] == []
+    assert len([event for event in events if event.get("type") == "response.completed"]) == 1
+    assert seen_account_ids[:2] == ["acc_stream_sharing_limit_a", "acc_stream_sharing_limit_b"]
+
+    async with SessionLocal() as session:
+        spent = await session.get(Account, account_a_id)
+        assert spent is not None
+        assert spent.status == AccountStatus.RATE_LIMITED
+        assert spent.reset_at is not None
+        assert started + 3600 - 5 <= spent.reset_at <= int(time.time()) + 3600 + 5
 
 
 @pytest.mark.asyncio

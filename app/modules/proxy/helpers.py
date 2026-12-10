@@ -8,7 +8,12 @@ from pydantic import ValidationError
 
 from app.core import usage as usage_core
 from app.core.balancer.types import ClassifiedFailure, FailureClass, FailurePhase, UpstreamError
-from app.core.errors import OpenAIErrorDetail, OpenAIErrorParam, is_upstream_usage_limit_message
+from app.core.errors import (
+    UPSTREAM_USAGE_LIMIT_CODES,
+    OpenAIErrorDetail,
+    OpenAIErrorParam,
+    is_upstream_usage_limit_message,
+)
 from app.core.openai.chat_responses import _coerce_number
 from app.core.openai.models import OpenAIError
 from app.core.plan_types import normalize_rate_limit_plan_type
@@ -37,8 +42,7 @@ PLAN_TYPE_PRIORITY = (
     "k12",
 )
 
-_USAGE_LIMIT_CODE = "usage_limit_reached"
-_RATE_LIMIT_CODES = frozenset({"rate_limit_exceeded", _USAGE_LIMIT_CODE})
+_RATE_LIMIT_CODES = frozenset({"rate_limit_exceeded", *UPSTREAM_USAGE_LIMIT_CODES})
 _QUOTA_CODES = frozenset({"insufficient_quota", "usage_not_included", "quota_exceeded"})
 # The one normalized code that carries no classification decision of its own:
 # ``upstream_error`` is what a *missing* code normalizes to, which is exactly
@@ -147,7 +151,7 @@ def is_upstream_usage_limit_rejection(*, error_code: str, message: str | None) -
     is not included -- it says the request arrived too fast, not that the
     subscription window is exhausted.
     """
-    return error_code == _USAGE_LIMIT_CODE or (
+    return error_code in UPSTREAM_USAGE_LIMIT_CODES or (
         error_code in _MESSAGE_CLASSIFIED_CODES and is_upstream_usage_limit_message(message)
     )
 
