@@ -3,6 +3,7 @@ import type {
   ApiKey,
   ApiKeyUpdateRequest,
   LimitRuleCreate,
+  ModelReasoningEffortType,
   ReasoningEffortType,
   ServiceTierType,
   TrafficClass,
@@ -80,7 +81,7 @@ export function buildSettingsPayload(apiKey: ApiKey, values: KeySettings): ApiKe
   }
   if (values.enforcedReasoningEffort !== saved.enforcedReasoningEffort) {
     payload.enforcedReasoningEffort =
-      values.enforcedReasoningEffort === "none" ? null : (values.enforcedReasoningEffort as ReasoningEffortType);
+      values.enforcedReasoningEffort === "none" ? null : (values.enforcedReasoningEffort as ModelReasoningEffortType);
   }
   if (values.enforcedServiceTier !== saved.enforcedServiceTier) {
     payload.enforcedServiceTier =

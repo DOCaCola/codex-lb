@@ -7,6 +7,8 @@ from typing import Protocol, cast
 from app.core.clock import clock_for, scheduler_for
 from app.core.metrics.prometheus import PROMETHEUS_AVAILABLE, proxy_phase_latency_seconds
 from app.core.openai.model_redirects import get_request_model_redirect
+from app.core.openai.model_registry import get_model_registry
+from app.core.openai.persistent_reasoning import operator_reasoning_effort
 from app.core.usage.request_operation import RequestOperation, get_request_operation
 from app.modules.api_keys.service import ApiKeyData
 from app.modules.proxy._load_balancer.throughput_cohort import record_tps_sample
@@ -428,6 +430,10 @@ class _RequestLogMixin:
         latency_upstream_terminal_ms: int | None = None,
     ) -> None:
         proxy = cast(_RequestLogServiceProtocol, self)
+        # Operators read the mode (Persistent); the upstream column keeps its wire value.
+        logged_reasoning_effort = operator_reasoning_effort(
+            get_model_registry().get_models_with_fallback().get(model or ""), reasoning_effort
+        )
         try:
             async with proxy._repo_factory() as repos:
                 await repos.request_logs.add_log(
@@ -446,7 +452,10 @@ class _RequestLogMixin:
                     cached_input_tokens=cached_input_tokens,
                     cache_creation_tokens=cache_write_input_tokens,
                     reasoning_tokens=reasoning_tokens,
-                    reasoning_effort=reasoning_effort,
+                    reasoning_effort=logged_reasoning_effort,
+                    upstream_reasoning_effort=(
+                        reasoning_effort if logged_reasoning_effort != reasoning_effort else None
+                    ),
                     transport=transport,
                     upstream_transport=upstream_transport,
                     service_tier=service_tier,

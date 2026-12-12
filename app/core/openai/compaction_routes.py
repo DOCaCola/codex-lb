@@ -33,6 +33,7 @@ from app.core.openai.model_registry import (
     UpstreamModel,
     get_model_registry,
 )
+from app.core.openai.persistent_reasoning import PERSISTENT_EFFORT
 from app.core.openai.requests import ResponsesCompactRequest, ResponsesRequest
 from app.core.utils.json_guards import is_json_list, is_json_mapping
 from app.core.utils.request_id import get_request_id
@@ -129,13 +130,16 @@ def compaction_route_incompatibility(
         return CompactionRouteIncompatibility.CONTEXT_WINDOW_TOO_SMALL
     if not set(coding.input_modalities) <= set(compaction.input_modalities):
         return CompactionRouteIncompatibility.INPUT_MODALITIES_MISSING
-    if route.reasoning_effort is not None and route.reasoning_effort not in {
-        level.effort for level in compaction.supported_reasoning_levels
-    }:
+    if route.reasoning_effort is not None and route.reasoning_effort not in route_reasoning_efforts(compaction):
         return CompactionRouteIncompatibility.EFFORT_UNSUPPORTED
     if route.compaction_model != route.slug and route.compaction_model in routes:
         return CompactionRouteIncompatibility.COMPACTION_MODEL_ROUTED
     return None
+
+
+def route_reasoning_efforts(model: UpstreamModel) -> list[str]:
+    """Efforts a route may set on ``model``. Persistent needs the client's harness, so it is never one."""
+    return [level.effort for level in model.supported_reasoning_levels if level.effort != PERSISTENT_EFFORT]
 
 
 async def effective_client_windows() -> dict[str, int]:

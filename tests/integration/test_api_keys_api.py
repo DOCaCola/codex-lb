@@ -942,7 +942,9 @@ async def test_enforced_unadvertised_tier_uses_effective_tier_for_accounting_and
     # Account selection still uses the populated registry above.
     monkeypatch.setattr(
         "app.modules.proxy.request_policy.get_model_registry",
-        lambda: SimpleNamespace(model_advertises_service_tier=lambda _model, _tier: False),
+        lambda: SimpleNamespace(
+            model_advertises_service_tier=lambda _model, _tier: False, get_models_with_fallback=dict
+        ),
     )
     seen: dict[str, object] = {}
 
@@ -1380,7 +1382,9 @@ async def test_source_routed_chat_completion_applies_api_key_enforcement(async_c
     # strip the key's tier from the selected source request.
     monkeypatch.setattr(
         "app.modules.proxy.request_policy.get_model_registry",
-        lambda: SimpleNamespace(model_advertises_service_tier=lambda _model, _tier: False),
+        lambda: SimpleNamespace(
+            model_advertises_service_tier=lambda _model, _tier: False, get_models_with_fallback=dict
+        ),
     )
     response = await async_client.post(
         "/v1/chat/completions",

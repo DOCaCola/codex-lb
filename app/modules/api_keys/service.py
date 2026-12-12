@@ -18,6 +18,7 @@ from app.core.clients.thread_cache_identity import (
     THREAD_CACHE_IDENTITY_MODES,
     normalize_thread_cache_identity_mode,
 )
+from app.core.openai.persistent_reasoning import PERSISTENT_EFFORT
 from app.core.usage.pricing import (
     UsageTokens,
     calculate_cost_from_usage,
@@ -1607,8 +1608,10 @@ def _normalize_model_slug(value: str | None) -> str | None:
     return normalized
 
 
-_REASONING_EFFORT_ORDER = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
-_SUPPORTED_REASONING_EFFORTS = frozenset({"none", *_REASONING_EFFORT_ORDER})
+_ENFORCEABLE_REASONING_EFFORT_ORDER = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+# Persistent can be allowed but never enforced: it needs the Codex client's harness.
+_REASONING_EFFORT_ORDER = (*_ENFORCEABLE_REASONING_EFFORT_ORDER, PERSISTENT_EFFORT)
+_SUPPORTED_REASONING_EFFORTS = frozenset({"none", *_ENFORCEABLE_REASONING_EFFORT_ORDER})
 _SUPPORTED_SELECTABLE_REASONING_EFFORTS = frozenset(_REASONING_EFFORT_ORDER)
 _SUPPORTED_SERVICE_TIERS = frozenset({"auto", "default", "priority", "flex", "ultrafast"})
 

@@ -18,6 +18,7 @@ from app.core.openai.model_redirects import (
     model_redirect_inactivity,
 )
 from app.core.openai.model_registry import ModelRegistry, canonical_service_tier_value, get_model_registry
+from app.core.openai.persistent_reasoning import PERSISTENT_EFFORT, model_offers_persistent, operator_reasoning_effort
 from app.core.openai.requests import (
     ResponsesCompactRequest,
     ResponsesReasoning,
@@ -421,7 +422,13 @@ def apply_api_key_enforcement(
             code="responses_lite_model_mismatch",
         )
 
-    _apply_compaction_route(payload, api_key, compaction_routes)
+    reasoning_registry = registry or get_model_registry()
+    # Policy names the effort as operators do (wire ``disabled`` is Persistent);
+    # the payload and the recorded client effort keep the wire value.
+    operator_effort = operator_reasoning_effort(
+        reasoning_registry.get_models_with_fallback().get(payload.model), client_reasoning_effort
+    )
+    _apply_compaction_route(payload, api_key, compaction_routes, registry=reasoning_registry)
 
     if api_key is None:
         _materialize_provider_reasoning_effort(payload, provider_reasoning_effort)
@@ -447,7 +454,7 @@ def apply_api_key_enforcement(
 
     _materialize_provider_reasoning_effort(payload, provider_reasoning_effort)
     if client_reasoning_effort is not None:
-        validate_reasoning_effort_access(api_key, client_reasoning_effort)
+        validate_reasoning_effort_access(api_key, operator_effort)
         if (
             payload.reasoning is not None
             and isinstance(payload.reasoning.effort, str)
@@ -492,6 +499,8 @@ def _apply_compaction_route(
     payload: ResponsesRequest | ResponsesCompactRequest,
     api_key: ApiKeyData | None,
     routes: Mapping[str, CompactionRoute] | None,
+    *,
+    registry: ModelRegistry,
 ) -> None:
     route = routes.get(payload.model) if routes else None
     if route is None:
@@ -507,8 +516,25 @@ def _apply_compaction_route(
                 route.compaction_model,
             )
             return
-    payload.model = route.compaction_model
     effort = route.reasoning_effort if api_key is None or api_key.enforced_reasoning_effort is None else None
+    models = registry.get_models_with_fallback()
+    if (
+        effort is None
+        and (api_key is None or api_key.enforced_reasoning_effort is None)
+        and payload.reasoning is not None
+        and operator_reasoning_effort(models.get(route.slug), payload.reasoning.effort) == PERSISTENT_EFFORT
+        and not model_offers_persistent(models.get(route.compaction_model))
+    ):
+        # The compaction model would receive Persistent's wire effort without offering the mode.
+        logger.info(
+            "compaction_model_route_skipped request_id=%s coding_model=%s compaction_model=%s "
+            "reason=persistent_unsupported",
+            get_request_id(),
+            route.slug,
+            route.compaction_model,
+        )
+        return
+    payload.model = route.compaction_model
     if effort is not None:
         if payload.reasoning is None:
             payload.reasoning = ResponsesReasoning(effort=effort)

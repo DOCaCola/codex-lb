@@ -41,9 +41,13 @@ export const TRAFFIC_CLASSES = ["foreground", "opportunistic"] as const;
 export type TrafficClass = (typeof TRAFFIC_CLASSES)[number];
 export const TRANSPORT_POLICY_OVERRIDES = ["smart", "always_http", "always_websocket"] as const;
 export type TransportPolicyOverride = (typeof TRANSPORT_POLICY_OVERRIDES)[number];
-export const REASONING_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
+// Efforts that work without the Codex client's harness: enforceable, and the ones /api/models reports.
+export const MODEL_REASONING_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
+export type ModelReasoningEffortType = (typeof MODEL_REASONING_EFFORTS)[number];
+// Allowlists can also name Persistent, which only Codex clients can run.
+export const REASONING_EFFORTS = [...MODEL_REASONING_EFFORTS, "persistent"] as const;
 export type ReasoningEffortType = (typeof REASONING_EFFORTS)[number];
-export const ENFORCED_REASONING_EFFORTS = ["none", ...REASONING_EFFORTS] as const;
+export const ENFORCED_REASONING_EFFORTS = ["none", ...MODEL_REASONING_EFFORTS] as const;
 
 export const ApiKeySchema = z.object({
   id: z.string(),
@@ -147,8 +151,8 @@ export const ModelItemSchema = z.object({
   id: z.string(),
   name: z.string(),
   sourceOnly: z.boolean().default(false),
-  supportedReasoningEfforts: z.array(z.enum(REASONING_EFFORTS)).default([]),
-  defaultReasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional(),
+  supportedReasoningEfforts: z.array(z.enum(MODEL_REASONING_EFFORTS)).default([]),
+  defaultReasoningEffort: z.enum(MODEL_REASONING_EFFORTS).nullable().optional(),
 });
 export const ModelsResponseSchema = z.object({ models: z.array(ModelItemSchema) });
 export type ModelItem = z.infer<typeof ModelItemSchema>;

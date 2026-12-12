@@ -33,6 +33,7 @@ import { ModelSourceMultiSelect } from "@/features/model-sources/components/mode
 import type {
   ApiKeyCreateRequest,
   LimitRuleCreate,
+  ModelReasoningEffortType,
   ReasoningEffortType,
   ServiceTierType,
   TrafficClass,
@@ -127,7 +128,7 @@ function ApiKeyCreateForm({ busy, onClose, onSubmit }: ApiKeyCreateFormProps) {
       enforcedReasoningEffort:
         draft.enforcedReasoningEffort === "none"
           ? null
-          : draft.enforcedReasoningEffort as ReasoningEffortType,
+          : draft.enforcedReasoningEffort as ModelReasoningEffortType,
       ...(draft.selectedReasoningEfforts.length > 0
         ? { allowedReasoningEfforts: draft.selectedReasoningEfforts }
         : {}),

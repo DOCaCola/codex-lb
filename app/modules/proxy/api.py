@@ -198,6 +198,11 @@ from app.core.openai.models import (
     OpenAIErrorEnvelope as OpenAIErrorEnvelopeModel,
 )
 from app.core.openai.parsing import classify_event_type, parse_response_payload
+from app.core.openai.persistent_reasoning import (
+    PERSISTENT_EFFORT,
+    client_supports_persistent,
+    persistent_harness_complete,
+)
 from app.core.openai.requests import (
     ResponsesCompactRequest,
     ResponsesRequest,
@@ -1903,9 +1908,10 @@ async def v1_responses_websocket(
 
 @router.get("/models", response_model=CodexModelsResponse)
 async def models(
+    request: Request,
     api_key: ApiKeyData | None = Security(validate_proxy_api_key),
 ) -> Response:
-    return await _build_codex_models_response(api_key)
+    return await _build_codex_models_response(api_key, client_version=request.query_params.get("client_version"))
 
 
 @router.get("/codex-lb/capabilities", response_model=CodexLbCapabilitiesResponse)
@@ -1986,8 +1992,9 @@ async def v1_models(
     # silently falls back to its bundled model metadata (stale tool_mode /
     # use_responses_lite flags and context windows). Serve the Codex catalog to
     # Codex clients and keep the OpenAI-compatible shape for everyone else.
-    if request.query_params.get("client_version"):
-        return await _build_codex_models_response(api_key)
+    client_version = request.query_params.get("client_version")
+    if client_version:
+        return await _build_codex_models_response(api_key, client_version=client_version)
     now = time.time()
     # Claude Code's gateway discovery sends `anthropic-version` and needs the Anthropic list.
     if request.headers.get("anthropic-version") is not None:
@@ -3528,14 +3535,14 @@ async def v1_images_variations(
     )
 
 
-async def _build_codex_models_response(api_key: ApiKeyData | None) -> Response:
+async def _build_codex_models_response(api_key: ApiKeyData | None, *, client_version: str | None) -> Response:
     reservation = await _enforce_request_limits(
         api_key,
         request_model=None,
         request_service_tier=None,
     )
     try:
-        return await _build_codex_models_response_body(api_key)
+        return await _build_codex_models_response_body(api_key, client_version=client_version)
     finally:
         if reservation is not None:
             await _release_reservation_deferring_cancellation(reservation)
@@ -3543,8 +3550,10 @@ async def _build_codex_models_response(api_key: ApiKeyData | None) -> Response:
 
 async def _build_codex_models_response_body(
     api_key: ApiKeyData | None,
+    *,
+    client_version: str | None,
 ) -> Response:
-
+    persistent_client = client_supports_persistent(client_version)
     allowed_models = _allowed_models_for_api_key(api_key)
     exact_source_allowed_models = _exact_source_allowed_models_for_api_key(api_key)
     visibility_allowed_models = _codex_model_visibility_allowed_models(api_key)
@@ -3625,6 +3634,7 @@ async def _build_codex_models_response_body(
                 continue
             entry = _to_codex_model_entry(
                 model,
+                persistent_client=persistent_client,
                 context_window_overrides=context_window_overrides,
                 visibility="hide" if slug in hidden_models else None,
             )
@@ -3642,6 +3652,7 @@ async def _build_codex_models_response_body(
             continue
         entry = _to_codex_model_entry(
             model,
+            persistent_client=persistent_client,
             context_window_overrides=context_window_overrides,
             visibility="list" if slug in visibility_allowed_models and slug not in hidden_models else "hide",
         )
@@ -3667,7 +3678,12 @@ async def _build_codex_models_response_body(
         if visibility_allowed_models is None and allowed_models is not None and slug not in allowed_models:
             continue
         entries.append(
-            _to_codex_model_entry(model, visibility="hide", context_window_overrides=context_window_overrides)
+            _to_codex_model_entry(
+                model,
+                persistent_client=persistent_client,
+                visibility="hide",
+                context_window_overrides=context_window_overrides,
+            )
         )
         seen_slugs.add(slug)
     source_entries_start = len(entries)
@@ -3678,6 +3694,7 @@ async def _build_codex_models_response_body(
         if visibility_allowed_models is None:
             entry = _to_codex_model_entry(
                 model,
+                persistent_client=persistent_client,
                 context_window_overrides=context_window_overrides,
                 visibility="hide" if model.slug in hidden_models else None,
                 base_instructions=source_base_instructions(model, routed_instructions),
@@ -3696,6 +3713,7 @@ async def _build_codex_models_response_body(
             continue
         entry = _to_codex_model_entry(
             model,
+            persistent_client=persistent_client,
             context_window_overrides=context_window_overrides,
             visibility=(
                 "hide"
@@ -4157,11 +4175,14 @@ def _codex_model_experimental_supported_tools(model: UpstreamModel) -> list[str]
     return [tool for tool in tools if isinstance(tool, str)]
 
 
-def _codex_wire_reasoning_levels(model: UpstreamModel) -> list[ReasoningLevelSchema]:
+def _codex_wire_reasoning_levels(model: UpstreamModel, *, persistent_client: bool) -> list[ReasoningLevelSchema]:
+    # Persistent is a mode, not an ordered level: offered only to clients with its
+    # harness and only when the entry carries the instructions and turn budget.
+    offer_persistent = persistent_client and persistent_harness_complete(model)
     return [
         ReasoningLevelSchema(effort=level.effort, description=level.description)
         for level in model.supported_reasoning_levels
-        if level.effort in _CODEX_WIRE_REASONING_EFFORTS
+        if level.effort in _CODEX_WIRE_REASONING_EFFORTS or (offer_persistent and level.effort == PERSISTENT_EFFORT)
     ]
 
 
@@ -4175,12 +4196,13 @@ def _codex_wire_default_reasoning_level(model: UpstreamModel) -> str | None:
 def _to_codex_model_entry(
     model: UpstreamModel,
     *,
+    persistent_client: bool,
     context_window_overrides: Mapping[str, int],
     visibility: str | None = None,
     base_instructions: str | None = None,
 ) -> CodexModelEntry:
     raw = model.raw
-    reasoning_levels = _codex_wire_reasoning_levels(model)
+    reasoning_levels = _codex_wire_reasoning_levels(model, persistent_client=persistent_client)
 
     extra: dict[str, JsonValue] = {}
     skip_keys = {

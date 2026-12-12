@@ -56,6 +56,7 @@ from app.core.openai.compaction_routes import (
     effective_client_windows,
     get_model_compaction_routes_cache,
     native_route_model,
+    route_reasoning_efforts,
 )
 from app.core.openai.hidden_models import get_hidden_models_cache
 from app.core.openai.model_display_names import get_model_display_names_cache
@@ -1283,7 +1284,7 @@ async def _compaction_routes_response(context: SettingsContext) -> CompactionRou
             CompactionRouteModelResponse(
                 slug=model.slug,
                 display_name=names.get(model.slug, model.display_name),
-                reasoning_efforts=[level.effort for level in model.supported_reasoning_levels],
+                reasoning_efforts=route_reasoning_efforts(model),
                 listed=model.slug not in hidden,
             )
             for model in models

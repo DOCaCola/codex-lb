@@ -131,6 +131,77 @@ async def test_codex_picker_orders_native_models_before_external_models(
     assert [model.priority for model in sources] == [0, 0]
 
 
+_PERSISTENT_MESSAGES: dict[str, JsonValue] = {
+    "persistent_instructions": "Keep working until the goal is met.",
+    "persistent_turn_budget": {"budget_seconds": 86400, "refresh_interval_seconds": 43200},
+}
+
+
+def _persistent_astra(messages: dict[str, JsonValue] | None = _PERSISTENT_MESSAGES) -> UpstreamModel:
+    model = _make_upstream_model(
+        "gpt-6.3-astra",
+        raw={"shell_type": "shell_command", "visibility": "list", "model_messages": messages},
+    )
+    return replace(
+        model,
+        supported_reasoning_levels=tuple(
+            ReasoningLevel(effort=effort, description=effort) for effort in ("low", "high", "ultra", "persistent")
+        ),
+        default_reasoning_level="low",
+    )
+
+
+async def _catalog_efforts(async_client, monkeypatch, model: UpstreamModel, path: str) -> tuple[list[str], str]:
+    registry = get_model_registry()
+
+    async def no_sources(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(registry, "get_models_with_fallback", lambda: {model.slug: model})
+    monkeypatch.setattr(registry, "get_models_for_metadata", lambda: {})
+    monkeypatch.setattr(proxy_api, "_list_enabled_source_catalog_models", no_sources)
+    response = await async_client.get(path)
+    assert response.status_code == 200
+    [entry] = [entry for entry in response.json()["models"] if entry["slug"] == model.slug]
+    return [level["effort"] for level in entry["supported_reasoning_levels"]], entry["default_reasoning_level"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path", ["/v1/models?client_version=0.177.0", "/backend-api/codex/models?client_version=0.177.3"]
+)
+async def test_codex_catalog_offers_persistent_to_current_clients(async_client, monkeypatch, path):
+    efforts, default = await _catalog_efforts(async_client, monkeypatch, _persistent_astra(), path)
+    assert efforts == ["low", "high", "ultra", "persistent"]
+    assert default == "low"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v1/models?client_version=0.176.2",
+        "/backend-api/codex/models?client_version=0.162.1-doca",
+        "/backend-api/codex/models",
+    ],
+)
+async def test_codex_catalog_hides_persistent_from_older_clients(async_client, monkeypatch, path):
+    efforts, _ = await _catalog_efforts(async_client, monkeypatch, _persistent_astra(), path)
+    assert efforts == ["low", "high", "ultra"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "messages",
+    [None, {"persistent_instructions": "Keep working.", "persistent_turn_budget": {"budget_seconds": 0}}],
+)
+async def test_codex_catalog_hides_persistent_without_its_harness(async_client, monkeypatch, messages):
+    efforts, _ = await _catalog_efforts(
+        async_client, monkeypatch, _persistent_astra(messages), "/backend-api/codex/models?client_version=0.177.0"
+    )
+    assert efforts == ["low", "high", "ultra"]
+
+
 async def _populate_test_registry() -> None:
     registry = get_model_registry()
     models = [
@@ -1615,6 +1686,18 @@ async def test_dashboard_models_exposes_extended_reasoning_efforts(async_client)
     model = next(item for item in response.json()["models"] if item["id"] == "gpt-5.6-sol")
     assert model["supportedReasoningEfforts"] == ["low", "medium", "high", "xhigh", "max", "ultra"]
     assert model["defaultReasoningEffort"] == "low"
+
+
+@pytest.mark.asyncio
+async def test_dashboard_models_omit_persistent(async_client):
+    models = [_persistent_astra()]
+    await get_model_registry().update({"plus": models, "pro": models})
+
+    response = await async_client.get("/api/models")
+
+    assert response.status_code == 200
+    model = next(item for item in response.json()["models"] if item["id"] == "gpt-6.3-astra")
+    assert model["supportedReasoningEfforts"] == ["low", "high", "ultra"]
 
 
 async def _put_context_window_override(async_client, slug: str, context_window: int) -> None:

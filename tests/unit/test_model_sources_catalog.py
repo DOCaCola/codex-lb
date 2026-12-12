@@ -139,7 +139,7 @@ def test_claude_wire_window_follows_override_within_capacity(override: int | Non
     source = ModelSource(id="src_wire", name="Wire", kind="claude", is_enabled=True, models=project_models(state))
     [model] = source_models_to_upstream_models([source])
     settings = {model.slug: override} if override is not None else {}
-    entry = _to_codex_model_entry(model, context_window_overrides=settings).model_dump()
+    entry = _to_codex_model_entry(model, persistent_client=False, context_window_overrides=settings).model_dump()
     assert entry["context_window"] == expected
     assert entry.get("auto_compact_token_limit") is None
     assert source.models[0].context_window == 1000000

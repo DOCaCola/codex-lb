@@ -216,6 +216,20 @@ describe("ApiKeyCreateRequestSchema", () => {
     expect(result.success).toBe(false);
   });
 
+  it("allows Persistent but does not enforce it", () => {
+    const allowed = ApiKeyCreateRequestSchema.parse({
+      name: "Persistent key",
+      allowedReasoningEfforts: ["high", "persistent"],
+    });
+    const enforced = ApiKeyCreateRequestSchema.safeParse({
+      name: "Persistent key",
+      enforcedReasoningEffort: "persistent",
+    });
+
+    expect(allowed.allowedReasoningEfforts).toEqual(["high", "persistent"]);
+    expect(enforced.success).toBe(false);
+  });
+
   it("rejects invalid traffic class in create payload", () => {
     const result = ApiKeyCreateRequestSchema.safeParse({
       name: "Bad Key",

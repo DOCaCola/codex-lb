@@ -17,6 +17,7 @@ from app.core.cache.invalidation import (
 from app.core.metrics.prometheus import PROMETHEUS_AVAILABLE, accounts_total
 from app.core.model_routing import ReasoningRestrictions, reasoning_allowed
 from app.core.openai.model_registry import get_model_registry
+from app.core.openai.persistent_reasoning import operator_reasoning_effort
 from app.db.models import Account, AccountCreditPolicy, AccountStatus
 from app.db.session import SessionLocal, close_session
 
@@ -352,7 +353,11 @@ def is_account_reasoning_allowed(account: Account, model: str | None, effort: st
         return True
     allowed = _routing_availability_cache.reasoning_restrictions(account).get(model)
     metadata = get_model_registry().get_models_with_fallback().get(model)
-    return reasoning_allowed(allowed, effort, metadata.default_reasoning_level if metadata else None)
+    return reasoning_allowed(
+        allowed,
+        operator_reasoning_effort(metadata, effort),
+        metadata.default_reasoning_level if metadata else None,
+    )
 
 
 async def propagate_account_routing_change() -> bool:
