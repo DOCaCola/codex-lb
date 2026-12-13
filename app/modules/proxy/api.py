@@ -68,15 +68,12 @@ from app.core.auth.refresh import RefreshError
 from app.core.cache.invalidation import NAMESPACE_RESET_CREDITS, bump_cache_invalidation_local
 from app.core.clients.files import FileProxyError
 from app.core.clients.proxy import (
-    _SSE_SEPARATOR_OVERLAP,
     CODEX_0150_RESPONSES_WEBSOCKET_WIRE_PROFILE,
     CODEX_LB_REQUIRED_CAPABILITY_HEADER,
     MAX_SSE_EVENT_BYTES,
     CodexControlRequestPrivacyPolicy,
     CodexControlResponse,
     ProxyResponseError,
-    StreamEventTooLargeError,
-    _find_sse_separator,
     _is_native_codex_request,
     _safe_retry_after_header,
 )
@@ -92,6 +89,7 @@ from app.core.clients.rate_limit_reset_credits import (
     consume_reset_credit,
     fetch_reset_credits,
 )
+from app.core.clients.sse_framer import SseEventFramer
 from app.core.clients.usage import (
     ConsumeRateLimitResetCreditResponse as UpstreamConsumeRateLimitResetCreditResponse,
 )
@@ -7162,18 +7160,10 @@ async def _iter_source_sse_event_blocks(
 ) -> AsyncIterator[str]:
     """Reassemble chunked source bytes into SSE event blocks for public shaping.
 
-    Detects LF, CRLF, and CR-only blank-line separators without rewriting the
-    retained event's terminator bytes, so unmodified pass-through stays
-    byte-identical. Ignores one optional leading UTF-8 BOM, and swallows the
-    LF residue of a CRLF separator whose CR arrived at the end of the prior
-    chunk (CR-only dispatch must not wait for the disambiguating byte).
-    Bounds reassembly with ``MAX_SSE_EVENT_BYTES``.
+    Framing is ``SseEventFramer``'s, the same the source usage parser applies
+    to these bytes, bounded by ``MAX_SSE_EVENT_BYTES`` unless overridden.
     """
-    limit = max_event_bytes if max_event_bytes is not None else MAX_SSE_EVENT_BYTES
-    buffer = bytearray()
-    scanned = 0
-    bom_pending = True
-    swallow_lf = False
+    framer = SseEventFramer(max_event_bytes if max_event_bytes is not None else MAX_SSE_EVENT_BYTES)
     iterator: AsyncIterator[bytes | str | memoryview[int]] | None = None
     try:
         iterator = stream.__aiter__()
@@ -7186,46 +7176,11 @@ async def _iter_source_sse_event_blocks(
                 raw = chunk.encode("utf-8")
             else:
                 raw = chunk
-            buffer.extend(raw)
-            if bom_pending:
-                if len(buffer) >= 3:
-                    if buffer[:3] == b"\xef\xbb\xbf":
-                        del buffer[:3]
-                    bom_pending = False
-                elif bytes(buffer) in (b"\xef", b"\xef\xbb"):
-                    # Partial possible BOM: wait for the disambiguating bytes.
-                    continue
-                else:
-                    bom_pending = False
-            if swallow_lf:
-                swallow_lf = False
-                if buffer and buffer[0] == 0x0A:
-                    # Residue of a CRLF ending whose CR closed the previous
-                    # chunk: the separator was already dispatched with the
-                    # bare CR, so this LF belongs to it, not the next event.
-                    del buffer[0]
-            while True:
-                separator = _find_sse_separator(buffer, max(0, scanned - _SSE_SEPARATOR_OVERLAP))
-                if separator is None:
-                    scanned = len(buffer)
-                    if len(buffer) > limit:
-                        raise StreamEventTooLargeError(len(buffer), limit)
-                    break
-                index, separator_len = separator
-                event_end = index + separator_len
-                raw_event = bytes(buffer[:event_end])
-                del buffer[:event_end]
-                swallow_lf = raw_event.endswith(b"\r") and not buffer
-                scanned = 0
-                if len(raw_event) > limit:
-                    raise StreamEventTooLargeError(len(raw_event), limit)
-                if raw_event.strip():
-                    yield raw_event.decode("utf-8", errors="replace")
-        if buffer:
-            if len(buffer) > limit:
-                raise StreamEventTooLargeError(len(buffer), limit)
-            if buffer.strip():
-                yield bytes(buffer).decode("utf-8", errors="replace")
+            for event in framer.feed(raw):
+                yield event.decode("utf-8", errors="replace")
+        tail = framer.finish()
+        if tail is not None:
+            yield tail.decode("utf-8", errors="replace")
     finally:
         try:
             if iterator is not None:

@@ -296,6 +296,67 @@ async def test_limited_key_streams_live_and_settles_from_source_usage(async_clie
 
 
 @pytest.mark.asyncio
+async def test_usage_of_a_chunked_terminal_over_a_mebibyte_is_settled_and_logged(async_client, source_upstream) -> None:
+    """A Responses terminal repeats the whole response: its usage is read however large (up to the relay limit)."""
+
+    await _enable_api_key_auth(async_client)
+    state = _StubState()
+    text = "maybe " * 200_000
+    incomplete = _sse(
+        {
+            "type": "response.incomplete",
+            "sequence_number": 3,
+            "response": {
+                "id": "resp_dispatch_1",
+                "object": "response",
+                "status": "incomplete",
+                "incomplete_details": {"reason": "max_output_tokens"},
+                "output": [
+                    {
+                        "id": "msg_1",
+                        "type": "message",
+                        "role": "assistant",
+                        "status": "incomplete",
+                        "content": [{"type": "output_text", "text": text, "annotations": []}],
+                    }
+                ],
+                "usage": _USAGE,
+            },
+        }
+    )
+    assert len(incomplete) > 1_048_576
+    chunks = [incomplete[offset : offset + 4096] for offset in range(0, len(incomplete), 4096)]
+    base_url = await source_upstream(_sse_handler(state, before_hold=[_created(), _ITEM_ADDED, _DELTA, *chunks]))
+    model = "dispatch-large-terminal"
+    source_id = await _create_model_source(
+        async_client,
+        name=model,
+        model=model,
+        base_url=base_url,
+        supports_responses=True,
+        input_per_1m=3.0,
+        output_per_1m=6.0,
+    )
+    key, key_id = await _create_limited_key(async_client, source_id, name=f"{model}-key")
+
+    async with async_client.stream(
+        "POST", "/v1/responses", headers={"Authorization": f"Bearer {key}"}, json=_request_body(model)
+    ) as response:
+        assert response.status_code == 200
+        received = "".join([chunk async for chunk in response.aiter_text()])
+    await _drain(async_client)
+
+    assert "response.incomplete" in received
+    reservations = await _reservations(key_id)
+    assert [reservation.status for reservation in reservations] == ["finalized"]
+    assert reservations[0].input_tokens == 100 and reservations[0].output_tokens == 20
+    rows = await _source_rows(source_id)
+    assert [row.status for row in rows] == ["success"]
+    assert rows[0].input_tokens == 100 and rows[0].output_tokens == 20
+    assert rows[0].cost_usd == pytest.approx(0.00042)
+
+
+@pytest.mark.asyncio
 async def test_limited_key_missing_usage_settles_at_the_estimate(
     async_client, source_upstream, caplog: pytest.LogCaptureFixture
 ) -> None:

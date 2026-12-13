@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import codecs
 import html
 import json
 import logging
@@ -16,6 +15,8 @@ from typing import Any, Literal, cast
 import aiohttp
 
 from app.core.clients.http import lease_model_source_session
+from app.core.clients.sse_framer import SseEventFramer
+from app.core.clients.stream_errors import StreamEventTooLargeError
 from app.core.clock import REAL_CLOCK, REAL_SCHEDULER, Clock, Scheduler
 from app.core.config.dashboard_overrides import with_dashboard_overrides
 from app.core.config.settings import get_settings
@@ -59,11 +60,13 @@ SOURCE_FIRST_FRAME_DEADLINE_SECONDS = 30.0
 # with ``settings.stream_idle_timeout_seconds`` so a source never inherits the
 # 7200 s subscription idle window.
 SOURCE_STREAM_IDLE_CAP_SECONDS = 300.0
-# Aggregate bytes a stream may withhold while a pre-content hook is armed
-# (``_source_stream_body``): twice the parser's single-frame cap, so one
-# oversized frame always reaches the parser's content classification before
-# this bound trips, while a source that only ever produces bookkeeping frames
-# cannot grow the withheld buffer for its whole total budget.
+# Complete bookkeeping frames a stream may hold back before its first content
+# frame or terminal -- while a pre-content hook is armed (``_source_stream_body``)
+# or while a pooled account's bootstrap is read (``_read_past_stream_bootstrap``)
+# -- so a source that only ever produces bookkeeping cannot grow the held bytes
+# for its whole total budget. The event still in progress is not counted: it is
+# bounded by the parser's per-event limit (``MAX_SSE_EVENT_BYTES``) and is
+# classified once complete, so a large first content frame is never refused here.
 SOURCE_STREAM_WITHHELD_CAP_BYTES = 2 * 1_048_576
 # Source error bodies: larger ones keep the generic message; excerpts are cut to the message cap.
 SOURCE_ERROR_BODY_LIMIT_BYTES = 64 * 1024
@@ -633,7 +636,7 @@ async def stream_responses(
     )
     if source.kind in POOLED_KINDS:
         body = await _read_past_stream_bootstrap(
-            source, body, usage_holder, response.status, encryptor=encryptor, scheduler=scheduler
+            source, body, usage_parser, usage_holder, response.status, encryptor=encryptor, scheduler=scheduler
         )
     if tool_names.rewrites_output:
         body = tool_names.restore_stream(body)
@@ -650,6 +653,7 @@ async def stream_responses(
 async def _read_past_stream_bootstrap(
     source: ModelSource,
     body: AsyncGenerator[bytes, None],
+    usage_parser: SourceStreamUsageParser,
     usage_holder: SourceUsageHolder,
     response_status: int,
     *,
@@ -664,14 +668,20 @@ async def _read_past_stream_bootstrap(
     reached the client, so such a refusal is raised as an in-stream account
     refusal that the pool's failover handles like an HTTP 429; any other first
     frame returns the stream with the frames read so far replayed in order.
+    The complete bookkeeping frames read are bounded by
+    ``SOURCE_STREAM_WITHHELD_CAP_BYTES`` (fail closed, as for an armed hook).
     """
 
     read: list[bytes] = []
+    read_bytes = 0
     try:
         async for chunk in body:
             read.append(chunk)
+            read_bytes += len(chunk)
             if usage_holder.first_content_seen or usage_holder.terminal_kind is not None:
                 break
+            if read_bytes - usage_parser.pending_bytes > SOURCE_STREAM_WITHHELD_CAP_BYTES:
+                raise _withheld_cap_error(source, read_bytes - usage_parser.pending_bytes)
         code = usage_holder.terminal_error_code
         if (
             not usage_holder.first_content_seen
@@ -787,12 +797,12 @@ async def _source_stream_body(
     tail is parsed as a final frame first (a record the source closed with a
     single newline is still a frame the client will parse), and only a tail
     that delivers nothing flushes without the hook: nothing was delivered, so
-    there is nothing to pin. A frame that outgrows the parser's buffer cap
-    counts as content (it cannot be a bookkeeping envelope and its truncated
-    remainder never parses), so an oversized terminal never reaches the client
-    unpinned. The withheld bytes are bounded by
-    ``SOURCE_STREAM_WITHHELD_CAP_BYTES``: a source that keeps producing
-    complete bookkeeping frames past that bound fails closed with
+    there is nothing to pin. A frame is classified only once complete, however
+    large; one past the parser's per-event limit (``MAX_SSE_EVENT_BYTES``, the
+    relay's own) fails with ``502 stream_event_too_large`` before any
+    reassembled event of it reaches the client. The withheld complete
+    bookkeeping frames are bounded by ``SOURCE_STREAM_WITHHELD_CAP_BYTES``: a
+    source that keeps producing them past that bound fails closed with
     ``502 invalid_upstream_response`` instead of growing the buffer for its
     whole total budget. A hook exception propagates and the withheld bytes are
     dropped -- the client must not receive content whose continuity was not
@@ -829,9 +839,15 @@ async def _source_stream_body(
                     raise _idle_timeout_error(source, idle_seconds) from exc
                 if chunk is None:
                     # EOF: an unterminated final record is still a frame.
-                    usage_parser.finish()
+                    try:
+                        usage_parser.finish()
+                    except StreamEventTooLargeError as exc:
+                        raise _event_too_large_error(source, exc) from exc
                     break
-            usage_parser.feed(chunk)
+            try:
+                usage_parser.feed(chunk)
+            except StreamEventTooLargeError as exc:
+                raise _event_too_large_error(source, exc) from exc
             if withheld is None:
                 if usage_holder.first_content_seen:
                     usage_holder.content_delivered = True
@@ -850,8 +866,8 @@ async def _source_stream_body(
                     released, withheld = withheld, None
                     for pending in released:
                         yield pending
-                elif withheld_bytes > SOURCE_STREAM_WITHHELD_CAP_BYTES:
-                    raise _withheld_cap_error(source, withheld_bytes)
+                elif withheld_bytes - usage_parser.pending_bytes > SOURCE_STREAM_WITHHELD_CAP_BYTES:
+                    raise _withheld_cap_error(source, withheld_bytes - usage_parser.pending_bytes)
             chunk = None
         if withheld:
             if usage_holder.first_content_seen:
@@ -1160,7 +1176,7 @@ def empty_stream_error(source: ModelSource, response_status: int) -> ModelSource
 
 
 def _withheld_cap_error(source: ModelSource, withheld_bytes: int) -> ModelSourceForwardingError:
-    """A hook is armed and the source produced only bookkeeping past the withheld-bytes cap (fail closed, I11)."""
+    """The source held back only bookkeeping frames past the withheld-bytes cap (fail closed, I11)."""
 
     return ModelSourceForwardingError(
         status_code=502,
@@ -1172,6 +1188,22 @@ def _withheld_cap_error(source: ModelSource, withheld_bytes: int) -> ModelSource
                 ),
                 "type": "upstream_error",
                 "code": "invalid_upstream_response",
+            }
+        },
+        upstream_status_code=None,
+    )
+
+
+def _event_too_large_error(source: ModelSource, exc: StreamEventTooLargeError) -> ModelSourceForwardingError:
+    """One source SSE event exceeded the per-event limit the parser and the relay share."""
+
+    return ModelSourceForwardingError(
+        status_code=502,
+        payload={
+            "error": {
+                "message": f"{source_label(source)} sent a stream event larger than {exc.limit_bytes} bytes",
+                "type": "upstream_error",
+                "code": "stream_event_too_large",
             }
         },
         upstream_status_code=None,
@@ -1585,10 +1617,14 @@ def _claude_generated_content(event: Mapping[str, JsonValue]) -> bool:
 
 
 class SourceStreamUsageParser:
-    # A single SSE frame carrying usage is tiny; anything past this cap means
-    # the upstream is not producing frame boundaries we recognize, and the
-    # parser must not buffer the whole stream in memory.
-    _MAX_BUFFER_CHARS = 1_048_576
+    """Observe a source stream's usage, timing and terminal from complete SSE events.
+
+    Frames with the relay's own ``SseEventFramer`` and its per-event bound
+    (``MAX_SSE_EVENT_BYTES``), so parser and relay agree on every event: a
+    Responses terminal repeats the whole response, and its usage must be read
+    however large it is. An event past the bound raises
+    ``StreamEventTooLargeError``; the parser never truncates one.
+    """
 
     def __init__(
         self,
@@ -1600,10 +1636,7 @@ class SourceStreamUsageParser:
     ) -> None:
         self._usage_holder = usage_holder
         self._response_shape = response_shape
-        self._buffer = ""
-        self._bom_pending = True
-        self._cr_pending = False
-        self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self._framer = SseEventFramer()
         self._clock = clock
         self._started_at = (started_at if started_at is not None else clock.monotonic()) if clock is not None else 0.0
         self._first_token_ms: int | None = None
@@ -1635,44 +1668,19 @@ class SourceStreamUsageParser:
         }:
             self._timing_finished = True
 
+    @property
+    def pending_bytes(self) -> int:
+        """Bytes of the event still in progress: fed, not yet complete, so not yet classified."""
+
+        return self._framer.pending_bytes
+
     def feed(self, chunk: bytes) -> None:
-        # SSE permits CRLF (and bare CR) line endings; normalize so frame
-        # detection below only has to handle "\n\n". A CRLF split across two
-        # chunks must stay one line ending: the CR that closed the previous
-        # chunk was already normalized to "\n", so a chunk that opens with its
-        # LF drops that LF -- otherwise the pair became "\n\n" and cut one
-        # frame into two halves that parse to nothing while the event-block
-        # reassembler delivers the whole event to the client (I11: delivered
-        # => pinned; usage never captured).
-        text = self._decoder.decode(chunk)
-        if self._cr_pending:
-            self._cr_pending = False
-            text = text.removeprefix("\n")
-        self._cr_pending = text.endswith("\r")
-        text = text.replace("\r\n", "\n").replace("\r", "\n")
-        if self._bom_pending and text:
-            # One optional leading UTF-8 BOM, ignored exactly as the public
-            # wrapper's event-block reassembler ignores it: left in place it
-            # turns the first field name into "\ufeffdata", so the parser would
-            # observe nothing from a record the wrapper delivers to the client
-            # (I11: delivered => pinned; usage never captured).
-            self._bom_pending = False
-            text = text.removeprefix("\ufeff")
-        self._buffer += text
-        while "\n\n" in self._buffer:
-            frame, self._buffer = self._buffer.split("\n\n", 1)
-            self._capture_frame(frame)
-        if len(self._buffer) > self._MAX_BUFFER_CHARS:
-            # The frame under construction outgrew the cap: its truncated
-            # remainder will never parse, so it can no longer be classified by
-            # its event type. No bookkeeping envelope (``response.created`` /
-            # ``in_progress`` / ``queued``) is this large, so it is treated as
-            # content (I11: delivered => pinned) -- a pre-content hook must run
-            # before any byte of it reaches the client, and the withheld buffer
-            # stays bounded by the cap instead of the whole stream.
-            if self._response_shape == "responses":
-                self._usage_holder.first_content_seen = True
-            self._buffer = self._buffer[-self._MAX_BUFFER_CHARS :]
+        # The relay's framer (BOM, CR / LF / CRLF separators split across
+        # chunks) so the parser observes exactly the events the public wrapper
+        # delivers (I11: delivered => pinned). Separators are ASCII, so every
+        # complete event decodes on its own.
+        for event in self._framer.feed(chunk):
+            self._capture_frame(event.decode("utf-8", errors="replace"))
 
     def finish(self) -> None:
         """Parse the unterminated tail at EOF as a final frame.
@@ -1680,13 +1688,12 @@ class SourceStreamUsageParser:
         SSE consumers (the proxy's own event-block reassembler included)
         accept a final record that the source closed without the trailing
         blank line, so its event type, usage and terminal kind must reach the
-        holder like any other frame; a truncated oversized remainder never
-        starts with ``data:`` and parses to nothing. Idempotent.
+        holder like any other frame. Idempotent.
         """
 
-        tail, self._buffer = self._buffer + self._decoder.decode(b"", final=True), ""
-        if tail.strip():
-            self._capture_frame(tail)
+        tail = self._framer.finish()
+        if tail is not None:
+            self._capture_frame(tail.decode("utf-8", errors="replace"))
 
     def _capture_frame(self, frame: str) -> None:
         # Join multi-line ``data:`` fields through the same reconstruction the

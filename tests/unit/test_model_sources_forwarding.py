@@ -15,6 +15,8 @@ import pytest
 from aiohttp.client_reqrep import ConnectionKey
 
 import app.modules.model_sources.forwarding as forwarding_module
+from app.core.clients.proxy import MAX_SSE_EVENT_BYTES
+from app.core.clients.stream_errors import StreamEventTooLargeError
 from app.core.crypto import TokenEncryptor
 from app.core.types import JsonValue
 from app.db.models import ModelSource
@@ -146,14 +148,17 @@ def test_stream_usage_parser_bare_cr_before_a_crlf_chunk_is_still_two_line_endin
     assert holder.usage.output_tokens == 4
 
 
-def test_stream_usage_parser_bounds_buffer_without_frame_boundaries() -> None:
+def test_stream_usage_parser_rejects_an_event_past_the_relay_limit() -> None:
     holder = SourceUsageHolder()
     parser = SourceStreamUsageParser(holder, response_shape="chat")
+    chunk = b"x" * 1_048_576
 
-    for _ in range(600):
-        parser.feed(b"x" * 4096)
+    for _ in range(MAX_SSE_EVENT_BYTES // len(chunk)):
+        parser.feed(chunk)
 
-    assert len(parser._buffer) <= SourceStreamUsageParser._MAX_BUFFER_CHARS
+    assert parser.pending_bytes == MAX_SSE_EVENT_BYTES
+    with pytest.raises(StreamEventTooLargeError):
+        parser.feed(b"x")
 
 
 def test_chat_stream_usage_parser_rejects_negative_tokens() -> None:
@@ -2018,52 +2023,55 @@ async def test_forward_chat_completion_keeps_401_passthrough_and_retry_after(mon
     assert excinfo.value.payload == payload
 
 
-# -- oversized frames (buffer cap) and the pre-content hook ----------------------------------------------------
+# -- large frames (the shared per-event limit) and the pre-content hook ------------------------------------------
 
-_OVERSIZED_CHUNK_BYTES = 65536
-
-
-def _oversized_completed_frame(response_id: str) -> bytes:
-    """A single ``response.completed`` frame larger than the parser's buffer cap (its remainder never parses).
-
-    Several read chunks larger than the cap: the parser truncates the buffer at
-    the end of a feed that leaves the frame incomplete, so the frame boundary
-    eventually closes a remainder that no longer starts with ``data:``.
-    """
-
-    text = "x" * (SourceStreamUsageParser._MAX_BUFFER_CHARS + 4 * _OVERSIZED_CHUNK_BYTES)
-    return _sse(
-        {
-            "type": "response.completed",
-            "response": {
-                "id": response_id,
-                "output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}],
-                "usage": {"input_tokens": 3, "output_tokens": 5, "total_tokens": 8},
-            },
-        }
-    )
+_LARGE_CHUNK_BYTES = 65536
 
 
-def _chunked(data: bytes, size: int = _OVERSIZED_CHUNK_BYTES) -> list[bytes]:
+def _large_terminal_frame(response_id: str, event_type: str = "response.completed") -> bytes:
+    """A terminal frame over 1 MiB: a Responses terminal repeats the whole response, usage last."""
+
+    text = "maybe " * 200_000
+    response: dict[str, object] = {
+        "id": response_id,
+        "output": [{"type": "reasoning", "content": [{"type": "reasoning_text", "text": text}]}],
+        "usage": {"input_tokens": 3, "output_tokens": 5, "total_tokens": 8},
+    }
+    if event_type == "response.incomplete":
+        response["status"] = "incomplete"
+        response["incomplete_details"] = {"reason": "max_output_tokens"}
+    return _sse({"type": event_type, "response": response})
+
+
+def _chunked(data: bytes, size: int = _LARGE_CHUNK_BYTES) -> list[bytes]:
     return [data[offset : offset + size] for offset in range(0, len(data), size)]
 
 
-def test_stream_usage_parser_counts_an_oversized_responses_frame_as_content() -> None:
+@pytest.mark.parametrize(
+    ("event_type", "terminal_kind"),
+    [("response.completed", "completed"), ("response.incomplete", "incomplete")],
+)
+def test_stream_usage_parser_reads_usage_from_a_chunked_terminal_over_a_mebibyte(
+    event_type: str, terminal_kind: str
+) -> None:
     holder = SourceUsageHolder()
     parser = SourceStreamUsageParser(holder, response_shape="responses")
     parser.feed(_sse({"type": "response.created", "response": {"id": "resp_big"}}))
     assert holder.first_content_seen is False
+    frame = _large_terminal_frame("resp_big", event_type)
+    assert len(frame) > 1_048_576
 
-    for chunk in _chunked(_oversized_completed_frame("resp_big")):
+    for chunk in _chunked(frame, 4096):
         parser.feed(chunk)
 
-    # The truncated remainder cannot be classified by its event type, so the
-    # frame is content by construction (no bookkeeping envelope is this large).
     assert holder.first_content_seen is True
-    assert len(parser._buffer) <= SourceStreamUsageParser._MAX_BUFFER_CHARS
+    assert holder.terminal_kind == terminal_kind
+    assert holder.usage is not None
+    assert (holder.usage.input_tokens, holder.usage.output_tokens) == (3, 5)
+    assert parser.pending_bytes == 0
 
 
-def test_stream_usage_parser_oversized_chat_frames_do_not_touch_responses_observations() -> None:
+def test_stream_usage_parser_an_incomplete_chat_frame_does_not_touch_responses_observations() -> None:
     holder = SourceUsageHolder()
     parser = SourceStreamUsageParser(holder, response_shape="chat")
 
@@ -2074,11 +2082,11 @@ def test_stream_usage_parser_oversized_chat_frames_do_not_touch_responses_observ
 
 
 @pytest.mark.asyncio
-async def test_stream_body_oversized_terminal_frame_runs_the_hook_before_flushing(
+async def test_stream_body_large_terminal_frame_runs_the_hook_before_flushing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     created = _sse({"type": "response.created", "response": {"id": "resp_big"}})
-    completed = _oversized_completed_frame("resp_big")
+    completed = _large_terminal_frame("resp_big")
     rest = cast(list[bytes | BaseException], _chunked(completed))
     response = _FakeResponse(content=_FakeContent(created, rest))
     _session, _context, lease = _install_session(monkeypatch, response)
@@ -2095,10 +2103,12 @@ async def test_stream_body_oversized_terminal_frame_runs_the_hook_before_flushin
         delivered.append(chunk)
 
     # Delivered => pinned (I11): the hook ran before the first byte of the
-    # oversized frame was released, and the withheld bytes were flushed in order.
+    # large frame was released, and the withheld bytes were flushed in order.
     assert order == ["hook:first_content_seen=True", "yield"]
     assert b"".join(delivered) == created + completed
     assert stream.usage_holder.first_content_seen is True
+    assert stream.usage_holder.usage is not None
+    assert stream.usage_holder.usage.output_tokens == 5
     assert lease.released == 1
 
 
@@ -2254,7 +2264,7 @@ def test_stream_usage_parser_finish_classifies_an_unterminated_tail() -> None:
     assert holder.terminal_kind == "completed"
     assert holder.first_content_seen is True
     assert holder.usage == SourceUsage(input_tokens=3, output_tokens=5)
-    assert parser._buffer == ""
+    assert parser.pending_bytes == 0
     parser.finish()
     assert holder.terminal_kind == "completed"
 
@@ -2269,7 +2279,7 @@ def test_stream_usage_parser_finish_ignores_a_cut_frame() -> None:
     # A record cut mid-JSON is not a frame any client can parse: nothing observed.
     assert holder.first_content_seen is False
     assert holder.terminal_kind is None
-    assert parser._buffer == ""
+    assert parser.pending_bytes == 0
 
 
 @pytest.mark.asyncio
@@ -2381,10 +2391,11 @@ async def test_stream_body_without_a_hook_is_never_bounded_by_the_withheld_cap(m
 
 
 @pytest.mark.asyncio
-async def test_stream_body_oversized_content_frame_wins_over_the_withheld_cap(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The withheld cap is twice the parser cap: an oversized frame is classified as content before it trips."""
+async def test_stream_body_large_content_frame_is_never_refused_by_the_withheld_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The withheld cap counts complete bookkeeping frames: a frame in progress is classified once complete."""
 
-    monkeypatch.setattr(SourceStreamUsageParser, "_MAX_BUFFER_CHARS", 4096)
     monkeypatch.setattr(forwarding_module, "SOURCE_STREAM_WITHHELD_CAP_BYTES", 8192)
     created = _sse({"type": "response.created", "response": {"id": "resp_big"}})
     completed = _sse(
@@ -2411,6 +2422,80 @@ async def test_stream_body_oversized_content_frame_wins_over_the_withheld_cap(mo
     assert b"".join(await _collect(stream.body)) == created + completed
     assert hook_calls == 1
     assert lease.released == 1
+
+
+@pytest.mark.asyncio
+async def test_stream_body_fails_explicitly_on_an_event_past_the_relay_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    created = _sse({"type": "response.created", "response": {"id": "resp_huge"}})
+    unterminated = b"data: " + b"x" * MAX_SSE_EVENT_BYTES
+    rest = cast(list[bytes | BaseException], _chunked(unterminated, 1_048_576))
+    response = _FakeResponse(content=_FakeContent(created, rest))
+    _session, context, lease = _install_session(monkeypatch, response)
+
+    stream = await forwarding_module.stream_responses(_responses_source(), {"model": "m"})
+    with pytest.raises(ModelSourceForwardingError) as excinfo:
+        await _collect(stream.body)
+
+    assert excinfo.value.status_code == 502
+    assert cast(dict[str, object], excinfo.value.payload["error"])["code"] == "stream_event_too_large"
+    assert stream.usage_holder.terminal_kind is None
+    assert context.exited == 1
+    assert lease.released == 1
+
+
+async def _parsed_frames(parser: SourceStreamUsageParser, frames: list[bytes]) -> AsyncGenerator[bytes, None]:
+    """``_source_stream_body``'s contract for the bootstrap reader: each chunk is parsed before it is yielded."""
+
+    for frame in frames:
+        parser.feed(frame)
+        yield frame
+
+
+@pytest.mark.asyncio
+async def test_pooled_bootstrap_caps_complete_bookkeeping_frames(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(forwarding_module, "SOURCE_STREAM_WITHHELD_CAP_BYTES", 2048)
+    holder = SourceUsageHolder()
+    parser = SourceStreamUsageParser(holder, response_shape="responses")
+    in_progress = _sse({"type": "response.in_progress", "response": {"id": "resp_spam"}})
+
+    with pytest.raises(ModelSourceForwardingError) as excinfo:
+        await forwarding_module._read_past_stream_bootstrap(
+            _responses_source(),
+            _parsed_frames(parser, [in_progress] * 64),
+            parser,
+            holder,
+            200,
+            encryptor=None,
+            scheduler=forwarding_module.REAL_SCHEDULER,
+        )
+
+    assert excinfo.value.status_code == 502
+    assert cast(dict[str, object], excinfo.value.payload["error"])["code"] == "invalid_upstream_response"
+
+
+@pytest.mark.asyncio
+async def test_pooled_bootstrap_reads_a_large_first_content_frame_past_the_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(forwarding_module, "SOURCE_STREAM_WITHHELD_CAP_BYTES", 2048)
+    holder = SourceUsageHolder()
+    parser = SourceStreamUsageParser(holder, response_shape="responses")
+    created = _sse({"type": "response.created", "response": {"id": "resp_big"}})
+    frames = [created, *_chunked(_large_terminal_frame("resp_big", "response.incomplete"), 1024)]
+
+    body = await forwarding_module._read_past_stream_bootstrap(
+        _responses_source(),
+        _parsed_frames(parser, frames),
+        parser,
+        holder,
+        200,
+        encryptor=None,
+        scheduler=forwarding_module.REAL_SCHEDULER,
+    )
+
+    assert b"".join(await _collect(body)) == b"".join(frames)
+    assert holder.terminal_kind == "incomplete"
+    assert holder.usage is not None
 
 
 # -- chat-completions streams: pre-first-token phases are bounded by the total budget only ---------------------------
