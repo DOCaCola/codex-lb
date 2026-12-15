@@ -1141,7 +1141,10 @@ def _upstream_status_error(
             key: value
             for key, value in response.headers.items()
             if source.kind == "claude"
-            and (key.lower().startswith("anthropic-ratelimit-") or key.lower() in {"request-id", "x-should-retry"})
+            and (
+                key.lower().startswith("anthropic-ratelimit-")
+                or key.lower() in {"request-id", "x-should-retry", "cf-ray"}
+            )
         },
     )
 

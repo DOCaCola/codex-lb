@@ -32,6 +32,7 @@ from app.modules.claude.refusals import record_refused_response
 from app.modules.claude.request import cache_write_ttl
 from app.modules.claude.resources import record_origins
 from app.modules.claude.responses import ResponsesProjection, Usage
+from app.modules.claude.wire import WireBody, encode, send, serialize
 from app.modules.model_sources.forwarding import (
     SOURCE_FIRST_FRAME_DEADLINE_SECONDS,
     ModelSourceForwardingError,
@@ -121,19 +122,25 @@ async def _open_responses(
     started_at = clock.monotonic()
     holder = SourceUsageHolder()
     native_timing = SourceStreamUsageParser(holder, response_shape="claude", clock=clock, started_at=started_at)
-    try:
+
+    async def open_stream(body: WireBody) -> tuple[contextlib.AsyncExitStack, aiohttp.ClientResponse]:
         stack, response, _ = await _open_source_stream(
             prepared.source,
             "/v1/messages?beta=true",
             payload,
             encryptor=None,
-            prepared_headers=prepared.headers,
-            prepared_body=prepared.ingress_body,
+            prepared_headers=body.headers(prepared.headers),
+            prepared_body=body.data,
             header_deadline_seconds=CLAUDE_HEADER_DEADLINE_SECONDS,
             first_frame_deadline_seconds=None,
             scheduler=scheduler,
             clock=clock,
         )
+        return stack, response
+
+    plain = prepared.ingress_body if prepared.ingress_body is not None else serialize(payload)
+    try:
+        stack, response = await send(await encode(plain), prepared.budget, prepared.source.id, open_stream)
     except ModelSourceForwardingError as exc:
         await record_headers(
             prepared.source.id, prepared.credential_generation, exc.upstream_headers, requested_at=requested_at
@@ -378,7 +385,7 @@ def public_headers(headers: Mapping[str, str]) -> dict[str, str]:
         key: value
         for key, value in headers.items()
         if key.lower().startswith("anthropic-ratelimit-")
-        or key.lower() in {"retry-after", "request-id", "x-should-retry"}
+        or key.lower() in {"retry-after", "request-id", "x-should-retry", "cf-ray"}
     }
 
 
@@ -437,13 +444,13 @@ async def _forward_native(prepared: PreparedClaudeRequest, *, count_tokens: bool
     requested_at = datetime.now(UTC)
     prepared.budget.requested_at = requested_at
     started_at = REAL_CLOCK.monotonic()
-    try:
+
+    async def post(body: WireBody) -> tuple[aiohttp.ClientResponse, dict[str, JsonValue] | None]:
         async with lease_model_source_session() as session:
             async with session.post(
                 prepared.url,
-                headers=prepared.headers,
-                data=prepared.ingress_body,
-                json=prepared.body if prepared.ingress_body is None else None,
+                headers=body.headers(prepared.headers),
+                data=body.data,
                 timeout=_source_client_timeout(prepared.source),
                 allow_redirects=False,
             ) as response:
@@ -452,81 +459,87 @@ async def _forward_native(prepared: PreparedClaudeRequest, *, count_tokens: bool
                 )
                 if response.status >= 400:
                     data = await _read_error_body(response, source=prepared.source, scheduler=REAL_SCHEDULER)
-                    error = ModelSourceForwardingError(
+                    raise ModelSourceForwardingError(
                         status_code=response.status,
                         payload=cast(dict[str, JsonValue], _redact_json_value({**data, "type": "error"}, secret)),
                         upstream_status_code=response.status,
                         retry_after=response.headers.get("Retry-After"),
                         upstream_headers=public_headers(response.headers),
                     )
-                    raise normalize_thread_error(prepared.body, error)
-                data = await _response_json(response)
-                if data is None:
-                    raise _failure("invalid_upstream_response", "Claude returned invalid JSON")
-                if count_tokens:
-                    count = data.get("input_tokens")
-                    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
-                        raise _failure("invalid_upstream_response", "Claude returned an invalid token count")
-                elif (
-                    not isinstance(data.get("content"), list)
-                    or not isinstance(data.get("stop_reason"), str)
-                    or not isinstance(data.get("usage"), dict)
-                ):
-                    raise _failure("invalid_upstream_response", "Claude returned an invalid Messages response")
-                usage = SourceUsage(0, 0) if count_tokens else usage_totals(Usage.model_validate(data.get("usage", {})))
-                duration_ms = round((REAL_CLOCK.monotonic() - started_at) * 1000)
-                content = data.get("content")
-                generated = (
-                    not count_tokens
-                    and isinstance(content, list)
-                    and any(
-                        isinstance(block, dict)
-                        and (
-                            bool(block.get("text"))
-                            or bool(block.get("thinking"))
-                            or (block.get("type") == "tool_use" and bool(block.get("name")))
-                        )
-                        for block in content
-                    )
+                return response, await _response_json(response)
+
+    plain = prepared.ingress_body if prepared.ingress_body is not None else serialize(prepared.body)
+    try:
+        try:
+            response, data = await send(await encode(plain), prepared.budget, prepared.source.id, post)
+        except ModelSourceForwardingError as exc:
+            raise normalize_thread_error(prepared.body, exc) from None
+        if data is None:
+            raise _failure("invalid_upstream_response", "Claude returned invalid JSON")
+        if count_tokens:
+            count = data.get("input_tokens")
+            if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+                raise _failure("invalid_upstream_response", "Claude returned an invalid token count")
+        elif (
+            not isinstance(data.get("content"), list)
+            or not isinstance(data.get("stop_reason"), str)
+            or not isinstance(data.get("usage"), dict)
+        ):
+            raise _failure("invalid_upstream_response", "Claude returned an invalid Messages response")
+        usage = SourceUsage(0, 0) if count_tokens else usage_totals(Usage.model_validate(data.get("usage", {})))
+        duration_ms = round((REAL_CLOCK.monotonic() - started_at) * 1000)
+        content = data.get("content")
+        generated = (
+            not count_tokens
+            and isinstance(content, list)
+            and any(
+                isinstance(block, dict)
+                and (
+                    bool(block.get("text"))
+                    or bool(block.get("thinking"))
+                    or (block.get("type") == "tool_use" and bool(block.get("name")))
                 )
-                if not count_tokens and prepared.native_binding is not None:
-                    await record_origins(
-                        prepared.native_binding.resource_scope,
-                        prepared.source.id,
-                        data,
-                        identity_generation=prepared.identity_generation,
-                    )
-                    if thread is not None:
-                        await record_message(
-                            prepared.native_binding.resource_scope,
-                            prepared.source.id,
-                            data,
-                            identity_generation=prepared.identity_generation,
-                        )
-                if not count_tokens:
-                    CACHE_LINEAGE.observe(
-                        conversation_id=prepared.conversation_id,
-                        session_id=prepared.session_id,
-                        source_id=prepared.source.id,
-                        body=prepared.body,
-                        usage=data.get("usage"),
-                        transformations=data.get("input_transformations"),
-                    )
-                    report_cache_diagnosis(
-                        conversation_id=prepared.conversation_id,
-                        source_id=prepared.source.id,
-                        diagnostics=data.get("diagnostics"),
-                    )
-                message_id = data.get("id")
-                if prepared.diagnostics is not None and isinstance(message_id, str):
-                    CACHE_LINEAGE.complete_diagnostics(prepared.diagnostics, message_id)
-                return SourceResponsesCompletion(
+                for block in content
+            )
+        )
+        if not count_tokens and prepared.native_binding is not None:
+            await record_origins(
+                prepared.native_binding.resource_scope,
+                prepared.source.id,
+                data,
+                identity_generation=prepared.identity_generation,
+            )
+            if thread is not None:
+                await record_message(
+                    prepared.native_binding.resource_scope,
+                    prepared.source.id,
                     data,
-                    usage,
-                    SourceTimings(duration_ms if generated else None, duration_ms),
-                    response.status,
-                    upstream_headers=public_headers(response.headers),
+                    identity_generation=prepared.identity_generation,
                 )
+        if not count_tokens:
+            CACHE_LINEAGE.observe(
+                conversation_id=prepared.conversation_id,
+                session_id=prepared.session_id,
+                source_id=prepared.source.id,
+                body=prepared.body,
+                usage=data.get("usage"),
+                transformations=data.get("input_transformations"),
+            )
+            report_cache_diagnosis(
+                conversation_id=prepared.conversation_id,
+                source_id=prepared.source.id,
+                diagnostics=data.get("diagnostics"),
+            )
+        message_id = data.get("id")
+        if prepared.diagnostics is not None and isinstance(message_id, str):
+            CACHE_LINEAGE.complete_diagnostics(prepared.diagnostics, message_id)
+        return SourceResponsesCompletion(
+            data,
+            usage,
+            SourceTimings(duration_ms if generated else None, duration_ms),
+            response.status,
+            upstream_headers=public_headers(response.headers),
+        )
     except ValidationError as exc:
         raise _failure("invalid_upstream_response", "Claude returned invalid usage metadata") from exc
     except (aiohttp.ClientError, TimeoutError) as exc:

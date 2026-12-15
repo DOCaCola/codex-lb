@@ -12,6 +12,7 @@ from app.db.session import SessionLocal
 from app.modules.claude.profile import CLI_IDENTITY
 from app.modules.claude.resources import ResourceScope, resolve_origins
 from app.modules.model_sources.forwarding import ModelSourceForwardingError
+from tests.claude_json_helpers import posted_json
 from tests.integration.test_claude_inference import MODEL, install_upstream, native_headers, pool
 
 __all__ = ["pool"]
@@ -63,7 +64,7 @@ async def test_thread_message_binds_account_before_publication_and_survives_affi
                     }
 
             def post(_url, **kwargs):
-                captured.append((kwargs["headers"]["authorization"], kwargs["json"]))
+                captured.append((kwargs["headers"]["authorization"], posted_json(kwargs)))
                 return Response()
 
             yield SimpleNamespace(post=post)

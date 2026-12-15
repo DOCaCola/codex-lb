@@ -319,6 +319,7 @@ async def test_compact_failure_does_not_replace_original_history(async_client, p
                 status_code=400,
                 upstream_status_code=400,
                 payload={"error": {"type": "invalid_request_error", "message": "prompt is too long"}},
+                upstream_headers={"request-id": "req_compact"},
             )
 
         monkeypatch.setattr(transport, "_open_source_stream", reject)
@@ -486,6 +487,7 @@ async def test_compaction_failure_settles_usage_and_releases_admission(async_cli
                 status_code=400,
                 upstream_status_code=400,
                 payload={"error": {"type": "invalid_request_error", "message": "prompt is too long"}},
+                upstream_headers={"request-id": "req_compact"},
             )
 
         monkeypatch.setattr(transport, "_open_source_stream", reject)

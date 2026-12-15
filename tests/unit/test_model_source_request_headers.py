@@ -8,7 +8,8 @@ than a filter: ``forwarding._source_headers`` builds ``Accept``,
 ``Content-Type`` and the source's own ``Authorization`` from scratch, every
 ``aiohttp`` call in the module passes exactly that builder's result, and the
 module has no access to the inbound request at all. Claude uses its own
-prepared provider headers through the shared stream opener; response headers
+prepared provider headers through the shared stream opener, adding only the
+body's content encoding (``WireBody.headers``); response headers
 are captured separately for provider observations. Direct source routing is
 therefore unchanged by construction; the route-level capture lives in
 ``tests/integration/test_model_source_routing.py``.
@@ -127,8 +128,12 @@ def test_every_source_request_passes_the_constructed_headers_only() -> None:
         "modules/antigravity/transport.py",
         "modules/claude/transport.py",
     ]
+    allowed = {
+        ast.dump(ast.parse(expression, mode="eval").body)
+        for expression in ("prepared.headers", "body.headers(prepared.headers)")
+    }
     for _, value in prepared_callers:
-        assert ast.dump(value) == ast.dump(ast.parse("prepared.headers", mode="eval").body)
+        assert ast.dump(value) in allowed
 
 
 def test_forwarding_has_no_access_to_inbound_request_headers() -> None:

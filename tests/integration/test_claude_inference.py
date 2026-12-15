@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import JsonValue
 
+from tests.claude_json_helpers import at, posted_json, wire_json
 from tests.integration import test_claude_routing as routing_fixtures
 from tests.integration.model_source_helpers import _enable_api_key_auth
 
@@ -96,7 +97,8 @@ def install_upstream(
     captured, closed = [], []
 
     async def open_stream(source, path, payload, **kwargs):
-        captured.append((source.id, path, payload, kwargs["prepared_headers"]))
+        headers = kwargs["prepared_headers"]
+        captured.append((source.id, path, wire_json(kwargs["prepared_body"], headers), headers))
         if len(captured) <= rejections:
             from app.modules.model_sources.forwarding import ModelSourceForwardingError
 
@@ -104,6 +106,7 @@ def install_upstream(
                 status_code=400,
                 payload={"error": {"message": "Invalid signature in thinking block"}},
                 upstream_status_code=400,
+                upstream_headers={"request-id": "req_rejected"},
             )
         stack = AsyncExitStack()
         stack.callback(lambda: closed.append(source.id))
@@ -1299,7 +1302,7 @@ async def test_native_json_signature_recovery(async_client, pool, monkeypatch, c
 
     @asynccontextmanager
     async def post(url, **kwargs):
-        requests.append(kwargs["json"])
+        requests.append(posted_json(kwargs))
         rejected = len(requests) <= rejections
         data = (
             {"error": {"message": "Invalid signature in thinking block"}}
@@ -1391,7 +1394,7 @@ async def test_native_count_tokens_forwards_json_and_headers_without_generation_
     assert captured[0][0].endswith("/v1/messages/count_tokens?beta=true")
     assert captured[0][1]["allow_redirects"] is False
     assert response.headers["request-id"] == "native-count"
-    assert captured[0][1]["json"]["system"] == "Count these original instructions"
+    assert at(posted_json(captured[0][1]), "system") == "Count these original instructions"
     assert "x-stainless-timeout" not in captured[0][1]["headers"]
     logs = (await async_client.get("/api/request-logs")).json()["requests"]
     assert next(row for row in logs if row["model"] == MODEL)["planType"] == "unknown"
@@ -1422,7 +1425,7 @@ async def test_signed_native_json_posts_exact_ingress_bytes(async_client, pool, 
 
     @asynccontextmanager
     async def post(url, **kwargs):
-        captured.append((kwargs["data"], kwargs["json"]))
+        captured.append(kwargs["data"])
         yield SimpleNamespace(status=200, headers={}, json=AsyncMock(return_value=reply))
 
     @asynccontextmanager
@@ -1437,7 +1440,51 @@ async def test_signed_native_json_posts_exact_ingress_bytes(async_client, pool, 
     response = await async_client.post(path, headers=headers, json={**body, "model": MODEL})
     assert response.status_code == 400
     assert "rewritten" in response.text
-    assert captured == [(raw, None)]
+    assert captured == [raw]
+
+
+async def test_large_bodies_are_gzipped_like_claude_code(async_client, pool, monkeypatch):
+    import gzip
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    from app.modules.claude import transport, wire
+
+    monkeypatch.setattr(wire._LATCH, "off", False)
+    captured, _ = install_upstream(monkeypatch)
+    prompt = "x" * wire.GZIP_MIN_CHARS
+    response = await async_client.post(
+        "/backend-api/codex/responses",
+        json={"model": MODEL, "stream": True, "input": [{"role": "user", "content": prompt}]},
+    )
+    assert response.status_code == 200, response.text
+    assert captured[0][3]["content-encoding"] == "gzip"
+    assert prompt in json.dumps(captured[0][2]["messages"])
+
+    posted = []
+
+    @asynccontextmanager
+    async def post(url, **kwargs):
+        posted.append(kwargs)
+        yield SimpleNamespace(status=200, headers={}, json=AsyncMock(return_value={"input_tokens": 2}))
+
+    @asynccontextmanager
+    async def lease():
+        yield SimpleNamespace(post=post)
+
+    monkeypatch.setattr(transport, "lease_model_source_session", lease)
+    signed = {
+        "model": "claude-opus-5",
+        "system": [{"type": "text", "text": "x-anthropic-billing-header: cc_version=test; cch=12345;"}],
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    raw = json.dumps(signed, indent=3).encode()
+    response = await async_client.post(
+        "/v1/messages/count_tokens", headers={**native_headers(), "content-type": "application/json"}, content=raw
+    )
+    assert response.status_code == 200, response.text
+    assert posted[0]["headers"]["content-encoding"] == "gzip"
+    assert gzip.decompress(posted[0]["data"]) == raw
 
 
 async def test_native_tool_loop_and_new_prompt_keep_client_owned_metadata(async_client, pool, monkeypatch):
@@ -1658,7 +1705,7 @@ async def test_native_helper_route_does_not_relocate_or_enable_features(async_cl
 
     @asynccontextmanager
     async def post(url, **kwargs):
-        captured.append((pool[0], url, kwargs["json"], kwargs["headers"]))
+        captured.append((pool[0], url, posted_json(kwargs), kwargs["headers"]))
         yield SimpleNamespace(
             status=200,
             headers={},

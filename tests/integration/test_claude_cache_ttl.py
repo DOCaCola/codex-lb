@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.modules.claude.profile import CLI_IDENTITY
+from tests.claude_json_helpers import posted_json
 from tests.integration.test_claude_inference import MODEL, install_upstream, native_headers, pool
 
 __all__ = ["pool"]
@@ -21,7 +22,7 @@ async def test_wire_cache_order_is_valid_after_projection(async_client, pool, mo
 
         @asynccontextmanager
         async def post(_url, **kwargs):
-            wire.append(kwargs["json"])
+            wire.append(posted_json(kwargs))
             yield SimpleNamespace(status=200, headers={}, json=AsyncMock(return_value={"input_tokens": 42}))
 
         @asynccontextmanager
