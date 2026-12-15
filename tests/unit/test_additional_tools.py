@@ -1,6 +1,11 @@
 import pytest
 
-from app.core.openai.additional_tools import collect_responses_tools, merge_additional_tools
+from app.core.openai.additional_tools import (
+    collect_responses_tools,
+    first_conversation_index,
+    merge_additional_tools,
+    split_responses_tools,
+)
 from app.core.openai.exceptions import ClientPayloadError
 from app.core.types import JsonValue
 
@@ -22,6 +27,23 @@ def _bundle(*tools):
 def test_top_level_tools_are_returned_unchanged_without_bundles():
     tools = [_function("a"), _function("a")]
     assert collect_responses_tools(tools, []) == tools
+
+
+def test_split_keeps_leading_bundles_top_level_and_later_client_tools_in_place():
+    search = {"type": "web_search", "external_web_access": True}
+    items = [
+        _bundle(_function("view_image")),
+        {"role": "developer", "content": "Rules"},
+        {"role": "user", "content": "Hi"},
+        _bundle(_function("view_image", "again"), _namespace("mcp__docs", _function("fetch")), search),
+    ]
+    assert first_conversation_index(items) == 2
+    tools, added = split_responses_tools(
+        [_namespace("mcp__docs", _function("search"))], items, inline_from=first_conversation_index(items)
+    )
+    # Hosted tools have no inline form and still merge into the top-level declarations.
+    assert tools == [_namespace("mcp__docs", _function("search")), _function("view_image"), search]
+    assert added == {3: [_namespace("mcp__docs", _function("fetch"))]}
 
 
 def test_bundles_add_only_tools_not_declared_earlier():

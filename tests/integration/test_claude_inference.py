@@ -1828,6 +1828,41 @@ async def test_codex_tool_search_defers_loaded_tools_upstream(async_client, pool
     assert results[0]["content"] == [{"type": "tool_reference", "tool_name": deferred[1]["name"]}]
 
 
+async def test_codex_tools_added_mid_conversation_reach_claude_inline(async_client, pool, monkeypatch):
+    captured, _ = install_upstream(monkeypatch)
+    schema = {"type": "object", "properties": {"url": {"type": "string"}}}
+    fetch = {"type": "function", "name": "fetch", "description": "Fetch a URL", "parameters": schema}
+    response = await async_client.post(
+        "/backend-api/codex/responses",
+        json={
+            "model": MODEL,
+            "stream": True,
+            "instructions": "Be brief.",
+            "tools": [{"type": "function", "name": "shell", "description": "Run a command", "parameters": schema}],
+            "input": [
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Hi"}]},
+                {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Ready"}]},
+                {"type": "additional_tools", "role": "developer", "tools": [fetch]},
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Fetch it"}]},
+            ],
+        },
+    )
+    assert response.status_code == 200, response.text
+    body, headers = captured[0][2], captured[0][3]
+    betas = headers["anthropic-beta"].split(",")
+    assert "mid-conversation-tool-changes-2026-07-01" in betas
+    assert "inline-tools-2026-09-15" in betas
+    assert [tool["name"] for tool in body["tools"]] == ["Shell"]
+    (turn,) = [
+        message
+        for message in body["messages"]
+        if message["role"] == "system" and message["content"][0]["type"] == "tool_addition"
+    ]
+    definition = turn["content"][0]["tool"]["definition"]
+    assert definition["description"] == "Fetch a URL"
+    assert "cache_control" not in turn["content"][0]
+
+
 async def test_codex_code_mode_reaches_claude_with_its_contract(async_client, pool, monkeypatch):
     captured, _ = install_upstream(monkeypatch)
     exec_tool = {

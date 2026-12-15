@@ -1614,6 +1614,100 @@ def test_responses_lite_bundle_requires_a_tools_array():
         project(request(input=[{"type": "additional_tools", "role": "developer"}, _user("Hi")]), max_output_tokens=8192)
 
 
+def _fetch_call(call_id):
+    return {"type": "function_call", "call_id": call_id, "name": "fetch", "arguments": "{}"}
+
+
+def _tool_additions(message):
+    assert message["role"] == "system"
+    assert all(block["type"] == "tool_addition" for block in message["content"])
+    return [block["tool"]["definition"]["name"] for block in message["content"]]
+
+
+def _wire(projected, name):
+    return projected.tools.wire_name(ToolIdentity(name, None, False))
+
+
+def test_tools_added_mid_conversation_are_declared_in_place():
+    """Adding a tool keeps the cached prompt before it (CLIProxyAPI 4f105a7, issue #9039)."""
+    tools = [_function("shell")]
+    before = project(request(tools=tools, input=[_user("Hi"), _assistant("Ready")]), max_output_tokens=8192).body
+    history = [
+        _user("Hi"),
+        _assistant("Ready"),
+        _bundle(_function("fetch", "Fetch a URL")),
+        _user("Next"),
+        _fetch_call("fetch_1"),
+        {"type": "function_call_output", "call_id": "fetch_1", "output": "page"},
+    ]
+    projected = project(request(tools=tools, input=history), max_output_tokens=8192)
+    body = projected.body
+    assert body["tools"] == before["tools"]
+    assert body["messages"][:2] == before["messages"][:2]
+    assert [message["role"] for message in body["messages"]] == [
+        "user",
+        "assistant",
+        "user",
+        "system",
+        "assistant",
+        "user",
+    ]
+    fetch = projected.tools.wire_name(ToolIdentity("fetch", None, False))
+    assert _tool_additions(body["messages"][3]) == [fetch]
+    assert body["messages"][3]["content"][0]["tool"]["definition"]["description"] == "Fetch a URL"
+    assert at(body, "messages", 4, "content", 0, "name") == fetch
+
+
+def test_inline_tools_are_only_the_ones_a_bundle_adds():
+    top_level = [_function("shell"), {"type": "namespace", "name": "mcp__docs", "tools": [_function("search")]}]
+    bundle = _bundle(
+        _function("shell", "again"),
+        {"type": "namespace", "name": "mcp__docs", "tools": [_function("search", "again"), _function("fetch")]},
+        {"type": "namespace", "name": "functions", "tools": [_function("view_image")]},
+    )
+    projected = project(request(tools=top_level, input=[_user("Hi"), bundle, _user("Next")]), max_output_tokens=8192)
+    assert len(projected.body["tools"]) == 2
+    assert _tool_additions(projected.body["messages"][-1]) == [
+        projected.tools.wire_name(ToolIdentity("fetch", "mcp__docs", False)),
+        projected.tools.wire_name(ToolIdentity("view_image", None, False)),
+    ]
+
+
+def test_inline_tools_wait_behind_developer_text_in_history_order():
+    history = [_user("Hi"), _developer("Rules"), _bundle(_function("fetch")), _developer("More"), _user("Next")]
+    projected = project(request(tools=[_function("shell")], input=history), max_output_tokens=8192)
+    messages = projected.body["messages"]
+    assert [message["role"] for message in messages] == ["user", "system", "system", "system"]
+    assert messages[0]["content"][-1]["text"] == "Next"
+    assert messages[1]["content"] == [{"type": "text", "text": "Rules"}]
+    assert _tool_additions(messages[2]) == [_wire(projected, "fetch")]
+    assert messages[3]["content"] == [{"type": "text", "text": "More"}]
+
+
+def test_a_tool_called_before_its_declaration_can_stand_is_declared_at_top_level():
+    """A system turn cannot interrupt an assistant turn; the tool it calls joins the top-level tools."""
+    history = [
+        _user("Hi"),
+        _assistant("Working"),
+        _bundle(_function("fetch"), _function("view_image")),
+        _fetch_call("fetch_1"),
+        {"type": "function_call_output", "call_id": "fetch_1", "output": "page"},
+    ]
+    projected = project(request(tools=[_function("shell")], input=history), max_output_tokens=8192)
+    body = projected.body
+    assert [tool["name"] for tool in body["tools"]] == [_wire(projected, "shell"), _wire(projected, "fetch")]
+    assert [message["role"] for message in body["messages"]] == ["user", "assistant", "user", "system"]
+    assert _tool_additions(body["messages"][-1]) == [_wire(projected, "view_image")]
+
+
+@pytest.mark.parametrize("model", ["claude-sonnet-5", "claude-sonnet-4-5"])
+def test_models_without_inline_tools_declare_added_tools_at_top_level(model):
+    history = [_user("Hi"), _bundle(_function("fetch")), _user("Next")]
+    projected = project(request(model=model, tools=[_function("shell")], input=history), max_output_tokens=8192)
+    assert [tool["name"] for tool in projected.body["tools"]] == [_wire(projected, "shell"), _wire(projected, "fetch")]
+    assert all(message["role"] != "system" for message in projected.body["messages"])
+
+
 ADAPTIVE = ReasoningSpec(mode="adaptive", levels=("low", "medium", "high"), default="high")
 
 

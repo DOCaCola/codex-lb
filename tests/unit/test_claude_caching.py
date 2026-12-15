@@ -74,6 +74,27 @@ def test_later_turns_keep_the_instruction_breakpoint_within_the_limit():
     ]
 
 
+def test_a_trailing_tool_declaration_turn_leaves_the_breakpoint_on_the_developer_turn():
+    addition = {
+        "type": "tool_addition",
+        "tool": {"type": "tool_definition", "definition": {"name": "Fetch", "input_schema": {"type": "object"}}},
+    }
+    projected = _oauth_projection(
+        [
+            {"role": "user", "content": [{"type": "text", "text": "Task"}]},
+            {"role": "system", "content": [{"type": "text", "text": "Permissions"}]},
+            {"role": "system", "content": [addition]},
+        ]
+    )
+    assert "cache_control" not in projected.body["messages"][-1]["content"][0]
+    assert _marked(projected.body) == [
+        ("system", CLI_IDENTITY),
+        ("user", "Task"),
+        ("system", "Code-mode contract"),
+        ("system", "Permissions"),
+    ]
+
+
 def test_trailing_relocated_instructions_take_one_breakpoint():
     projected = _oauth_projection([{"role": "user", "content": [{"type": "text", "text": "Task"}]}])
     assert _marked(projected.body) == [

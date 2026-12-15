@@ -9,6 +9,10 @@ declaration of a tool winning and same-named namespaces merging their members.
 Responses Lite groups plain functions under the reserved ``functions`` namespace, which Codex treats as no
 namespace (``ToolRouter::build_tool_call``). Its members merge as top-level tools, and calls recorded under it
 are calls without a namespace, as in opencodex and OmniRoute.
+
+An upstream that can declare tools in place (Claude's inline ``tool_addition``) instead receives the client tools a
+bundle adds after the conversation started where the bundle appeared, as CLIProxyAPI does (4f105a7, issue #9039):
+merging them into ``tools`` would change the start of the prompt and rewrite every cached turn.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from app.core.utils.json_guards import is_json_dict, is_json_list
 ADDITIONAL_TOOLS = "additional_tools"
 DEFAULT_FUNCTION_NAMESPACE = "functions"
 _CALL_TYPES = frozenset({"function_call", "custom_tool_call"})
+_CLIENT_TOOL_TYPES = frozenset({"function", "custom"})
 
 type _ToolKey = tuple[str, str | None, str]
 
@@ -33,14 +38,31 @@ def client_tool_namespace(namespace: str | None) -> str | None:
 
 def additional_tool_bundles(items: Sequence[JsonValue]) -> list[list[JsonValue]]:
     """The declarations of every ``additional_tools`` item, in history order."""
-    bundles: list[list[JsonValue]] = []
+    return [bundle for _, bundle in _indexed_bundles(items)]
+
+
+def _indexed_bundles(items: Sequence[JsonValue]) -> list[tuple[int, list[JsonValue]]]:
+    bundles: list[tuple[int, list[JsonValue]]] = []
     for index, item in enumerate(items):
         if is_json_dict(item) and item.get("type") == ADDITIONAL_TOOLS:
             tools = item.get("tools")
             if not is_json_list(tools):
                 raise ClientPayloadError("additional_tools requires a tools array", param=f"input[{index}].tools")
-            bundles.append(tools)
+            bundles.append((index, tools))
     return bundles
+
+
+def first_conversation_index(items: Sequence[JsonValue]) -> int:
+    """The index of the first input item that is neither a tool bundle nor a system or developer message."""
+    for index, item in enumerate(items):
+        if is_json_dict(item) and (
+            item.get("type") == ADDITIONAL_TOOLS
+            or item.get("type", "message") == "message"
+            and item.get("role") in ("system", "developer")
+        ):
+            continue
+        return index
+    return len(items)
 
 
 def collect_responses_tools(tools: Sequence[JsonValue], bundles: list[list[JsonValue]]) -> list[JsonValue]:
@@ -48,48 +70,102 @@ def collect_responses_tools(tools: Sequence[JsonValue], bundles: list[list[JsonV
 
     Malformed declarations are kept for the projection to reject.
     """
-    merged = list(tools)
     if not bundles:
-        return merged
-    seen: set[_ToolKey | None] = set()
-    namespaces: dict[str, int] = {}
-    for position, tool in enumerate(merged):
-        namespace = _namespace(tool)
-        if namespace is None:
-            seen.add(_key(tool, None))
-            continue
-        name, members = namespace
-        namespaces.setdefault(name, position)
-        seen.update(_key(member, name) for member in members)
+        return list(tools)
+    catalog = _Catalog(tools)
+    for bundle in bundles:
+        catalog.merge(bundle)
+    return catalog.merged
 
-    def claimed(tool: JsonValue, namespace: str | None) -> bool:
+
+def split_responses_tools(
+    tools: Sequence[JsonValue], items: Sequence[JsonValue], *, inline_from: int
+) -> tuple[list[JsonValue], dict[int, list[JsonValue]]]:
+    """Top-level declarations, and the client tools each later bundle adds, by input index.
+
+    Bundles before ``inline_from`` merge into the top-level declarations as in ``collect_responses_tools``.
+    A bundle at or after it contributes the function, custom and namespaced tools that no earlier declaration
+    makes; a namespace an earlier declaration opened is repeated with only its new members. Its hosted tools,
+    which have no inline form, still merge into the top-level declarations.
+    """
+    catalog = _Catalog(tools)
+    additions: dict[int, list[JsonValue]] = {}
+    for index, bundle in _indexed_bundles(items):
+        if index < inline_from:
+            catalog.merge(bundle)
+            continue
+        added = catalog.additions(bundle)
+        if added:
+            additions[index] = added
+    return catalog.merged, additions
+
+
+class _Catalog:
+    """Declarations made so far; the first declaration of a tool wins."""
+
+    def __init__(self, tools: Sequence[JsonValue]) -> None:
+        self.merged = list(tools)
+        self._seen: set[_ToolKey | None] = set()
+        self._namespaces: dict[str, int] = {}
+        for position, tool in enumerate(self.merged):
+            namespace = _namespace(tool)
+            if namespace is None:
+                self._seen.add(_key(tool, None))
+                continue
+            name, members = namespace
+            self._namespaces.setdefault(name, position)
+            self._seen.update(_key(member, name) for member in members)
+
+    def _claimed(self, tool: JsonValue, namespace: str | None) -> bool:
         key = _key(tool, namespace)
-        if key is not None and key in seen:
+        if key is not None and key in self._seen:
             return False
-        seen.add(key)
+        self._seen.add(key)
         return True
 
-    for bundle in bundles:
+    def merge(self, bundle: list[JsonValue]) -> None:
+        """Merge a bundle into the declarations, same-named namespaces merging their members."""
         for tool in bundle:
             namespace = _namespace(tool)
             if namespace is None:
-                if claimed(tool, None):
-                    merged.append(tool)
+                if self._claimed(tool, None):
+                    self.merged.append(tool)
                 continue
             name, members = namespace
             if client_tool_namespace(name) is None:
-                merged.extend(member for member in members if claimed(member, None))
+                self.merged.extend(member for member in members if self._claimed(member, None))
                 continue
-            added = [member for member in members if claimed(member, name)]
-            position = namespaces.get(name)
+            added = [member for member in members if self._claimed(member, name)]
+            position = self._namespaces.get(name)
             if position is None:
                 if added:
-                    namespaces[name] = len(merged)
-                    merged.append({**_dict(tool), "tools": added})
+                    self._namespaces[name] = len(self.merged)
+                    self.merged.append({**_dict(tool), "tools": added})
             elif added:
-                existing = _dict(merged[position])
-                merged[position] = {**existing, "tools": [*_list(existing["tools"]), *added]}
-    return merged
+                existing = _dict(self.merged[position])
+                self.merged[position] = {**existing, "tools": [*_list(existing["tools"]), *added]}
+
+    def additions(self, bundle: list[JsonValue]) -> list[JsonValue]:
+        """The client tools a bundle adds, declared on their own; its new hosted tools merge."""
+        added: list[JsonValue] = []
+        for tool in bundle:
+            namespace = _namespace(tool)
+            if namespace is None:
+                if not self._claimed(tool, None):
+                    continue
+                if is_json_dict(tool) and tool.get("type") in _CLIENT_TOOL_TYPES:
+                    added.append(tool)
+                else:
+                    self.merged.append(tool)
+                continue
+            name, members = namespace
+            if client_tool_namespace(name) is None:
+                added.extend(member for member in members if self._claimed(member, None))
+                continue
+            new_members = [member for member in members if self._claimed(member, name)]
+            if new_members:
+                added.append({**_dict(tool), "tools": new_members})
+        return added
 
 
 def merge_additional_tools(payload: dict[str, JsonValue]) -> dict[str, JsonValue]:

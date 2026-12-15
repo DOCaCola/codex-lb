@@ -15,9 +15,9 @@ from typing import cast
 
 from app.core.openai.additional_tools import (
     ADDITIONAL_TOOLS,
-    additional_tool_bundles,
     client_tool_namespace,
-    collect_responses_tools,
+    first_conversation_index,
+    split_responses_tools,
 )
 from app.core.openai.exceptions import ClientPayloadError
 from app.core.openai.tool_argument_encryption import declares_encrypted_arguments
@@ -29,6 +29,7 @@ from app.modules.claude.capabilities import (
     ReasoningSpec,
     rejects_forced_tool_choice,
     summary_display,
+    supports_inline_tools,
     supports_mid_system,
 )
 from app.modules.claude.code_mode import CODE_MODE_EXEC, code_mode_contract
@@ -47,6 +48,9 @@ _ENCODED_CALL_ID_PREFIX = "cxlb_tid_v1_"
 # Claude Code sends this beta while tool search defers tools (CLIProxyAPI claudeBodyUsesAdvancedToolUse).
 ADVANCED_TOOL_USE_BETA = "advanced-tool-use-2025-11-20"
 THINKING_DISPLAY_UPDATES_BETA = "thinking-display-updates-2026-08-18"
+# Claude Code declares tools added mid-conversation in place with these (CLIProxyAPI 4f105a7).
+MID_CONVERSATION_TOOL_CHANGES_BETA = "mid-conversation-tool-changes-2026-07-01"
+INLINE_TOOLS_BETA = "inline-tools-2026-09-15"
 # Anthropic keeps the prompt cache when deferred tools are added, but not when a request goes from no
 # deferred tool to one, and the advanced-tool-use beta follows the first deferred tool. A search-capable
 # request therefore declares this never-referenced deferred tool from its first turn, so each discovery
@@ -67,6 +71,26 @@ def _deferred_anchor() -> dict[str, JsonValue]:
 def defers_tools(body: dict[str, JsonValue]) -> bool:
     tools = body.get("tools")
     return isinstance(tools, list) and any(isinstance(tool, dict) and tool.get("defer_loading") for tool in tools)
+
+
+def inlines_tools(body: dict[str, JsonValue]) -> bool:
+    """Whether a system turn of the request declares a tool in place."""
+    messages = body.get("messages")
+    return isinstance(messages, list) and any(
+        isinstance(message, dict)
+        and message.get("role") == "system"
+        and isinstance(content := message.get("content"), list)
+        and any(isinstance(block, dict) and block.get("type") == "tool_addition" for block in content)
+        for message in messages
+    )
+
+
+def _tool_addition(declaration: JsonValue) -> JsonValue:
+    return {"type": "tool_addition", "tool": {"type": "tool_definition", "definition": declaration}}
+
+
+def _declared_name(declaration: JsonValue) -> JsonValue:
+    return cast(dict[str, JsonValue], declaration)["name"]
 
 
 def _wire_call_id(call_id: str) -> str:
@@ -182,6 +206,14 @@ class _DeferredSearch:
     message: dict[str, JsonValue]
 
 
+@dataclass
+class _PendingSystem:
+    """System content waiting for a turn boundary: instruction text, or the declarations of one tool bundle."""
+
+    tools: bool
+    content: list[JsonValue]
+
+
 def _tool_references(tools: ClaudeToolNames, loaded: list[ToolIdentity], *, in_result: bool) -> list[JsonValue]:
     """A client tool search result as the ``tool_reference`` blocks Claude expands into loaded tools.
 
@@ -261,9 +293,17 @@ def project_responses(
     declarations: list[JsonValue] = []
 
     def declare(
-        tool: JsonValue, namespace: str | None = None, *, param: str, loaded: list[ToolIdentity] | None = None
+        tool: JsonValue,
+        namespace: str | None = None,
+        *,
+        param: str,
+        loaded: list[ToolIdentity] | None = None,
+        target: list[JsonValue] | None = None,
     ) -> None:
-        """Declare a client tool; ``loaded`` collects the tools a tool search result loads instead."""
+        """Declare a client tool; ``loaded`` collects the tools a tool search result loads instead.
+
+        A declaration goes to ``target`` instead of the top-level tools when given.
+        """
         if not isinstance(tool, dict):
             raise invalid("Invalid Claude tool declaration", "tools")
         kind = tool.get("type")
@@ -305,7 +345,7 @@ def project_responses(
             for index, child in enumerate(nested):
                 if member_namespace is None and isinstance(child, dict) and child.get("type") == "namespace":
                     raise invalid("Invalid tool namespace", "tools")
-                declare(child, member_namespace, param=f"{param}.tools[{index}]", loaded=loaded)
+                declare(child, member_namespace, param=f"{param}.tools[{index}]", loaded=loaded, target=target)
             return
         if kind not in ("function", "custom"):
             raise invalid(f"Unsupported Claude tool type: {kind}", "tools")
@@ -339,7 +379,7 @@ def project_responses(
             loaded.append(identity)
             if searchable:
                 declaration["defer_loading"] = True
-        declarations.append(declaration)
+        (declarations if target is None else target).append(declaration)
 
     raw_input = payload.get("input", [])
     if isinstance(raw_input, str):
@@ -351,13 +391,25 @@ def project_responses(
     raw_tools = payload.get("tools", [])
     if not isinstance(raw_tools, list):
         raise invalid("Tools must be an array", "tools")
-    # Responses Lite history carries tool declarations as additional_tools items.
-    raw_tools = collect_responses_tools(raw_tools, additional_tool_bundles(items))
+    # Responses Lite history carries tool declarations as additional_tools items. Client tools added
+    # after the conversation started are declared in place where the model accepts that, so adding a
+    # tool leaves the cached prompt before it unchanged.
+    model = str(payload.get("model", ""))
+    inline_from = first_conversation_index(items) if supports_inline_tools(model) else len(items)
+    raw_tools, added_tools = split_responses_tools(raw_tools, items, inline_from=inline_from)
     # Loaded tools stay deferred behind the search tool. A request without one (a tool-less
     # compaction) declares them as ordinary tools: Claude rejects a request whose tools are all deferred.
     searchable = any(isinstance(tool, dict) and tool.get("type") == "tool_search" for tool in raw_tools)
     for index, tool in enumerate(raw_tools):
         declare(tool, param=f"tools[{index}]")
+    inline_tools: dict[int, list[JsonValue]] = {}
+    for index, added in added_tools.items():
+        inline_tools[index] = []
+        for tool in added:
+            declare(tool, param=f"input[{index}].tools", target=inline_tools[index])
+    # Inline declarations that cannot stand in place join the top-level tools here.
+    top_level_end = len(declarations)
+    promoted: list[JsonValue] = []
     if searchable:
         declarations.append(_deferred_anchor())
     contract = code_mode_contract(tools)
@@ -378,9 +430,10 @@ def project_responses(
     # instruction extends the cached prefix instead of rewriting it from the first turn. Claude
     # accepts a system turn only right after a user turn and before an assistant turn or the end,
     # so each one waits for the next such boundary. Models without mid-conversation system turns
-    # receive it as a reminder closing the preceding user turn.
-    system_turns = supports_mid_system(str(payload.get("model", "")))
-    pending_system: list[JsonValue] = []
+    # receive it as a reminder closing the preceding user turn. A tool bundle's declarations wait
+    # the same way, as a system turn of their own.
+    system_turns = supports_mid_system(model)
+    pending_system: list[_PendingSystem] = []
     # Open tool calls by call_id, mapped to the index of their input item.
     pending: dict[str, int] = {}
     # Codex records input that arrives while a tool runs (a goal-status notice, steering) where it
@@ -394,25 +447,38 @@ def project_responses(
     def place_system() -> None:
         if not pending_system or not isinstance(messages[-1], dict) or messages[-1].get("role") != "user":
             return
-        if system_turns:
-            messages.append({"role": "system", "content": list(pending_system)})
-        else:
-            content = messages[-1]["content"]
-            assert isinstance(content, list)
-            content.extend(
-                [
-                    {"type": "text", "text": "<system-reminder>"},
-                    *pending_system,
-                    {"type": "text", "text": "</system-reminder>"},
-                ]
-            )
+        for turn in pending_system:
+            if turn.tools:
+                messages.append({"role": "system", "content": [_tool_addition(tool) for tool in turn.content]})
+            elif system_turns:
+                messages.append({"role": "system", "content": turn.content})
+            else:
+                content = messages[-1]["content"]
+                assert isinstance(content, list)
+                content.extend(
+                    [
+                        {"type": "text", "text": "<system-reminder>"},
+                        *turn.content,
+                        {"type": "text", "text": "</system-reminder>"},
+                    ]
+                )
         pending_system.clear()
+
+    def promote_called(content: list[JsonValue]) -> None:
+        """Declare at top level the waiting tools an assistant turn calls before their system turn can stand."""
+        called = {block.get("name") for block in content if isinstance(block, dict) and block.get("type") == "tool_use"}
+        for turn in pending_system:
+            if turn.tools:
+                promoted.extend(tool for tool in turn.content if _declared_name(tool) in called)
+                turn.content = [tool for tool in turn.content if _declared_name(tool) not in called]
+        pending_system[:] = [turn for turn in pending_system if turn.content]
 
     def append(role: str, content: list[JsonValue]) -> None:
         if role == "assistant":
             if held:
                 raise invalid("Tool results are required before the next assistant step", open_call_param())
             place_system()
+            promote_called(content)
         if messages and isinstance(messages[-1], dict) and messages[-1].get("role") == role:
             previous = messages[-1]["content"]
             assert isinstance(previous, list)
@@ -465,12 +531,24 @@ def project_responses(
             raise invalid("Invalid Responses input item")
         kind = item.get("type", "message")
         if kind == ADDITIONAL_TOOLS:
+            added = inline_tools.get(index)
+            if added:
+                if messages:
+                    pending_system.append(_PendingSystem(True, list(added)))
+                else:
+                    promoted.extend(added)
             continue
         if kind == "message":
             role = item.get("role")
             content = _content(item.get("content"))
             if role in ("system", "developer"):
-                (pending_system if messages else system).extend(content)
+                if not messages:
+                    system.extend(content)
+                elif content:
+                    if pending_system and not pending_system[-1].tools:
+                        pending_system[-1].content.extend(content)
+                    else:
+                        pending_system.append(_PendingSystem(False, content))
             elif isinstance(role, str) and role in ("user", "assistant"):
                 if not content:
                     # Codex replays empty messages; Claude rejects a message without content.
@@ -673,6 +751,8 @@ def project_responses(
         append("user", [{"type": "text", "text": "(continue)"}])
         logger.info("claude_continuation_projected request_id=%s reason=assistant_tail", get_request_id())
     place_system()
+    declarations[top_level_end:top_level_end] = promoted
+    declares_tools = bool(declarations) or any(inline_tools.values())
     search_declared = any(isinstance(t, dict) and t.get("type") == "web_search_20250305" for t in declarations)
     resumed = _resume_deferred_searches(messages, deferred, search_declared=search_declared)
     limit = payload.get("max_output_tokens", default_output_tokens(max_output_tokens))
@@ -695,7 +775,7 @@ def project_responses(
         body["tools"] = declarations
     choice = _tool_choice_directive(payload.get("tool_choice", "auto"))
     if choice in _TOOL_CHOICE_DIRECTIVES:
-        if declarations:
+        if declares_tools:
             body["tool_choice"] = {"type": "any" if choice == "required" else choice}
     elif isinstance(choice, dict):
         if choice.get("type") in ("web_search", "web_search_preview"):
@@ -713,7 +793,7 @@ def project_responses(
         body["tool_choice"] = {"type": "tool", "name": tools.wire_name(identity)}
     else:
         raise invalid("Unsupported tool choice", "tool_choice")
-    if payload.get("parallel_tool_calls") is False and declarations and choice != "none":
+    if payload.get("parallel_tool_calls") is False and declares_tools and choice != "none":
         # Anthropic's none choice has no parallelism control.
         selected = body["tool_choice"]
         assert isinstance(selected, dict)

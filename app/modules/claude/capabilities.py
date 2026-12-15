@@ -122,6 +122,15 @@ def supports_mid_system(model: str) -> bool:
     return _base_model(model) not in _LEGACY_SYSTEM_REMINDER_MODELS
 
 
+def supports_inline_tools(model: str) -> bool:
+    """Whether the model accepts tools declared in a mid-conversation ``system`` turn.
+
+    Claude Code sends the mid-conversation tool changes beta to every model taking a system turn
+    except Sonnet 5 (CLIProxyAPI 4f105a7, from captured Claude Code traffic).
+    """
+    return supports_mid_system(model) and _base_model(model) != "claude-sonnet-5"
+
+
 def uses_progress_display(model: str) -> bool:
     """Whether the model writes progress updates that ``display: "updates"`` returns as readable text."""
     return _base_model(model) in _PROGRESS_DISPLAY_MODELS

@@ -27,7 +27,14 @@ from app.modules.claude.credentials import ClaudeError
 from app.modules.claude.failover import SendBudget
 from app.modules.claude.identity import ClaudeIdentityChanged
 from app.modules.claude.profile import MID_SYSTEM_BETA, RequestProfile, recognize_native
-from app.modules.claude.protocol import ADVANCED_TOOL_USE_BETA, THINKING_DISPLAY_UPDATES_BETA, defers_tools
+from app.modules.claude.protocol import (
+    ADVANCED_TOOL_USE_BETA,
+    INLINE_TOOLS_BETA,
+    MID_CONVERSATION_TOOL_CHANGES_BETA,
+    THINKING_DISPLAY_UPDATES_BETA,
+    defers_tools,
+    inlines_tools,
+)
 from app.modules.claude.recovery import THINKING_BINDING_BETA, bind_replayed_thinking
 from app.modules.claude.repository import ClaudeRepository
 from app.modules.claude.request import cache_feature_betas, has_native_identity, project_request, unforce_tool_choice
@@ -298,6 +305,8 @@ class ClaudeDispatchPreparer:
             feature_betas.append("interleaved-thinking-2025-05-14")
         if defers_tools(projected.body):
             feature_betas.append(ADVANCED_TOOL_USE_BETA)
+        if inlines_tools(projected.body):
+            feature_betas.extend((MID_CONVERSATION_TOOL_CHANGES_BETA, INLINE_TOOLS_BETA))
         output = projected.body.get("output_config")
         if isinstance(output, dict):
             if "effort" in output:
