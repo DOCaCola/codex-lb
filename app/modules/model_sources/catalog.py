@@ -7,6 +7,7 @@ from app.core.openai.model_registry import (
     ReasoningLevel,
     UpstreamModel,
     get_model_registry,
+    is_codex_shell_command_model,
 )
 from app.core.types import JsonValue
 from app.core.utils.json_guards import is_json_list, is_json_mapping
@@ -48,7 +49,7 @@ def is_image_only_source_model(model: UpstreamModel) -> bool:
 
 
 def is_codex_backend_catalog_model(model: UpstreamModel) -> bool:
-    return model.supported_in_api or model.raw.get("shell_type") == "shell_command"
+    return model.supported_in_api or is_codex_shell_command_model(model)
 
 
 def native_redirect_targets() -> dict[str, UpstreamModel]:
@@ -335,6 +336,9 @@ def source_model_supported_tool_types(source: ModelSource, model: str) -> frozen
     tool types are dropped unless the model opts in via
     ``"supports_search_tool": true`` (web search) or lists the tool type in
     ``"experimental_supported_tools"`` in ``raw_metadata_json``.
+    A declared ``"multi_agent_version"`` also implies support for the
+    ``"namespace"`` collaboration tool.
+
     """
     entry = next(
         (candidate for candidate in source.models if candidate.model == model and candidate.is_enabled),
@@ -349,6 +353,10 @@ def source_model_supported_tool_types(source: ModelSource, model: str) -> frozen
     experimental = raw.get("experimental_supported_tools")
     if is_json_list(experimental):
         supported.update(item for item in experimental if isinstance(item, str))
+    multi_agent_version = raw.get("multi_agent_version")
+    if isinstance(multi_agent_version, str) and multi_agent_version.strip():
+        supported.add("namespace")
+
     return frozenset(supported)
 
 

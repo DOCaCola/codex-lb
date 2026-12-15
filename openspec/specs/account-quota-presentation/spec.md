@@ -2,15 +2,8 @@
 
 ## Purpose
 Governs how account quota windows are presented across the dashboard when an account does not fit the paid 5h/7d shape. Free accounts report a single monthly window, and rendering it as weekly produced wrong bars, trends, donut totals, and assigned-account badges. This capability keeps monthly-only accounts labelled as such, omits zero-credit accounts from window totals they cannot contribute to, and keeps quota refreshes visually stable.
+
 ## Requirements
-### Requirement: Free-account quota surfaces are monthly-only
-
-When an account's normalized quota model is monthly-only, account-facing quota surfaces SHALL present only the monthly window and MUST NOT render synthetic 5h or 7d bars for that account.
-
-#### Scenario: Account surfaces show only monthly quota
-- **WHEN** an account summary carries a normalized monthly quota window with no normalized 5h or 7d windows
-- **THEN** the account card, account list row, and account detail usage panel show a single `Monthly` quota bar
-- **AND** those surfaces do not render `5h` or `Weekly` bars for that account
 
 ### Requirement: Free-account overview quota hides 5h and 7d semantics
 
@@ -95,3 +88,41 @@ Account usage refresh SHALL explicitly request Reserve-capable usage telemetry. 
 - **THEN** it sends the Reserve capability header with the selected account's authentication
 - **AND** passive reset-credit queries do not opt in
 - **AND** mismatching upstream account/user identity does not update Reserve telemetry
+
+### Requirement: Monthly-only account quota surfaces
+
+When an account's normalized quota model is monthly-only, account-facing quota surfaces SHALL present only the monthly window and MUST NOT render synthetic 5h or 7d bars for that account.
+
+#### Scenario: Account surfaces show only monthly quota
+- **WHEN** an account summary carries a normalized monthly quota window with no normalized 5h or 7d windows
+- **THEN** the account card, account list row, and account detail usage panel show a single `Monthly` quota bar
+- **AND** those surfaces do not render `5h` or `Weekly` bars for that account
+
+### Requirement: Observed monthly quota is independent of plan capacity
+
+Poll and live ingestion MUST classify a lone 40320–46080 minute primary quota as monthly. Account summaries MUST show the observed duration and remaining percentage and leave unknown capacity null. Routing, recovery and presentation MUST use current observed monthly evidence independent of credit capacity.
+
+#### Scenario: Team monthly observation
+- **WHEN** a Team account reports a lone primary quota of 43200 or 43800 minutes with 96 percent used
+- **THEN** its summary exposes 4 percent monthly remaining and the observed duration
+- **AND** it exposes no synthetic primary or secondary quota and no invented monthly credits
+
+#### Scenario: Zero-duration secondary placeholder
+- **WHEN** a monthly primary observation includes a secondary window with zero duration
+- **THEN** it is normalized to monthly only
+
+#### Scenario: Paid plan upgrade
+- **WHEN** a paid account has a valid non-monthly sample more than the same-fetch margin after its monthly sample
+- **THEN** account presentation, routing and recovery use the newer quota and omit the stale monthly quota
+
+#### Scenario: Exhausted current monthly observation
+- **WHEN** a paid account's current monthly observation remains exhausted
+- **THEN** background recovery does not mark the account active based only on a primary sample
+
+#### Scenario: Older primary slot replaced by monthly
+- **WHEN** a monthly-only observation supersedes a primary row outside the same-fetch margin
+- **THEN** the older primary row no longer contributes to routing pressure
+
+#### Scenario: Ordinary and out-of-band windows
+- **WHEN** primary duration is 300, 10080, 40319 or 46081 minutes, or a positive-duration secondary exists
+- **THEN** monthly-only normalization does not replace those windows

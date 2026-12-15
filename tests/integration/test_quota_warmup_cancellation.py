@@ -26,7 +26,7 @@ async def test_cancelled_warmup_settles_known_usage(
     del db_setup
     finalization_started = asyncio.Event()
     allow_finalization = asyncio.Event()
-    settlements: list[tuple[str, str, str, int | None, int | None, int | None]] = []
+    settlements: list[tuple[str, str, str, int | None, int | None, int | None, int | None]] = []
 
     class FakeApiKeys:
         async def enforce_limits_for_request(
@@ -51,7 +51,7 @@ async def test_cancelled_warmup_settles_known_usage(
             service_tier: str | None = None,
             cost_microdollars: int | None = None,
         ) -> None:
-            del cache_write_input_tokens, service_tier, cost_microdollars
+            del service_tier, cost_microdollars
             finalization_started.set()
             await allow_finalization.wait()
             settlements.append(
@@ -62,6 +62,7 @@ async def test_cancelled_warmup_settles_known_usage(
                     input_tokens,
                     output_tokens,
                     cached_input_tokens,
+                    cache_write_input_tokens,
                 )
             )
 
@@ -73,6 +74,7 @@ async def test_cancelled_warmup_settles_known_usage(
             input_tokens: int | None = None,
             output_tokens: int | None = None,
             cached_input_tokens: int | None = None,
+            cache_write_input_tokens: int | None = None,
             service_tier: str | None = None,
         ) -> None:
             del service_tier
@@ -84,6 +86,7 @@ async def test_cancelled_warmup_settles_known_usage(
                     input_tokens,
                     output_tokens,
                     cached_input_tokens,
+                    cache_write_input_tokens,
                 )
             )
 
@@ -134,12 +137,14 @@ async def test_cancelled_warmup_settles_known_usage(
             account: Account,
             model: str,
             request_id: str,
+            route_trace=None,
         ) -> WarmupUsage:
             del self, account, model, request_id
             return WarmupUsage(
                 input_tokens=7,
                 output_tokens=3,
                 cached_input_tokens=2,
+                cache_write_input_tokens=5,
                 reasoning_tokens=1,
             )
 
@@ -170,6 +175,7 @@ async def test_cancelled_warmup_settles_known_usage(
                 7,
                 3,
                 2,
+                5,
             )
         ]
         refreshed = await repo.get_decision_fresh(decision.id)

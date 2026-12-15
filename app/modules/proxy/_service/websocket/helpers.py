@@ -24,6 +24,7 @@ from app.core.clients.proxy import (  # noqa: F401  # noqa: F401
     _as_image_fetch_session,
     _inline_content_images,
     _inline_input_image_urls,
+    _payload_uses_responses_lite,
     _retry_after_seconds_from_header,
     _safe_retry_after_header,
     _ws_transport_payload_budget_bytes,
@@ -288,11 +289,13 @@ from app.modules.proxy._service.support import (
     _WEBSOCKET_FULL_REPLAY_WAIT_POLL_SECONDS,  # noqa: F401
     _affinity_may_resolve_hard_owner,
     _clear_websocket_request_error_overrides,
+    _combined_account_neutral_refusal,
     _DeferredKeyedStreamHealthPenalty,
     _event_type_from_payload,
     _InputFingerprints,
     _request_body_account_neutral_refusal,
     _request_body_is_account_neutral_fresh_replay,
+    _split_account_neutrality_verdict,
     _websocket_request_can_replay_before_visible_output,
     _WebSocketContinuityAnchor,
     _WebSocketContinuityState,
@@ -359,7 +362,11 @@ from app.modules.proxy.http_bridge_forwarding import (
     OwnerForwardRelayFailure as OwnerForwardRelayFailure,
 )
 from app.modules.proxy.owner_quota_loss import OwnerQuotaLoss, owner_quota_loss_message
-from app.modules.proxy.replay_safety import owner_loss_failure_detail
+from app.modules.proxy.replay_safety import (
+    owner_loss_failure_detail,
+    project_responses_input_for_account_neutral_fresh_replay,
+    responses_input_suffix_retains_prior_output,
+)
 from app.modules.proxy.selection_errors import USAGE_LIMIT_REACHED
 
 
@@ -502,6 +509,22 @@ def _websocket_owner_switch_has_other_pending_requests(
     pending_requests: deque["_WebSocketRequestState"],
 ) -> bool:
     return any(pending is not request_state for pending in pending_requests)
+
+
+def _websocket_request_text_is_account_neutral_fresh_replay(request_text: str | None) -> bool:
+    if not isinstance(request_text, str):
+        return False
+    try:
+        payload = json.loads(request_text)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(payload, dict):
+        return False
+    return _websocket_payload_is_account_neutral_fresh_replay(payload)
+
+
+def _websocket_payload_is_account_neutral_fresh_replay(payload: dict[str, JsonValue]) -> bool:
+    return _combined_account_neutral_refusal(*_split_account_neutrality_verdict(payload)) is None
 
 
 def _bind_websocket_request_dispatch_owner(
@@ -649,7 +672,9 @@ def _install_fresh_replay_body(
     ``input_full_fingerprint``) are left as they are. Every path that retains
     a fresh body has already set them to the full client input that body
     carries, and the next turn's prefix match compares against the client's
-    raw input, not the sanitized upstream body.
+    raw input, not the sanitized upstream body. The fresh body carries no
+    anchor, so it restates its whole context unless the request names a
+    server-side conversation.
     """
     replay_required_account_id = request_state.replay_required_account_id or request_state.preferred_account_id
     turn_state_owner_account_id = (
@@ -665,6 +690,7 @@ def _install_fresh_replay_body(
     request_state.proxy_injected_previous_response_id = False
     request_state.fresh_upstream_request_is_retry_safe = False
     request_state.responses_lite_model = request_state.fresh_upstream_request_responses_lite_model
+    request_state.input_covers_anchor_context = not request_state.conversation_bound
     return fresh_request_text
 
 
@@ -721,19 +747,18 @@ def _websocket_affinity_may_resolve_hard_owner(affinity_policy: _AffinityPolicy)
 
 
 def _websocket_accepted_replay_may_exclude_account(request_state: "_WebSocketRequestState") -> bool:
-    """Return whether an accepted replay may exclude the account that accepted it.
+    """Return whether a pre-output replay may exclude the account that failed it.
 
-    The exclusion is what moves an account-neutral accepted replay to another
-    account (bridge parity). It is refused when a request-state pin requires
-    the owner (``_websocket_accepted_replay_can_switch_account``) and when the
-    request's affinity may resolve to a hard owner the state does not carry
+    The exclusion is what moves an account-neutral replay (accepted or
+    anchorless pre-created, including keyed requests whose health write waits
+    for settlement) to another account (bridge parity). It is refused when a
+    request-state pin requires the owner
+    (``_websocket_accepted_replay_can_switch_account``) and when the request's
+    affinity may resolve to a hard owner the state does not carry
     (``_websocket_affinity_may_resolve_hard_owner``). In both cases the replay
-    reconnects without an exclusion, as the created-only transport-close replay
-    did before accepted replays existed: sticky selection then re-resolves the
-    owner, or moves a soft row through the health penalty the failing account
-    receives. Only accepted lifecycles decide with this predicate; the
-    pre-created owner-switch branch keeps the pin-only predicate it already
-    used.
+    reconnects without an exclusion: sticky selection then re-resolves the
+    owner, or leaves the pre-created owner-switch branch to its pin-only
+    predicate.
     """
     if _websocket_affinity_may_resolve_hard_owner(request_state.affinity_policy):
         return False
@@ -750,7 +775,7 @@ async def _record_or_defer_websocket_accepted_replay_health(
 ) -> None:
     """Record the original attempt's account penalty, now or after settlement.
 
-    The accepted request keeps its API-key reservation open across the
+    Accepted and pre-created owner replays keep their API-key reservation open across the
     re-send, and account health must not be written while a reservation is
     unsettled (api-keys spec settlement-ordering invariant; bridge parity with
     ``_handle_or_defer_precreated_stream_health``). A keyed request queues the
@@ -779,7 +804,37 @@ def _prepare_websocket_request_state_for_account_switch(
         if not _request_body_is_account_neutral_fresh_replay(request_state, request_state.request_text):
             return None
         return request_state.request_text
-    return _install_verified_fresh_replay(request_state)
+    replay_text = _install_verified_fresh_replay(request_state)
+    if replay_text is not None:
+        return replay_text
+    stored_count = request_state.fresh_upstream_request_stored_input_count
+    if (
+        not (
+            request_state.proxy_injected_previous_response_id
+            and request_state.fresh_upstream_request_is_retry_safe
+            and request_state.fresh_upstream_request_text
+            and stored_count is not None
+        )
+        or request_state.file_required_preferred_account
+        or _websocket_affinity_may_resolve_hard_owner(request_state.affinity_policy)
+    ):
+        return None
+    try:
+        payload = json.loads(request_state.fresh_upstream_request_text)
+    except json.JSONDecodeError:
+        return None
+    # The size guard never slims a fresh body (an oversized one is not kept), so
+    # this text is the client's complete history after egress normalization.
+    if not isinstance(payload, dict) or not isinstance(payload.get("input"), list):
+        return None
+    projected = _project_websocket_full_resend_for_replay(payload, stored_count=stored_count)
+    if projected is None:
+        return None
+    return _install_fresh_replay_body(
+        request_state,
+        json.dumps(projected, ensure_ascii=True, separators=(",", ":")),
+        account_neutral=True,
+    )
 
 
 def _prepare_websocket_anchored_replay_body(request_state: "_WebSocketRequestState") -> str | None:
@@ -881,6 +936,33 @@ def _websocket_continuity_anchor_for_payload(
         stored_input_item_count=stored_count,
         upstream_connection_id=anchor_connection_id,
     )
+
+
+def _project_websocket_full_resend_for_replay(
+    payload: dict[str, JsonValue],
+    *,
+    stored_count: int,
+) -> dict[str, JsonValue] | None:
+    """Project a prefix-verified resend only if it retains the prior reply."""
+    if not isinstance(payload.get("input"), list):
+        return None
+    input_items = cast(list[JsonValue], payload["input"])
+    evidence = project_responses_input_for_account_neutral_fresh_replay(
+        input_items, stored_count=stored_count, preserve_developer_message_ids=True
+    )
+    if evidence is None or not responses_input_suffix_retains_prior_output(
+        evidence.input_items,
+        stored_count=evidence.stored_prefix_count,
+        canonical_lite_developer_index=evidence.canonical_lite_developer_index,
+    ):
+        return None
+    projection = project_responses_input_for_account_neutral_fresh_replay(input_items, stored_count=stored_count)
+    if projection is None:
+        return None
+    projected_payload = {**payload, "input": projection.input_items}
+    if not _websocket_payload_is_account_neutral_fresh_replay(projected_payload):
+        return None
+    return projected_payload
 
 
 _WEBSOCKET_TOOL_CALL_ITEM_TYPES_BY_OUTPUT_TYPE = {
@@ -1408,7 +1490,13 @@ def _prepare_websocket_request_state_for_auth_replay(
     request_state.awaiting_response_created = True
     request_state.response_id = None
     request_state.response_event_count = 0
-    _clear_websocket_request_error_overrides(request_state)
+    # Auth replay can exhaust the authorized pool. Keep the security error
+    # that initiated that retry so the missing-pool handler can return it.
+    if not (
+        request_state.require_security_work_authorized
+        and _facade()._is_security_work_authorization_required_error(request_state.error_code_override)
+    ):
+        _clear_websocket_request_error_overrides(request_state)
     return request_text
 
 

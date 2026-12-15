@@ -88,7 +88,7 @@ def test_should_refresh_after_interval():
 @pytest.mark.parametrize(
     ("status", "body", "code", "permanent", "account_status"),
     [
-        (401, {"error": {"code": "token_revoked", "message": "revoked"}}, "refresh_unauthorized", True, "reauth"),
+        (401, {"error": {"code": "token_revoked", "message": "revoked"}}, "token_revoked", True, "reauth"),
         (401, {}, "refresh_unauthorized", True, "reauth"),
         (401, {"error": {"code": "account_deactivated"}}, "account_deactivated", True, "deactivated"),
         (400, {"error": {"code": "refresh_token_reused"}}, "refresh_token_reused", True, "reauth"),

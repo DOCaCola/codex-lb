@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from dataclasses import dataclass
+from decimal import Decimal
 from fnmatch import fnmatchcase
 from typing import Iterable, Mapping
 
@@ -24,6 +25,9 @@ class ModelPrice:
     flex_input_per_1m: float | None = None
     flex_output_per_1m: float | None = None
     flex_cached_input_per_1m: float | None = None
+    ultrafast_input_per_1m: float | None = None
+    ultrafast_output_per_1m: float | None = None
+    ultrafast_cached_input_per_1m: float | None = None
     long_context_threshold_tokens: float | None = None
     long_context_input_per_1m: float | None = None
     long_context_output_per_1m: float | None = None
@@ -524,6 +528,10 @@ def _normalize_service_tier(service_tier: str | None) -> str | None:
     return stripped or None
 
 
+def _scale_rate(rate: float, multiplier: str | float) -> float:
+    return float(Decimal(str(rate)) * Decimal(str(multiplier)))
+
+
 def _effective_rates(
     usage: UsageTokens,
     price: ModelPrice,
@@ -595,10 +603,10 @@ def _effective_rates(
             )
             return price.priority_input_per_1m, priority_cached, price.priority_output_per_1m, priority_write
         if price.priority_multiplier is not None:
-            input_rate *= price.priority_multiplier
-            cached_rate *= price.priority_multiplier
-            output_rate *= price.priority_multiplier
-            write_rate *= price.priority_multiplier
+            input_rate = _scale_rate(input_rate, price.priority_multiplier)
+            cached_rate = _scale_rate(cached_rate, price.priority_multiplier)
+            output_rate = _scale_rate(output_rate, price.priority_multiplier)
+            write_rate = _scale_rate(write_rate, price.priority_multiplier)
             return input_rate, cached_rate, output_rate, write_rate
 
     if tier == "flex" and price.flex_input_per_1m is not None and price.flex_output_per_1m is not None:
@@ -609,10 +617,10 @@ def _effective_rates(
             price.flex_cache_write_input_per_1m if price.flex_cache_write_input_per_1m is not None else input_rate
         )
         if is_long_context and has_standard_long_context:
-            input_rate *= 2.0
-            cached_rate *= 2.0
-            output_rate *= 1.5
-            write_rate *= 2.0
+            input_rate = _scale_rate(input_rate, "2")
+            cached_rate = _scale_rate(cached_rate, "2")
+            output_rate = _scale_rate(output_rate, "1.5")
+            write_rate = _scale_rate(write_rate, "2")
         return input_rate, cached_rate, output_rate, write_rate
 
     if is_long_context and has_standard_long_context:
@@ -644,6 +652,40 @@ def calculate_cost_from_usage(
     return breakdown.total_usd
 
 
+def _cost_components_microdollars(
+    usage: UsageTokens,
+    price: ModelPrice,
+    *,
+    service_tier: str | None,
+) -> tuple[Decimal, Decimal, Decimal, Decimal] | None:
+    """Return exact (input, cached, cache-write, output) microdollars, or None when unpriced."""
+    rates = _effective_rates(usage, price, service_tier=service_tier)
+    if rates is None:
+        return None
+    input_rate, cached_rate, output_rate, write_rate = rates
+    writes = usage.cache_write_input_tokens
+    uncached_tokens = max(0.0, usage.input_tokens - usage.cached_input_tokens - writes)
+    # USD per million tokens equals microdollars per token.
+    input_cost = Decimal(str(uncached_tokens)) * Decimal(str(input_rate))
+    cached_cost = Decimal(str(usage.cached_input_tokens)) * Decimal(str(cached_rate))
+    write_cost = Decimal(str(writes)) * Decimal(str(write_rate))
+    output_cost = Decimal(str(max(0.0, usage.output_tokens))) * Decimal(str(output_rate))
+    return input_cost, cached_cost, write_cost, output_cost
+
+
+def calculate_cost_microdollars_from_usage(
+    usage: UsageTokens | ResponseUsage | None,
+    price: ModelPrice,
+    *,
+    service_tier: str | None = None,
+) -> int | None:
+    normalized = _normalize_usage(usage)
+    if normalized is None:
+        return None
+    components = _cost_components_microdollars(normalized, price, service_tier=service_tier)
+    return int(sum(components)) if components is not None else None
+
+
 def calculate_cost_breakdown_from_usage(
     usage: UsageTokens | ResponseUsage | None,
     price: ModelPrice,
@@ -654,22 +696,10 @@ def calculate_cost_breakdown_from_usage(
     normalized = _normalize_usage(usage)
     if not normalized:
         return None
-    writes = normalized.cache_write_input_tokens
-    billable_input = max(0.0, normalized.input_tokens - normalized.cached_input_tokens - writes)
-
-    rates = _effective_rates(
-        normalized,
-        price,
-        service_tier=service_tier,
-    )
-    if rates is None:
+    components = _cost_components_microdollars(normalized, price, service_tier=service_tier)
+    if components is None:
         return None
-    input_rate, cached_rate, output_rate, write_rate = rates
-
-    input_usd = (billable_input / 1_000_000) * input_rate
-    cached_input_usd = (normalized.cached_input_tokens / 1_000_000) * cached_rate
-    cache_write_usd = (writes / 1_000_000) * write_rate
-    output_usd = (normalized.output_tokens / 1_000_000) * output_rate
+    input_usd, cached_input_usd, cache_write_usd, output_usd = (float(cost / 1_000_000) for cost in components)
 
     if precision is not None:
         input_usd = round(input_usd, precision)

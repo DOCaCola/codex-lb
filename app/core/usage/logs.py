@@ -204,6 +204,7 @@ def cost_breakdown_from_log(log: RequestLogLike, *, precision: int | None = None
                         input_tokens=float(input_tokens or 0),
                         output_tokens=float(output_tokens),
                         cached_input_tokens=float(cached_tokens or 0),
+                        cache_write_input_tokens=float(log.cache_creation_tokens or 0),
                     ),
                     price,
                     service_tier=log.service_tier,

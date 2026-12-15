@@ -230,7 +230,7 @@ export function AutomationsSettingsSection() {
     return index;
   }, [accountsQuery.data]);
   const automationModels = useMemo(
-    () => models.filter((entry) => !entry.sourceOnly),
+    () => models.filter((entry) => !entry.sourceOnly && !entry.apiUnsupported),
     [models],
   );
 

@@ -477,6 +477,7 @@ class _FakeApiKeysRepository(ApiKeysRepositoryProtocol):
         output_tokens: int | None,
         cached_input_tokens: int | None,
         cost_microdollars: int | None,
+        cache_write_input_tokens: int | None = None,
     ) -> None:
         reservation = self._reservations.get(reservation_id)
         if reservation is None:
@@ -2254,8 +2255,8 @@ async def test_record_usage_cost_limit_uses_flex_service_tier_pricing() -> None:
 @pytest.mark.parametrize(
     ("model", "budget_tokens", "expected_reserved_microdollars", "expected_final_microdollars"),
     [
-        ("gpt-6-astra", 8_192, 491_519, 52_000_000),
-        ("gpt-6-astra-2026-09-04", 8_192, 491_519, 52_000_000),
+        ("gpt-6-astra", 8_192, 491_520, 52_000_000),
+        ("gpt-6-astra-2026-09-04", 8_192, 491_520, 52_000_000),
         ("gpt-5.6", 8_192, 286_720, 31_000_000),
         ("gpt-5.6-sol-snapshot", 8_192, 286_720, 31_000_000),
         ("gpt-5.6-terra-snapshot", 8_192, 114_688, 12_400_000),

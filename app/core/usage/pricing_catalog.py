@@ -11,6 +11,7 @@ import logging
 import math
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 
 import aiohttp
@@ -42,7 +43,7 @@ def _rates(data: dict[str, JsonValue], names: dict[str, str], scale: float = 1.0
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
             raise ValueError(f"Invalid price field: {source}")
-        scaled = float(value) * scale
+        scaled = float(Decimal(str(value)) * Decimal(str(scale)))
         if not math.isfinite(scaled):
             raise ValueError(f"Invalid scaled price: {source}")
         result[target] = scaled
@@ -125,15 +126,50 @@ def parse_models_dev(payload: JsonValue) -> dict[str, ModelPrice]:
                     mode = _object(raw_mode)
                     tier_name = _object(_object(mode.get("provider")).get("body")).get("service_tier")
                     if tier_name in _SERVICE_TIERS:
-                        values.update(
-                            _rates(_object(mode.get("cost")), {k: f"{tier_name}_{v}" for k, v in names.items()})
-                        )
+                        mode_cost = _object(mode.get("cost"))
+                        mode_values = _rates(mode_cost, {k: f"{tier_name}_{v}" for k, v in names.items()})
+                        if tier_name == "ultrafast":
+                            try:
+                                mode_values.update(_ultrafast_context_tier_rates(mode_cost, values, mode_values, names))
+                            except (ValueError, OverflowError):
+                                logger.debug("Ignoring unsupported ultrafast context tiers for %s", model)
+                                continue
+                        values.update(mode_values)
                 result[model.lower()] = _price(values)
             except (ValueError, OverflowError):
                 logger.debug("Ignoring unsupported models.dev price for %s", model)
     if not result:
         raise ValueError("models.dev supplied no valid OpenAI prices")
     return result
+
+
+def _ultrafast_context_tier_rates(
+    mode_cost: dict[str, JsonValue],
+    base_values: dict[str, float],
+    mode_values: dict[str, float],
+    names: dict[str, str],
+) -> dict[str, float]:
+    """Ultrafast long-context prices; their threshold must equal the model's base context threshold."""
+    mode_tiers = mode_cost.get("tiers", [])
+    if not isinstance(mode_tiers, list) or len(mode_tiers) > 1:
+        raise ValueError("Unsupported mode context tiers")
+    if not mode_tiers:
+        return {}
+    mode_tier = _object(mode_tiers[0])
+    descriptor = _object(mode_tier.get("tier"))
+    threshold = base_values.get("long_context_threshold_tokens")
+    if (
+        descriptor.get("type") != "context"
+        or threshold is None
+        or threshold <= 0
+        or descriptor.get("size") != threshold
+    ):
+        raise ValueError("Mode context threshold differs from base")
+    tier_values = _rates(mode_tier, {k: f"ultrafast_long_context_{v}" for k, v in names.items()})
+    if not {"ultrafast_long_context_input_per_1m", "ultrafast_long_context_output_per_1m"} <= tier_values.keys():
+        raise ValueError("Incomplete mode context tier prices")
+    _price({**base_values, **mode_values, **tier_values})
+    return tier_values
 
 
 def parse_models_dev_names(payload: JsonValue) -> dict[str, str]:

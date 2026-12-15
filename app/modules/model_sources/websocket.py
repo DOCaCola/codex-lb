@@ -123,7 +123,23 @@ async def handle_source_frame(
             model_redirect=model_resolution.redirect,
         )
     )
-    if selected is None and disabled is None:
+    selection = selected or disabled
+    if selection is None:
+        return False
+    source, _ = selection
+    previous_response_id = payload.get("previous_response_id")
+    if (
+        source.kind not in api._STATELESS_ADAPTER_KINDS
+        and await api._recorded_subscription_continuity_owner(
+            websocket.headers,
+            previous_response_id=previous_response_id if isinstance(previous_response_id, str) else None,
+            api_key=api_key,
+            service=service,
+        )
+        is not None
+    ):
+        # A turn recorded on a subscription account stays on the native socket,
+        # as the HTTP source route keeps it on that account.
         return False
 
     async def send(event: dict[str, JsonValue]) -> None:

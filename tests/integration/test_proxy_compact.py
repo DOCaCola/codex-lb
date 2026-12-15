@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
+from collections.abc import Collection
 from dataclasses import replace
 from datetime import timedelta, timezone
 from types import SimpleNamespace
@@ -23,8 +25,9 @@ from app.core.openai.model_registry import get_model_registry
 from app.core.openai.models import CompactResponsePayload, OpenAIResponsePayload
 from app.core.openai.requests import ResponsesCompactRequest
 from app.core.utils.time import utcnow
-from app.db.models import Account, AccountStatus, StickySessionKind
+from app.db.models import Account, AccountStatus, ApiKeyUsageReservation, StickySessionKind
 from app.db.session import SessionLocal
+from app.dependencies import get_proxy_service_for_app
 from app.modules.api_keys.repository import ApiKeysRepository
 from app.modules.api_keys.service import ApiKeyCreateData, ApiKeysService
 from app.modules.proxy.account_cache import get_account_selection_cache
@@ -33,6 +36,410 @@ from app.modules.usage.repository import AdditionalUsageRepository, UsageReposit
 from tests.integration.compact_test_helpers import _make_auth_json
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.mark.asyncio
+async def test_proxy_compact_forwarded_bridge_settlement_failure_releases_reservation(
+    async_client,
+    app_instance,
+    monkeypatch,
+):
+    """A forwarded native compaction turn whose API-key settlement fails still
+    releases the held quota.
+
+    Native compaction turns are forwarded upstream as ordinary streaming
+    `/responses` turns, so the owner settles them like any streamed turn: the
+    completed checkpoint has already reached the client when settlement runs,
+    and the failed settlement releases the reservation instead of rewriting
+    the stream."""
+    from app.core.config.settings import get_settings
+    from app.core.openai.requests import ResponsesCompactRequest, ResponsesRequest
+    from app.db.models import ApiKeyUsageReservation
+    from app.modules.api_keys.service import ApiKeyUsageReservationData
+    from app.modules.proxy.api_key_usage import estimate_api_key_request_usage
+    from app.modules.proxy.http_bridge_forwarding import HTTPBridgeForwardContext, build_owner_forward_headers
+
+    email = "compact-forwarded-settlement-failure@example.com"
+    raw_account_id = "acc_compact_forwarded_settlement_failure"
+    auth_json = _make_auth_json(raw_account_id, email)
+    response = await async_client.post(
+        "/api/accounts/import",
+        files={"auth_json": ("auth.json", json.dumps(auth_json), "application/json")},
+    )
+    assert response.status_code == 200
+
+    settings_resp = await async_client.put(
+        "/api/settings",
+        json={
+            "stickyThreadsEnabled": False,
+            "preferEarlierResetAccounts": False,
+            "totpRequiredOnLogin": False,
+            "apiKeyAuthEnabled": True,
+        },
+    )
+    assert settings_resp.status_code == 200
+
+    create = await async_client.post(
+        "/api/api-keys/",
+        json={
+            "name": "compact-forwarded-settlement-failure-key",
+            "limits": [{"limitType": "total_tokens", "limitWindow": "weekly", "maxValue": 1_000_000}],
+        },
+    )
+    assert create.status_code == 200
+    key_id = create.json()["id"]
+    key = create.json()["key"]
+
+    compact_model = ResponsesCompactRequest.model_validate({"model": "gpt-5.1", "instructions": "hi", "input": []})
+    async with SessionLocal() as session:
+        api_keys_service = ApiKeysService(ApiKeysRepository(session))
+        reservation = await api_keys_service.enforce_limits_for_request(
+            key_id,
+            request_model=compact_model.model,
+            request_service_tier=None,
+            request_usage_budget=estimate_api_key_request_usage(compact_model),
+        )
+        assert reservation is not None
+    async with SessionLocal() as session:
+        row = await session.get(ApiKeyUsageReservation, reservation.reservation_id)
+        assert row is not None
+        assert row.status == "reserved"
+
+    forwarded_payload = ResponsesRequest.model_validate(
+        {
+            "model": compact_model.model,
+            "instructions": "hi",
+            "input": [{"role": "user", "content": "hello"}, {"type": "compaction_trigger"}],
+            "stream": True,
+        }
+    )
+    context = HTTPBridgeForwardContext(
+        origin_instance="origin-instance",
+        target_instance=get_settings().http_responses_session_bridge_instance_id,
+        codex_session_affinity=True,
+        downstream_turn_state=None,
+        reservation=ApiKeyUsageReservationData(
+            reservation_id=reservation.reservation_id,
+            key_id=key_id,
+            model=compact_model.model,
+        ),
+    )
+    headers = build_owner_forward_headers(
+        headers={"authorization": f"Bearer {key}"},
+        payload=forwarded_payload,
+        context=context,
+    )
+
+    stream_calls: list[str | None] = []
+
+    async def fake_stream(
+        payload, request_headers, access_token, account_id, base_url=None, raise_for_status=False, **kwargs
+    ):
+        del payload, request_headers, access_token, base_url, raise_for_status, kwargs
+        stream_calls.append(account_id)
+        item = {
+            "id": "cmp_forwarded_settlement_failure",
+            "type": "compaction",
+            "encrypted_content": "enc_forwarded_settlement_failure",
+        }
+        response_id = "resp_forwarded_settlement_failure"
+        yield (
+            "data: "
+            + json.dumps({"type": "response.created", "response": {"id": response_id, "status": "in_progress"}})
+            + "\n\n"
+        )
+        yield "data: " + json.dumps({"type": "response.output_item.done", "output_index": 0, "item": item}) + "\n\n"
+        yield (
+            "data: "
+            + json.dumps(
+                {
+                    "type": "response.completed",
+                    "response": {
+                        "id": response_id,
+                        "object": "response",
+                        "status": "completed",
+                        "output": [],
+                        "usage": {"input_tokens": 7, "output_tokens": 3, "total_tokens": 10},
+                    },
+                }
+            )
+            + "\n\n"
+        )
+
+    finalize_attempts: list[str] = []
+
+    async def fail_finalize(self, reservation_id: str, **kwargs: object) -> None:
+        del self, kwargs
+        finalize_attempts.append(reservation_id)
+        raise RuntimeError("compact settlement persistence failed")
+
+    handle_stream_error = AsyncMock(return_value={"failure_class": "upstream"})
+    monkeypatch.setattr(proxy_module, "core_stream_responses", fake_stream)
+    monkeypatch.setattr(ApiKeysService, "finalize_usage_reservation", fail_finalize)
+    monkeypatch.setattr(proxy_module.ProxyService, "_handle_stream_error", handle_stream_error)
+
+    response = await async_client.post(
+        "/internal/bridge/responses",
+        json=forwarded_payload.model_dump_for_forwarding(),
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    assert "text/event-stream" in response.headers.get("content-type", "")
+    assert "response.completed" in response.text
+    assert "response.failed" not in response.text
+    assert stream_calls == [raw_account_id]
+    assert await get_proxy_service_for_app(app_instance).drain_persistence_tasks(timeout_seconds=1)
+    assert finalize_attempts == [reservation.reservation_id]
+    handle_stream_error.assert_not_awaited()
+
+    async with SessionLocal() as session:
+        row = await session.get(ApiKeyUsageReservation, reservation.reservation_id)
+        assert row is not None
+        assert row.status == "released"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/backend-api/codex/responses/compact", "/v1/responses/compact"])
+@pytest.mark.parametrize("release_failures", [0, 1, 2, 3])
+async def test_proxy_compact_owner_miss_releases_api_key_reservation(
+    async_client, app_instance, monkeypatch, path, release_failures
+):
+    """An external compact owner miss settles the real API-key reservation."""
+    for raw_account_id, email in (
+        ("acc_compact_owner_miss_a", "compact-owner-miss-a@example.com"),
+        ("acc_compact_owner_miss_b", "compact-owner-miss-b@example.com"),
+    ):
+        response = await async_client.post(
+            "/api/accounts/import",
+            files={"auth_json": ("auth.json", json.dumps(_make_auth_json(raw_account_id, email)), "application/json")},
+        )
+        assert response.status_code == 200
+
+    settings_response = await async_client.put(
+        "/api/settings",
+        json={
+            "stickyThreadsEnabled": False,
+            "preferEarlierResetAccounts": False,
+            "totpRequiredOnLogin": False,
+            "apiKeyAuthEnabled": True,
+        },
+    )
+    assert settings_response.status_code == 200
+    created = await async_client.post(
+        "/api/api-keys/",
+        json={
+            "name": "compact-owner-miss-key",
+            "limits": [{"limitType": "total_tokens", "limitWindow": "weekly", "maxValue": 1_000_000}],
+        },
+    )
+    assert created.status_code == 200
+    key_id = created.json()["id"]
+    key = created.json()["key"]
+
+    owner_lookup = AsyncMock(return_value=None)
+    monkeypatch.setattr(proxy_module.ProxyService, "_resolve_websocket_previous_response_owner", owner_lookup)
+
+    async def fail_selection_candidates(
+        self: proxy_module.LoadBalancer, *, account_ids: Collection[str] | None = None
+    ) -> tuple[Account, ...]:
+        del self, account_ids
+        raise RuntimeError("selection database unavailable")
+
+    monkeypatch.setattr(proxy_module.LoadBalancer, "list_continuity_owner_candidates", fail_selection_candidates)
+
+    release = ApiKeysService.release_usage_reservation
+    release_attempts = 0
+    reservation_attempts: dict[str, int] = {}
+    released = asyncio.Event()
+
+    async def fail_then_release(self, reservation_id):
+        nonlocal release_attempts
+        release_attempts += 1
+        reservation_attempts[reservation_id] = reservation_attempts.get(reservation_id, 0) + 1
+        if reservation_attempts[reservation_id] <= release_failures:
+            raise OSError("reservation database temporarily unavailable")
+        await release(self, reservation_id)
+        released.set()
+
+    monkeypatch.setattr(ApiKeysService, "release_usage_reservation", fail_then_release)
+
+    request_count = 8 if release_failures >= 2 else 1
+    for _ in range(request_count):
+        response = await async_client.post(
+            path,
+            headers={"Authorization": f"Bearer {key}"},
+            json={
+                "model": "gpt-5.1",
+                "instructions": "continue",
+                "input": [],
+                "previous_response_id": "resp_compact_owner_miss",
+            },
+        )
+
+        assert response.status_code == 502, response.text
+        error = response.json()["error"]
+        if release_failures >= 2:
+            assert error["code"] == "usage_settlement_failed"
+            assert error["message"] == "Compact API key usage could not be settled"
+        else:
+            assert error["code"] == "previous_response_owner_unavailable"
+            assert error["message"] == "Previous response owner account is unavailable; retry later."
+    if release_failures < 2:
+        await asyncio.wait_for(released.wait(), timeout=2)
+    else:
+        assert not released.is_set()
+    assert release_attempts == request_count * min(release_failures + 1, 2)
+    service = get_proxy_service_for_app(app_instance)
+    assert await service.drain_persistence_tasks(timeout_seconds=1)
+    assert not any(
+        task.get_name().startswith("proxy-release_compact_api_key_reservation")
+        for task in service._background_cleanup_tasks
+    )
+    assert owner_lookup.await_count == request_count
+
+    async with SessionLocal() as session:
+        reservation_result = await session.execute(
+            select(ApiKeyUsageReservation).where(ApiKeyUsageReservation.api_key_id == key_id)
+        )
+        reservations = reservation_result.scalars().all()
+        assert len(reservations) == request_count
+        assert all(row.status == ("reserved" if release_failures >= 2 else "released") for row in reservations)
+
+        limits = await ApiKeysRepository(session).get_limits_by_key(key_id)
+        assert len(limits) == 1
+        if release_failures >= 2:
+            assert limits[0].current_value > 0
+            repository = ApiKeysRepository(session)
+            assert await repository.release_stale_usage_reservations(cutoff=utcnow() - timedelta(hours=6)) == 0
+            for row in reservations:
+                row.updated_at = utcnow() - timedelta(hours=7)
+            await session.commit()
+            assert (
+                await repository.release_stale_usage_reservations(cutoff=utcnow() - timedelta(hours=6)) == request_count
+            )
+            assert await repository.release_stale_usage_reservations(cutoff=utcnow() - timedelta(hours=6)) == 0
+            for row in reservations:
+                await session.refresh(row)
+            await session.refresh(limits[0])
+            assert all(row.status == "released" for row in reservations)
+        assert limits[0].current_value == 0
+
+
+@pytest.mark.asyncio
+async def test_proxy_compact_blank_turn_state_blocks_sole_candidate_fallback(async_client, monkeypatch):
+    raw_account_id = "acc_compact_blank_turn_state"
+    email = "compact-blank-turn-state@example.com"
+    response = await async_client.post(
+        "/api/accounts/import",
+        files={"auth_json": ("auth.json", json.dumps(_make_auth_json(raw_account_id, email)), "application/json")},
+    )
+    assert response.status_code == 200
+
+    compact_calls: list[str | None] = []
+
+    async def fake_compact(payload, headers, access_token, account_id):
+        del payload, headers, access_token
+        compact_calls.append(account_id)
+        return CompactResponsePayload.model_validate(
+            {
+                "object": "response.compaction",
+                "model": "gpt-5.1",
+                "output": [],
+            }
+        )
+
+    previous_owner_lookup = AsyncMock(return_value=None)
+    turn_state_owner_lookup = AsyncMock(return_value=None)
+    monkeypatch.setattr(proxy_module, "core_compact_responses", fake_compact)
+    monkeypatch.setattr(
+        proxy_module.ProxyService,
+        "_resolve_websocket_previous_response_owner",
+        previous_owner_lookup,
+    )
+    monkeypatch.setattr(
+        proxy_module.ProxyService,
+        "_resolve_compact_turn_state_owner",
+        turn_state_owner_lookup,
+    )
+
+    response = await async_client.post(
+        "/backend-api/codex/responses/compact",
+        headers={"x-codex-turn-state": ""},
+        json={
+            "model": "gpt-5.1",
+            "instructions": "continue",
+            "input": [],
+            "previous_response_id": "resp_compact_blank_turn_state",
+        },
+    )
+
+    assert response.status_code == 502, response.text
+    assert response.json()["error"]["code"] == "previous_response_owner_unavailable"
+    assert compact_calls == []
+    previous_owner_lookup.assert_awaited_once()
+    turn_state_owner_lookup.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "turn_state",
+    [
+        "turn_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "http_turn_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    ],
+    ids=["client-turn-shape", "client-http-turn-shape"],
+)
+async def test_proxy_compact_unregistered_synthetic_turn_state_without_previous_response_uses_sole_candidate(
+    async_client,
+    monkeypatch,
+    turn_state: str,
+):
+    raw_account_id = "acc_compact_unregistered_turn_without_previous"
+    email = "compact-unregistered-turn-without-previous@example.com"
+    response = await async_client.post(
+        "/api/accounts/import",
+        files={"auth_json": ("auth.json", json.dumps(_make_auth_json(raw_account_id, email)), "application/json")},
+    )
+    assert response.status_code == 200
+
+    compact_calls: list[str | None] = []
+
+    async def fake_compact(payload, headers, access_token, account_id):
+        del payload, headers, access_token
+        compact_calls.append(account_id)
+        return CompactResponsePayload.model_validate(
+            {
+                "object": "response.compaction",
+                "model": "gpt-5.1",
+                "output": [],
+            }
+        )
+
+    turn_state_owner_lookup = AsyncMock(return_value=None)
+    monkeypatch.setattr(proxy_module, "core_compact_responses", fake_compact)
+    monkeypatch.setattr(
+        proxy_module.ProxyService,
+        "_resolve_compact_turn_state_owner",
+        turn_state_owner_lookup,
+    )
+
+    response = await async_client.post(
+        "/backend-api/codex/responses/compact",
+        headers={"x-codex-turn-state": turn_state},
+        json={
+            "model": "gpt-5.1",
+            "instructions": "continue",
+            "input": [],
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["object"] == "response.compaction"
+    assert compact_calls == [raw_account_id]
+    turn_state_owner_lookup.assert_awaited_once()
+    assert turn_state_owner_lookup.await_args is not None
+    assert turn_state_owner_lookup.await_args.kwargs["fail_on_missing"] is False
 
 
 class _JsonResponse:
@@ -1560,6 +1967,126 @@ async def test_proxy_compact_preflight_permanent_refresh_settles_reservation(asy
 
 
 @pytest.mark.asyncio
+async def test_proxy_compact_forwarded_bridge_budget_failure_after_acknowledgement_releases_reservation(
+    async_client,
+    monkeypatch,
+):
+    """A forwarded native compaction turn that runs out of budget is released
+    by the receiver.
+
+    Native compaction turns are forwarded upstream as ordinary streaming
+    ``/responses`` turns. The receiver acknowledges the signed forward with its
+    event stream before the budget check, so cleanup ownership has passed to
+    it: the budget failure is reported in the stream and the receiver releases
+    the origin's reservation, as for any other forwarded streamed turn.
+    """
+    from app.core.config.settings import get_settings
+    from app.core.openai.requests import ResponsesCompactRequest, ResponsesRequest
+    from app.db.models import ApiKeyUsageReservation
+    from app.modules.api_keys.service import ApiKeysService, ApiKeyUsageReservationData
+    from app.modules.proxy.api_key_usage import estimate_api_key_request_usage
+    from app.modules.proxy.http_bridge_forwarding import HTTPBridgeForwardContext, build_owner_forward_headers
+
+    # Import an account so the compact selection loop has a healthy candidate.
+    email = "compact-forwarded-budget@example.com"
+    raw_account_id = "acc_compact_forwarded_budget"
+    auth_json = _make_auth_json(raw_account_id, email)
+    response = await async_client.post(
+        "/api/accounts/import",
+        files={"auth_json": ("auth.json", json.dumps(auth_json), "application/json")},
+    )
+    assert response.status_code == 200
+
+    # Enable API-key auth so the owner instance validates the forwarded key and
+    # compact_responses receives a non-None api_key (otherwise the settle no-ops
+    # and there is no reservation to leak).
+    settings_resp = await async_client.put(
+        "/api/settings",
+        json={
+            "stickyThreadsEnabled": False,
+            "preferEarlierResetAccounts": False,
+            "totpRequiredOnLogin": False,
+            "apiKeyAuthEnabled": True,
+        },
+    )
+    assert settings_resp.status_code == 200
+
+    create = await async_client.post(
+        "/api/api-keys/",
+        json={
+            "name": "compact-forwarded-budget-key",
+            "limits": [{"limitType": "total_tokens", "limitWindow": "weekly", "maxValue": 1_000_000}],
+        },
+    )
+    assert create.status_code == 200
+    key_id = create.json()["id"]
+    key = create.json()["key"]
+
+    # Reproduce the origin instance's reservation: _enforce_request_limits creates
+    # a real "reserved" ApiKeyUsageReservation row that the forward carries by id.
+    compact_model = ResponsesCompactRequest.model_validate({"model": "gpt-5.1", "instructions": "hi", "input": []})
+    async with SessionLocal() as session:
+        api_keys_service = ApiKeysService(ApiKeysRepository(session))
+        reservation = await api_keys_service.enforce_limits_for_request(
+            key_id,
+            request_model=compact_model.model,
+            request_service_tier=None,
+            request_usage_budget=estimate_api_key_request_usage(compact_model),
+        )
+        assert reservation is not None
+    async with SessionLocal() as session:
+        row = await session.get(ApiKeyUsageReservation, reservation.reservation_id)
+        assert row is not None
+        assert row.status == "reserved"
+
+    # Build the signed forward the origin would send to this (owner) instance: a
+    # ResponsesRequest whose input ends with a compaction_trigger (so the owner
+    # extracts the compact payload), targeting this instance, carrying the
+    # reservation override (owns_reservation=false on the owner).
+    forwarded_payload = ResponsesRequest.model_validate(
+        {
+            "model": "gpt-5.1",
+            "instructions": "hi",
+            "input": [{"role": "user", "content": "hello"}, {"type": "compaction_trigger"}],
+            "stream": True,
+        }
+    )
+    context = HTTPBridgeForwardContext(
+        origin_instance="origin-instance",
+        target_instance=get_settings().http_responses_session_bridge_instance_id,
+        codex_session_affinity=True,
+        downstream_turn_state=None,
+        reservation=ApiKeyUsageReservationData(
+            reservation_id=reservation.reservation_id,
+            key_id=key_id,
+            model=compact_model.model,
+        ),
+    )
+    headers = build_owner_forward_headers(
+        headers={"authorization": f"Bearer {key}"},
+        payload=forwarded_payload,
+        context=context,
+    )
+
+    # Keep selection healthy; trip the first compact-local budget check.
+    monkeypatch.setattr(proxy_module.ProxyService, "_remaining_budget_seconds", lambda self, deadline: 0.0)
+
+    response = await async_client.post(
+        "/internal/bridge/responses",
+        json=forwarded_payload.model_dump_for_forwarding(),
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    assert "upstream_request_timeout" in response.text
+
+    async with SessionLocal() as session:
+        row = await session.get(ApiKeyUsageReservation, reservation.reservation_id)
+        assert row is not None
+        assert row.status == "released"
+
+
+@pytest.mark.asyncio
 async def test_proxy_compact_retryable_transport_failure_retries_same_contract_only(async_client, monkeypatch):
     email = "compact-safe-retry@example.com"
     raw_account_id = "acc_compact_safe_retry"
@@ -2083,3 +2610,142 @@ async def test_proxy_compact_pinned_owner_with_additional_turn_state_pin_records
     assert calls == []
     assert "blocked_reason=additional_owner_pins" in caplog.text
     assert "continuity_fail_closed surface=compact reason=owner_account_unavailable" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("abandon_lease", [False, True], ids=["complete", "abandoned"])
+async def test_proxy_compact_lease_keeps_its_ttl_when_dashboard_lowers_lease_ttl(
+    async_client, monkeypatch, abandon_lease
+):
+    """Lowering the TTL must not reclaim a compact slot before its 900 s deadline."""
+    import asyncio
+    import time
+
+    from app.core.config.settings_cache import get_settings_cache
+    from app.dependencies import get_proxy_service_for_app
+    from app.modules.proxy._load_balancer.types import AccountConcurrencyCaps
+    from app.modules.proxy.load_balancer import effective_routing_tunables
+    from tests.simulation.virtual_time import VirtualClock, VirtualScheduler
+
+    email = "compact-lease-ttl-change@example.com"
+    raw_account_id = "acc_compact_lease_ttl_change"
+    response = await async_client.post(
+        "/api/accounts/import",
+        files={"auth_json": ("auth.json", json.dumps(_make_auth_json(raw_account_id, email)), "application/json")},
+    )
+    assert response.status_code == 200
+    account_id = generate_unique_account_id(raw_account_id, email)
+
+    service = get_proxy_service_for_app(async_client._transport.app)
+    clock = VirtualClock(epoch_value=time.time())
+    scheduler = VirtualScheduler(clock)
+    balancer = service._load_balancer
+    monkeypatch.setattr(service, "_clock", clock)
+    monkeypatch.setattr(service, "_scheduler", scheduler)
+    monkeypatch.setattr(balancer, "_clock", clock)
+
+    release_lease = balancer.release_account_lease
+    abandoned_lease = None
+
+    async def abandon_on_cleanup(lease):
+        nonlocal abandoned_lease
+        if lease is not None:
+            abandoned_lease = lease
+
+    if abandon_lease:
+        monkeypatch.setattr(balancer, "release_account_lease", abandon_on_cleanup)
+
+    started = asyncio.Event()
+    release_upstream = asyncio.Event()
+
+    async def paused_compact(payload, headers, access_token, upstream_account_id):
+        del payload, headers, access_token, upstream_account_id
+        started.set()
+        await release_upstream.wait()
+        return CompactResponsePayload.model_validate({"object": "response.compaction", "output": []})
+
+    monkeypatch.setattr(proxy_module, "core_compact_responses", paused_compact)
+
+    compact_task = asyncio.create_task(
+        async_client.post(
+            "/backend-api/codex/responses/compact",
+            json={"model": "gpt-5.1", "instructions": "hi", "input": []},
+        )
+    )
+    extra_lease = None
+    try:
+        # Real timeouts only catch a hung test; scheduler.advance drives product time.
+        await asyncio.wait_for(started.wait(), timeout=10)
+        assert (await service._load_balancer.account_pressure_snapshot(account_id))[0] == 1
+
+        lowered = await async_client.put("/api/settings", json={"proxyAccountLeaseTtlSeconds": 600})
+        assert lowered.status_code == 200, lowered.text
+
+        snapshot = effective_routing_tunables(await get_settings_cache().get())
+        assert snapshot.lease_ttl_seconds == 600.0
+
+        await scheduler.advance(700.0)
+        assert not compact_task.done()
+        caps = AccountConcurrencyCaps(response_create_limit=1, stream_limit=0)
+        extra_lease = await balancer.acquire_account_lease(
+            account_id, kind="response_create", concurrency_caps=caps, routing_tunables=snapshot
+        )
+        assert extra_lease is None, "in-flight compact lease was stale-reclaimed under the lowered TTL"
+
+        if abandon_lease:
+            await scheduler.advance(199.0)
+            timed_out = await asyncio.wait_for(asyncio.shield(compact_task), timeout=10)
+            assert timed_out.status_code == 502
+            assert timed_out.json()["error"]["code"] == "upstream_request_timeout"
+            assert abandoned_lease is not None
+            extra_lease = await balancer.acquire_account_lease(
+                account_id, kind="response_create", concurrency_caps=caps, routing_tunables=snapshot
+            )
+            assert extra_lease is None, "abandoned lease lost protection before the request deadline"
+
+            await scheduler.advance(1.0)
+            extra_lease = await balancer.acquire_account_lease(
+                account_id, kind="response_create", concurrency_caps=caps, routing_tunables=snapshot
+            )
+            assert extra_lease is not None, "abandoned lease was not reclaimed at the request deadline"
+    finally:
+        await release_lease(extra_lease)
+        release_upstream.set()
+        completed = await asyncio.wait_for(compact_task, timeout=10)
+        await release_lease(abandoned_lease)
+
+    assert completed.status_code == (502 if abandon_lease else 200)
+    assert (await service._load_balancer.account_pressure_snapshot(account_id))[0] == 0
+
+
+@pytest.mark.asyncio
+async def test_proxy_compact_handed_off_lease_released_when_token_decrypt_fails(async_client, monkeypatch):
+    """A decrypt failure before the upstream call must still release the compact lease."""
+    from app.dependencies import get_proxy_service_for_app
+
+    email = "compact-decrypt-fail@example.com"
+    raw_account_id = "acc_compact_decrypt_fail"
+    response = await async_client.post(
+        "/api/accounts/import",
+        files={"auth_json": ("auth.json", json.dumps(_make_auth_json(raw_account_id, email)), "application/json")},
+    )
+    assert response.status_code == 200
+    account_id = generate_unique_account_id(raw_account_id, email)
+
+    service = get_proxy_service_for_app(async_client._transport.app)
+    compact = AsyncMock()
+    monkeypatch.setattr(proxy_module, "core_compact_responses", compact)
+
+    def fail_decrypt(_encrypted: bytes) -> str:
+        raise RuntimeError("decrypt failed")
+
+    monkeypatch.setattr(service._encryptor, "decrypt", fail_decrypt)
+
+    with pytest.raises(RuntimeError, match="decrypt failed"):
+        await async_client.post(
+            "/backend-api/codex/responses/compact",
+            json={"model": "gpt-5.1", "instructions": "hi", "input": []},
+        )
+
+    compact.assert_not_awaited()
+    assert (await service._load_balancer.account_pressure_snapshot(account_id))[0] == 0

@@ -15,12 +15,28 @@ from app.core.usage.pricing import (
     UsageTokens,
     calculate_cost_breakdown_from_usage,
     calculate_cost_from_usage,
+    calculate_cost_microdollars_from_usage,
     calculate_costs,
     get_pricing_for_model,
     resolve_model_alias,
 )
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.parametrize("model", ["gpt-6-astra", "gpt-6-astra-2026-09-01"])
+@pytest.mark.parametrize(
+    ("input_tokens", "cached_tokens", "expected"),
+    [(100000, 0, 9.0), (272000, 20000, 18.24), (272001, 20000, 34.98012)],
+)
+def test_astra_ultrafast_cost_uses_published_token_rates(model, input_tokens, cached_tokens, expected):
+    resolved = get_pricing_for_model(model)
+    assert resolved is not None
+    usage = UsageTokens(input_tokens, 10000, cached_tokens)
+
+    cost = calculate_cost_from_usage(usage, resolved[1], service_tier=" UltraFast ")
+
+    assert cost == pytest.approx(expected)
 
 
 def test_resolve_model_alias_longest_match():
@@ -30,6 +46,49 @@ def test_resolve_model_alias_longest_match():
         "gpt-5.1-codex-max*": "gpt-5.1-codex-max",
     }
     assert resolve_model_alias("gpt-5.1-codex-max-2025", aliases) == "gpt-5.1-codex-max"
+
+
+@pytest.mark.parametrize(
+    "price,usage,expected",
+    [
+        (ModelPrice(0.6, 1.2, 0.06), UsageTokens(5, 2, 3), 3),
+        (ModelPrice(0.9999999999999999, 0), UsageTokens(1, 0), 0),
+        (ModelPrice(1.0, 0), UsageTokens(1, 0), 1),
+        (ModelPrice(1.0, 0), None, None),
+        (ModelPrice(1.0, 1.0), UsageTokens(-1, -5, -4), 0),
+        (ModelPrice(1.0, 1.0, 0.5), UsageTokens(3, -1, 5), 1),
+    ],
+)
+def test_microdollar_cost_preserves_fractional_truncation(price, usage, expected):
+    assert calculate_cost_microdollars_from_usage(usage, price) == expected
+
+
+def test_microdollar_cost_flex_long_context_fallback_avoids_float_truncation():
+    price = ModelPrice(
+        input_per_1m=1.0,
+        output_per_1m=0.036,
+        flex_input_per_1m=0.5,
+        flex_output_per_1m=0.018,
+        long_context_threshold_tokens=272_000,
+        long_context_input_per_1m=2.0,
+        long_context_output_per_1m=0.054,
+    )
+    usage = UsageTokens(input_tokens=272_001, output_tokens=7_000)
+
+    assert calculate_cost_microdollars_from_usage(usage, price, service_tier="flex") == 272_190
+
+
+@pytest.mark.parametrize("service_tier", ["priority", "fast"])
+def test_microdollar_cost_priority_multiplier_avoids_float_truncation(service_tier: str):
+    price = ModelPrice(
+        input_per_1m=0.2,
+        cached_input_per_1m=0.02,
+        output_per_1m=0.4,
+        priority_multiplier=1.4,
+    )
+    usage = UsageTokens(input_tokens=1_000, output_tokens=1_000, cached_input_tokens=500)
+
+    assert calculate_cost_microdollars_from_usage(usage, price, service_tier=service_tier) == 714
 
 
 def test_get_pricing_for_model_alias():
@@ -217,12 +276,11 @@ def test_missing_write_price_preserves_input_charge():
     assert calculate_cost_from_usage(usage, ModelPrice(10, 50, 1)) == pytest.approx(0.87)
 
 
+@pytest.mark.parametrize("field", ["cached_tokens", "cache_write_tokens"])
 @pytest.mark.parametrize("value", [True, "100", "invalid"])
-def test_cache_write_count_uses_strict_usage_contract(value):
+def test_cache_write_count_uses_strict_usage_contract(field, value):
     with pytest.raises(ValidationError):
-        ResponseUsage.model_validate(
-            {"input_tokens": 100, "output_tokens": 1, "input_tokens_details": {"cache_write_tokens": value}}
-        )
+        ResponseUsage.model_validate({"input_tokens": 100, "output_tokens": 1, "input_tokens_details": {field: value}})
 
 
 def _native_log(**overrides):

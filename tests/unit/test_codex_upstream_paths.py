@@ -1923,8 +1923,13 @@ async def test_routed_stream_tolerates_response_without_release(route: ResolvedU
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    # Every case serializes the body exactly once: the compressed HTTP body
+    # needs its bytes, and the trace reuses them. Transport sizing uses the
+    # exact allocation-free estimator instead of serializing the payload
+    # (PR #2792 CodeRabbit follow-up); the upstream-body hash assertion below
+    # still proves the transport decision is unchanged.
     ("transport", "trace_payload", "image_generation", "expected_preparation_dumps"),
-    [("http", False, False, 1), ("http", True, False, 1), ("auto", False, False, 2), ("auto", False, True, 1)],
+    [("http", False, False, 1), ("http", True, False, 1), ("auto", False, False, 1), ("auto", False, True, 1)],
     ids=["no-payload-consumer", "raw-payload-trace", "auto-size-budget", "auto-image-generation"],
 )
 async def test_stream_responses_python_http_prepares_only_consumed_json(

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import hashlib
 import hmac
 import json
+import re
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
 from typing import cast
@@ -15,21 +18,37 @@ from app.core.clients.proxy import (
     _SSE_SEPARATOR_OVERLAP,
     ProxyResponseError,
     _find_sse_separator,
+    _retry_after_seconds_from_header,
+    _safe_retry_after_header,
     filter_inbound_headers,
 )
 from app.core.clock import REAL_CLOCK, REAL_SCHEDULER, Clock, Scheduler
 from app.core.config.dashboard_overrides import with_dashboard_overrides
 from app.core.config.settings import get_settings
 from app.core.crypto import get_or_create_key
-from app.core.errors import OpenAIErrorEnvelope, openai_error, response_failed_event
+from app.core.errors import (
+    SYNTHETIC_TRANSPORT_FAILURE_CODES,
+    OpenAIErrorEnvelope,
+    TransportRetryExhaustedSse,
+    openai_error,
+    response_failed_event,
+)
+from app.core.openai.parsing import classify_event_type
 from app.core.openai.requests import ResponsesRequest, extract_input_file_ids
 from app.core.types import JsonObject
 from app.core.usage.request_operation import RequestOperation
-from app.core.utils.json_guards import is_json_mapping
+from app.core.utils.json_guards import is_json_dict, is_json_mapping
 from app.core.utils.request_id import get_request_id
-from app.core.utils.sse import format_sse_event
+from app.core.utils.sse import (
+    format_sse_event,
+    parse_sse_data_json,
+    parse_sse_field,
+    split_sse_lines,
+    sse_event_type_from_block,
+)
 from app.modules.api_keys.service import ApiKeyUsageReservationData
 from app.modules.proxy._service.http_bridge.helpers import _http_bridge_request_budget_seconds
+from app.modules.proxy.affinity import _CODEX_SELECTION_KEY_PREFIX
 
 # HTTP-only and hop-by-hop headers that must not be forwarded through the
 # internal bridge. These headers are either illegal in WebSocket handshakes or
@@ -54,6 +73,7 @@ _OWNER_FORWARD_SKIP_AUTO_HEADERS = frozenset({aiohttp.hdrs.ACCEPT, aiohttp.hdrs.
 _LEGACY_SIGNATURE_DELIMITER = "|"
 
 HTTP_BRIDGE_INTERNAL_FORWARD_PATH = "/internal/bridge/responses"
+HTTP_BRIDGE_FRAMED_SSE_MEDIA_TYPE = "application/vnd.codex-lb.owner-relay+sse"
 HTTP_BRIDGE_FORWARDED_HEADER = "x-codex-bridge-forwarded"
 HTTP_BRIDGE_ORIGIN_INSTANCE_HEADER = "x-codex-bridge-origin-instance"
 HTTP_BRIDGE_TARGET_INSTANCE_HEADER = "x-codex-bridge-target-instance"
@@ -61,8 +81,18 @@ HTTP_BRIDGE_CODEX_AFFINITY_HEADER = "x-codex-bridge-codex-session-affinity"
 HTTP_BRIDGE_RESERVATION_ID_HEADER = "x-codex-bridge-reservation-id"
 HTTP_BRIDGE_RESERVATION_KEY_ID_HEADER = "x-codex-bridge-reservation-key-id"
 HTTP_BRIDGE_RESERVATION_MODEL_HEADER = "x-codex-bridge-reservation-model"
+HTTP_BRIDGE_TURN_STATE_SYNTHESIZED_HEADER = "x-codex-bridge-turn-state-synthesized"
+HTTP_BRIDGE_TURN_STATE_PROVENANCE_SIGNATURE_HEADER = "x-codex-bridge-turn-state-provenance-signature-v1"
 HTTP_BRIDGE_AFFINITY_KIND_HEADER = "x-codex-bridge-affinity-kind"
 HTTP_BRIDGE_AFFINITY_KEY_HEADER = "x-codex-bridge-affinity-key"
+# The proxy's own thread selection key starts with a line feed (the
+# header-impossible namespace in ``affinity._CODEX_SELECTION_KEY_PREFIX``), so
+# it cannot travel in ``x-codex-bridge-affinity-key`` (#2655). Such a key is
+# carried here instead, as the padded URL-safe Base64 of its UTF-8 bytes. Every
+# other key keeps the plain header, byte for byte as before, and the text of a
+# plain key (``b64:`` included) has no special meaning. Signatures always cover
+# the decoded key.
+HTTP_BRIDGE_AFFINITY_KEY_B64_HEADER = "x-codex-bridge-affinity-key-b64"
 HTTP_BRIDGE_FILE_OWNER_HEADER = "x-codex-bridge-file-owner"
 HTTP_BRIDGE_ORIGINAL_UNANCHORED_HEADER = "x-codex-bridge-original-unanchored"
 HTTP_BRIDGE_SIGNATURE_VERSION_HEADER = "x-codex-bridge-signature-version"
@@ -100,6 +130,7 @@ class HTTPBridgeForwardContext:
     target_instance: str
     codex_session_affinity: bool
     downstream_turn_state: str | None
+    downstream_turn_state_synthesized: bool = False
     original_request_unanchored: bool = False
     original_affinity_kind: str | None = None
     original_affinity_key: str | None = None
@@ -114,6 +145,7 @@ class HTTPBridgeForwardContext:
 @dataclass(frozen=True, slots=True)
 class HTTPBridgeForwardedRequest:
     context: HTTPBridgeForwardContext
+    authenticated_body: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +165,148 @@ class _OwnerForwardStreamTimeoutError(Exception):
 @dataclass(frozen=True, slots=True)
 class OwnerForwardRelayFailure(Exception):
     event_block: str
+
+
+_RELAY_TERMINAL_TYPES = frozenset({"response.completed", "response.failed", "response.incomplete", "error"})
+
+
+def _data_only_relay_terminal_type(data_lines: list[str]) -> str | None:
+    data = "\n".join(data_lines)
+    stripped = data.strip()
+    if not stripped or stripped == "[DONE]":
+        return None
+    try:
+        payload = json.loads(data)
+    except ValueError:
+        return None
+    if not is_json_dict(payload):
+        return None
+    payload_type = classify_event_type(payload)
+    return payload_type if payload_type in _RELAY_TERMINAL_TYPES else None
+
+
+def _relay_terminal_event_type(block: str) -> str | None:
+    """Extract a terminal type only from an inner SSE event that can dispatch."""
+    event_type = sse_event_type_from_block(block)
+    if event_type is not None and event_type != "message":
+        return event_type if event_type in _RELAY_TERMINAL_TYPES else None
+    event_type = None
+    data_lines: list[str] = []
+    # The final split element is either an unfinished line or the empty
+    # remainder after a terminator. Neither is a terminated blank line.
+    for line in split_sse_lines(block)[:-1]:
+        if not line:
+            if data_lines:
+                if event_type in _RELAY_TERMINAL_TYPES:
+                    return event_type
+                if event_type is None or event_type == "message":
+                    data_terminal_type = _data_only_relay_terminal_type(data_lines)
+                    if data_terminal_type is not None:
+                        return data_terminal_type
+            event_type = None
+            data_lines.clear()
+            continue
+        field, value = parse_sse_field(line)
+        if field == "event":
+            event_type = value or None
+        elif field == "data":
+            data_lines.append(value)
+    return None
+
+
+def encode_owner_relay_frame(block: str) -> str:
+    envelope: JsonObject = {"block": block, "transport_retry_exhausted": isinstance(block, TransportRetryExhaustedSse)}
+    event_type = _relay_terminal_event_type(block)
+    if event_type is not None:
+        envelope["type"] = event_type
+    return format_sse_event(envelope)
+
+
+def _validate_relay_retry_exhaustion(event_type: str | None, payload: JsonObject | None) -> None:
+    if event_type != "response.failed" or payload is None or payload.get("type") != event_type:
+        raise ValueError("Invalid owner relay frame")
+    response = payload.get("response")
+    error = response.get("error") if is_json_mapping(response) else None
+    if not is_json_mapping(error):
+        raise ValueError("Invalid owner relay frame")
+    code, message = error.get("code"), error.get("message")
+    if not isinstance(code, str) or code not in SYNTHETIC_TRANSPORT_FAILURE_CODES:
+        raise ValueError("Invalid owner relay frame")
+    if not isinstance(message, str) or not message:
+        raise ValueError("Invalid owner relay frame")
+
+
+def _decode_owner_relay_frame(frame: str) -> str:
+    event_line = None
+    if frame.startswith("event: "):
+        event_line, separator, frame = frame.partition("\n")
+        if not separator:
+            raise ValueError("Invalid owner relay frame")
+    if not frame.startswith("data: ") or not frame.endswith("\n\n"):
+        raise ValueError("Invalid owner relay frame")
+    try:
+        envelope = json.loads(frame[6:-2])
+    except (ValueError, TypeError) as exc:
+        raise ValueError("Invalid owner relay frame") from exc
+    if (
+        not isinstance(envelope, dict)
+        or set(envelope) not in ({"block", "transport_retry_exhausted"}, {"block", "transport_retry_exhausted", "type"})
+        or not isinstance(envelope["block"], str)
+        or not isinstance(envelope["transport_retry_exhausted"], bool)
+    ):
+        raise ValueError("Invalid owner relay frame")
+    block = envelope["block"]
+    event_type = envelope.get("type")
+    if event_type is not None:
+        if (
+            not isinstance(event_type, str)
+            or event_type not in _RELAY_TERMINAL_TYPES
+            or event_line != f"event: {event_type}"
+            or _relay_terminal_event_type(block) != event_type
+        ):
+            raise ValueError("Invalid owner relay frame")
+    elif event_line is not None or "type" in envelope:
+        raise ValueError("Invalid owner relay frame")
+    if envelope["transport_retry_exhausted"]:
+        _validate_relay_retry_exhaustion(event_type, parse_sse_data_json(block))
+        return TransportRetryExhaustedSse(block)
+    return block
+
+
+_THREAD_AFFINITY_KIND = "thread_header"
+_THREAD_SELECTION_KEY_PATTERN = re.compile(
+    re.escape(_CODEX_SELECTION_KEY_PREFIX) + r":thread_header:(?:thread_only|process_thread):[0-9a-f]{64}"
+)
+
+
+def _is_thread_selection_affinity(kind: str | None, key: str | None) -> bool:
+    """Return whether this is the proxy's own thread key, the only key sent encoded."""
+
+    if kind != _THREAD_AFFINITY_KIND or key is None:
+        return False
+    return _THREAD_SELECTION_KEY_PATTERN.fullmatch(key) is not None
+
+
+def _encode_thread_selection_key(key: str) -> str:
+    return base64.urlsafe_b64encode(key.encode("utf-8")).decode("ascii")
+
+
+_URL_SAFE_BASE64_PATTERN = re.compile(r"(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-]{2}==|[A-Za-z0-9_-]{3}=)?")
+
+
+def _decode_thread_selection_key(value: str) -> str | None:
+    """Decode the encoded header strictly: canonical padded URL-safe Base64 of UTF-8 text."""
+
+    if not value or _URL_SAFE_BASE64_PATTERN.fullmatch(value) is None:
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(value.encode("ascii"))
+        key = raw.decode("utf-8")
+    except (binascii.Error, ValueError):
+        return None
+    if base64.urlsafe_b64encode(raw).decode("ascii") != value:
+        return None
+    return key
 
 
 def _bridge_header_name_has_illegal_control_char(name: str) -> bool:
@@ -163,12 +337,16 @@ def _reject_illegal_bridge_header_value(name: str, value: str | None) -> None:
 
 
 def _validate_bridge_forward_context_headers(context: HTTPBridgeForwardContext) -> None:
+    affinity_key = context.original_affinity_key
+    if _is_thread_selection_affinity(context.original_affinity_kind, affinity_key):
+        # Sent encoded in HTTP_BRIDGE_AFFINITY_KEY_B64_HEADER, never raw.
+        affinity_key = None
     for name, value in (
         (HTTP_BRIDGE_ORIGIN_INSTANCE_HEADER, context.origin_instance),
         (HTTP_BRIDGE_TARGET_INSTANCE_HEADER, context.target_instance),
         ("x-codex-turn-state", context.downstream_turn_state),
         (HTTP_BRIDGE_AFFINITY_KIND_HEADER, context.original_affinity_kind),
-        (HTTP_BRIDGE_AFFINITY_KEY_HEADER, context.original_affinity_key),
+        (HTTP_BRIDGE_AFFINITY_KEY_HEADER, affinity_key),
         (HTTP_BRIDGE_FILE_OWNER_HEADER, context.file_owner_account_id),
         (HTTP_BRIDGE_CLIENT_IP_HEADER, context.client_ip),
     ):
@@ -210,10 +388,13 @@ class HTTPBridgeOwnerClient:
             request_url = f"{owner_endpoint}{HTTP_BRIDGE_INTERNAL_FORWARD_PATH}"
             request_payload = payload.model_dump_for_forwarding()
             request_headers = build_owner_forward_headers(headers=headers, payload=payload, context=context)
+            request_headers = {key: value for key, value in request_headers.items() if key.lower() != "accept"}
+            request_headers[aiohttp.hdrs.ACCEPT] = HTTP_BRIDGE_FRAMED_SSE_MEDIA_TYPE
             request_context = session.post(
                 request_url,
                 json=request_payload,
                 headers=request_headers,
+                allow_redirects=False,
                 skip_auto_headers=_OWNER_FORWARD_SKIP_AUTO_HEADERS,
             )
             # I/O begins when __aenter__ is awaited. Cancellation after that
@@ -229,7 +410,16 @@ class HTTPBridgeOwnerClient:
                             # The receiver contract never transfers cleanup on a
                             # non-200 response, so the origin may safely release.
                             on_response_rejected()
+                        if 300 <= response.status < 400:
+                            raise ProxyResponseError(
+                                502,
+                                openai_error("bridge_owner_unreachable", "HTTP bridge owner returned a redirect"),
+                                failure_phase="owner_forward_status",
+                                failure_detail="owner_forward_redirect",
+                                upstream_status_code=response.status,
+                            )
                         payload_text = await response.text()
+                        retry_after_header = _safe_retry_after_header(response.headers)
                         raise ProxyResponseError(
                             response.status,
                             _owner_forward_error_payload(status_code=response.status, payload_text=payload_text),
@@ -245,9 +435,15 @@ class HTTPBridgeOwnerClient:
                             local_pre_dispatch_refusal=_bool_header(
                                 response.headers.get(HTTP_BRIDGE_LOCAL_PRE_DISPATCH_REFUSAL_HEADER)
                             ),
+                            # The retry delay is also only in the owner's
+                            # headers, so the origin can send it on (issue #2388).
+                            retry_after_seconds=_retry_after_seconds_from_header(retry_after_header),
+                            retry_after_header=retry_after_header,
                         )
                     if on_response_ready is not None:
                         on_response_ready()
+                    content_type = response.headers.get(aiohttp.hdrs.CONTENT_TYPE, "")
+                    framed = content_type.split(";", 1)[0].strip().lower() == HTTP_BRIDGE_FRAMED_SSE_MEDIA_TYPE
                     yielded_event = False
                     try:
                         async for event_block in _iter_sse_event_blocks(
@@ -258,8 +454,9 @@ class HTTPBridgeOwnerClient:
                             scheduler=scheduler,
                             clock=clock,
                         ):
+                            decoded_block = _decode_owner_relay_frame(event_block) if framed else event_block
                             yielded_event = True
-                            yield event_block
+                            yield decoded_block
                     except _OwnerForwardStreamTimeoutError as exc:
                         raise OwnerForwardRelayFailure(
                             format_sse_event(
@@ -270,6 +467,17 @@ class HTTPBridgeOwnerClient:
                                 )
                             )
                         )
+                    except ValueError as exc:
+                        if not framed:
+                            raise
+                        # Frame validation and UTF-8 decoding both raise ValueError.
+                        raise ProxyResponseError(
+                            503,
+                            openai_error("bridge_owner_unreachable", "HTTP bridge owner request failed"),
+                            failure_phase="owner_forward",
+                            failure_detail="relay_decode",
+                            failure_exception_type=type(exc).__name__,
+                        ) from exc
                     if not yielded_event:
                         yield format_sse_event(
                             response_failed_event(
@@ -349,7 +557,10 @@ def build_owner_forward_headers(
         forwarded[HTTP_BRIDGE_ORIGINAL_UNANCHORED_HEADER] = "1"
     if context.original_affinity_kind and context.original_affinity_key:
         forwarded[HTTP_BRIDGE_AFFINITY_KIND_HEADER] = context.original_affinity_kind
-        forwarded[HTTP_BRIDGE_AFFINITY_KEY_HEADER] = context.original_affinity_key
+        if _is_thread_selection_affinity(context.original_affinity_kind, context.original_affinity_key):
+            forwarded[HTTP_BRIDGE_AFFINITY_KEY_B64_HEADER] = _encode_thread_selection_key(context.original_affinity_key)
+        else:
+            forwarded[HTTP_BRIDGE_AFFINITY_KEY_HEADER] = context.original_affinity_key
     if context.file_owner_account_id:
         # This proof is accepted only with the full-context signature below;
         # the legacy primary signature intentionally remains byte-compatible.
@@ -384,13 +595,18 @@ def build_owner_forward_headers(
     # Additive tamper-proofing signature bound to the exact posted forwarding
     # body; covers the full authenticated context (including the unanchored /
     # signature-version domain) so it cannot be replayed against a different
-    # forward.
-    forwarded[HTTP_BRIDGE_SIGNATURE_V2_HEADER] = _bridge_forward_tools_bound_signature(
+    # forward. Its wire bytes stay byte-compatible with pre-provenance owners.
+    tools_bound_signature = _bridge_forward_tools_bound_signature(
         payload=payload,
         context=context,
         signature_version=signature_version,
     )
-    return forwarded
+    forwarded[HTTP_BRIDGE_SIGNATURE_V2_HEADER] = tools_bound_signature
+    return _with_bridge_turn_state_provenance(
+        forwarded,
+        context=context,
+        authenticated_body_signature=tools_bound_signature,
+    )
 
 
 def parse_forwarded_request(
@@ -427,6 +643,9 @@ def parse_forwarded_request(
         return None, _invalid_bridge_forward_signature_error()
     signature_version = _optional_header(headers.get(HTTP_BRIDGE_SIGNATURE_VERSION_HEADER))
     original_unanchored_value = _optional_header(headers.get(HTTP_BRIDGE_ORIGINAL_UNANCHORED_HEADER))
+    turn_state_synthesized_value = _optional_header(headers.get(HTTP_BRIDGE_TURN_STATE_SYNTHESIZED_HEADER))
+    if turn_state_synthesized_value not in {None, "0", "1"}:
+        return None, _invalid_bridge_forward_signature_error()
     if signature_version == _HTTP_BRIDGE_SIGNATURE_VERSION_V2:
         if original_unanchored_value not in {"0", "1"}:
             return None, _invalid_bridge_forward_signature_error()
@@ -435,14 +654,19 @@ def parse_forwarded_request(
         original_request_unanchored = False
     else:
         return None, _invalid_bridge_forward_signature_error()
+    original_affinity_kind = _optional_header(headers.get(HTTP_BRIDGE_AFFINITY_KIND_HEADER))
+    original_affinity_key, affinity_key_error = _forwarded_affinity_key(headers, affinity_kind=original_affinity_kind)
+    if affinity_key_error is not None:
+        return None, affinity_key_error
     context = HTTPBridgeForwardContext(
         origin_instance=headers.get(HTTP_BRIDGE_ORIGIN_INSTANCE_HEADER, "").strip() or "unknown",
         target_instance=target_instance,
         codex_session_affinity=_bool_header(headers.get(HTTP_BRIDGE_CODEX_AFFINITY_HEADER)),
         downstream_turn_state=_optional_header(headers.get("x-codex-turn-state")),
+        downstream_turn_state_synthesized=turn_state_synthesized_value == "1",
         original_request_unanchored=original_request_unanchored,
-        original_affinity_kind=_optional_header(headers.get(HTTP_BRIDGE_AFFINITY_KIND_HEADER)),
-        original_affinity_key=_optional_header(headers.get(HTTP_BRIDGE_AFFINITY_KEY_HEADER)),
+        original_affinity_kind=original_affinity_kind,
+        original_affinity_key=original_affinity_key,
         file_owner_account_id=_optional_header(headers.get(HTTP_BRIDGE_FILE_OWNER_HEADER)),
         client_ip=client_ip,
         request_operation=request_operation,
@@ -469,8 +693,12 @@ def parse_forwarded_request(
             signature_version=signature_version,
         ),
     )
-    if tools_bound_valid:
-        return HTTPBridgeForwardedRequest(context=context), None
+    if tools_bound_valid or context.downstream_turn_state_synthesized:
+        return _authenticated_bridge_forward_result(
+            headers=headers,
+            context=context,
+            authenticated_body_signature=tools_bound_signature if tools_bound_valid else None,
+        )
     if (
         context.request_operation is not None
         or context.requested_model is not None
@@ -478,9 +706,11 @@ def parse_forwarded_request(
         or extract_input_file_ids(payload.input)
     ):
         # The rolling-upgrade primary signature does not bind the additive
-        # file-owner proof. Never allow a stripped/forged proof to downgrade to
-        # it (nor an unauthenticated operation label). File references cannot
-        # fall back after a stripped proof made the owner value look absent.
+        # file-owner proof, the request operation label or the requested
+        # model. Never allow a stripped or
+        # forged proof to downgrade to it, and never allow payloads with file
+        # references to fall back after a stripped proof made the owner value
+        # look absent.
         return None, _invalid_bridge_forward_signature_error()
     # ROLLOUT SHIM (#1203, remove with HTTP_BRIDGE_SIGNATURE_V2_HEADER
     # follow-up): fall back to the primary signature (#1169's versioned /
@@ -522,6 +752,34 @@ def parse_forwarded_request(
     if not signature_valid:
         return None, _invalid_bridge_forward_signature_error()
     return HTTPBridgeForwardedRequest(context=context), None
+
+
+def _forwarded_affinity_key(
+    headers: Mapping[str, str],
+    *,
+    affinity_kind: str | None,
+) -> tuple[str | None, ProxyResponseError | None]:
+    encoded = headers.get(HTTP_BRIDGE_AFFINITY_KEY_B64_HEADER)
+    if encoded is None:
+        return _optional_header(headers.get(HTTP_BRIDGE_AFFINITY_KEY_HEADER)), None
+    if headers.get(HTTP_BRIDGE_AFFINITY_KEY_HEADER) is not None:
+        return None, _invalid_bridge_forward_affinity_key_error()
+    # The decoded key keeps its leading line feed: it is never stripped.
+    key = _decode_thread_selection_key(encoded.strip())
+    if key is None or not _is_thread_selection_affinity(affinity_kind, key):
+        return None, _invalid_bridge_forward_affinity_key_error()
+    return key, None
+
+
+def _invalid_bridge_forward_affinity_key_error() -> ProxyResponseError:
+    return ProxyResponseError(
+        400,
+        openai_error(
+            "bridge_forward_invalid",
+            "Internal bridge forward affinity key is invalid",
+            error_type="invalid_request_error",
+        ),
+    )
 
 
 def _invalid_bridge_forward_signature_error() -> ProxyResponseError:
@@ -682,6 +940,77 @@ def _bridge_forward_body_digest(payload_dump: JsonObject) -> str:
     return hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
 
 
+def _with_bridge_turn_state_provenance(
+    forwarded: dict[str, str],
+    *,
+    context: HTTPBridgeForwardContext,
+    authenticated_body_signature: str,
+) -> dict[str, str]:
+    """Bind synthesized-state privilege to the emitted tools-bound body proof."""
+
+    if not context.downstream_turn_state_synthesized:
+        return forwarded
+    forwarded[HTTP_BRIDGE_TURN_STATE_SYNTHESIZED_HEADER] = "1"
+    forwarded[HTTP_BRIDGE_TURN_STATE_PROVENANCE_SIGNATURE_HEADER] = _bridge_forward_turn_state_provenance_signature(
+        context=context,
+        authenticated_body_signature=authenticated_body_signature,
+    )
+    return forwarded
+
+
+def _authenticated_bridge_forward_result(
+    *,
+    headers: Mapping[str, str],
+    context: HTTPBridgeForwardContext,
+    authenticated_body_signature: str | None,
+) -> tuple[HTTPBridgeForwardedRequest | None, ProxyResponseError | None]:
+    """Grant synthesized-state privilege only for the validated body proof.
+
+    ``authenticated_body_signature`` is the tools-bound signature this receiver
+    already verified for this exact body, or ``None`` when no body proof
+    validated; a synthesized marker without one fails closed.
+    """
+
+    if context.downstream_turn_state_synthesized:
+        provenance_signature = _optional_header(headers.get(HTTP_BRIDGE_TURN_STATE_PROVENANCE_SIGNATURE_HEADER))
+        provenance_valid = (
+            provenance_signature is not None
+            and authenticated_body_signature is not None
+            and hmac.compare_digest(
+                provenance_signature,
+                _bridge_forward_turn_state_provenance_signature(
+                    context=context,
+                    authenticated_body_signature=authenticated_body_signature,
+                ),
+            )
+        )
+        if not provenance_valid:
+            return None, _invalid_bridge_forward_signature_error()
+    return HTTPBridgeForwardedRequest(
+        context=context, authenticated_body=authenticated_body_signature is not None
+    ), None
+
+
+def _bridge_forward_turn_state_provenance_signature(
+    *,
+    context: HTTPBridgeForwardContext,
+    authenticated_body_signature: str,
+) -> str:
+    """Bind generated-state privilege to body-proof bytes that already validate."""
+
+    signing_payload = json.dumps(
+        {
+            "downstream_turn_state_synthesized": context.downstream_turn_state_synthesized,
+            "protocol": "codex-lb-http-bridge-turn-state-provenance-v1",
+            "tools_bound_signature": authenticated_body_signature,
+        },
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return _sign_bridge_payload(signing_payload)
+
+
 def _structured_bridge_signing_payload(
     *,
     body_digest: str,
@@ -693,34 +1022,37 @@ def _structured_bridge_signing_payload(
     # Canonical structured encoding: object boundaries make field re-packing
     # impossible, the client-IP mode is itself authenticated, and ``protocol``
     # domain-separates the primary and tamper-proofing signatures.
+    signing_object: dict[str, object] = {
+        "body_digest": body_digest,
+        "client_ip": context.client_ip if include_client_ip else None,
+        "client_ip_present": context.client_ip is not None,
+        "codex_session_affinity": context.codex_session_affinity,
+        "downstream_turn_state": context.downstream_turn_state,
+        "file_owner_account_id": context.file_owner_account_id,
+        "include_client_ip": include_client_ip,
+        "origin_instance": context.origin_instance,
+        "original_affinity_key": context.original_affinity_key,
+        "original_affinity_kind": context.original_affinity_kind,
+        "original_request_unanchored": context.original_request_unanchored,
+        "protocol": protocol,
+        "reservation": (
+            {
+                "id": context.reservation.reservation_id,
+                "key_id": context.reservation.key_id,
+                "model": context.reservation.model,
+            }
+            if context.reservation is not None
+            else None
+        ),
+        "signature_version": signature_version,
+        "target_instance": context.target_instance,
+    }
+    if context.request_operation is not None:
+        signing_object["request_operation"] = context.request_operation.value
+    if context.requested_model is not None:
+        signing_object["requested_model"] = context.requested_model
     return json.dumps(
-        {
-            "body_digest": body_digest,
-            "client_ip": context.client_ip if include_client_ip else None,
-            "client_ip_present": context.client_ip is not None,
-            "codex_session_affinity": context.codex_session_affinity,
-            "downstream_turn_state": context.downstream_turn_state,
-            "file_owner_account_id": context.file_owner_account_id,
-            "include_client_ip": include_client_ip,
-            "origin_instance": context.origin_instance,
-            "original_affinity_key": context.original_affinity_key,
-            "original_affinity_kind": context.original_affinity_kind,
-            "original_request_unanchored": context.original_request_unanchored,
-            "protocol": protocol,
-            "reservation": (
-                {
-                    "id": context.reservation.reservation_id,
-                    "key_id": context.reservation.key_id,
-                    "model": context.reservation.model,
-                }
-                if context.reservation is not None
-                else None
-            ),
-            "signature_version": signature_version,
-            "target_instance": context.target_instance,
-            **({"request_operation": context.request_operation.value} if context.request_operation is not None else {}),
-            **({"requested_model": context.requested_model} if context.requested_model is not None else {}),
-        },
+        signing_object,
         ensure_ascii=True,
         sort_keys=True,
         separators=(",", ":"),

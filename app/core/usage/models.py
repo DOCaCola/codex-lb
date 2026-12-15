@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, PrivateAttr
 
 LUNA_RESERVE_MODEL = "gpt-reserve"
 
@@ -73,3 +73,10 @@ class UsagePayload(BaseModel):
     rate_limit_reset_credits: RateLimitResetCreditsPayload | None = None
     additional_rate_limits: list[AdditionalRateLimitPayload] | None = None
     rate_limit_upsell: RateLimitUpsellPayload | None = None
+
+    # Local transport metadata, never accepted from the upstream JSON.
+    _request_started_at: datetime | None = PrivateAttr(default=None)
+
+    @property
+    def request_started_at(self) -> datetime | None:
+        return self._request_started_at

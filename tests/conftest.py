@@ -286,16 +286,16 @@ def _disable_request_path_usage_refresh(request, monkeypatch):
     """
     if request.node.get_closest_marker("usage_refresh_request_path") is not None:
         return
-    from app.modules.usage.updater import UsageUpdater
+    from app.modules.usage.updater import AccountRefreshResult, UsageUpdater
 
     async def _noop_refresh_accounts(
         self, accounts, latest_usage, *, own_singleflight_sessions=False, join_existing=None
     ):
         del self, accounts, latest_usage, own_singleflight_sessions, join_existing
-        return False
+        return AccountRefreshResult(usage_written=False, fetch_succeeded=True)
 
     monkeypatch.setattr(UsageUpdater, "refresh_accounts", _noop_refresh_accounts)
-    monkeypatch.setattr(UsageUpdater, "request_refresh", staticmethod(lambda account_id: None))
+    monkeypatch.setattr(UsageUpdater, "request_refresh", staticmethod(lambda account_id, *, join_inflight=False: None))
 
 
 @pytest.fixture(autouse=True)
@@ -370,15 +370,20 @@ async def db_setup(_reset_db_state):
 
 
 @pytest.fixture(autouse=True)
-def _model_redirects_for_database_free_unit_tests(monkeypatch, request):
+def _dashboard_rows_for_database_free_unit_tests(monkeypatch, request):
     if request.path.parent.name != "unit" or "_reset_db_state" in request.fixturenames:
         return
+    from app.core.openai.compaction_routes import CompactionRoute, get_model_compaction_routes_cache
     from app.core.openai.model_redirects import get_model_redirects_cache
 
     async def no_redirects() -> dict[str, str]:
         return {}
 
+    async def no_compaction_routes() -> dict[str, CompactionRoute]:
+        return {}
+
     monkeypatch.setattr(get_model_redirects_cache(), "get", no_redirects)
+    monkeypatch.setattr(get_model_compaction_routes_cache(), "get", no_compaction_routes)
 
 
 @pytest_asyncio.fixture

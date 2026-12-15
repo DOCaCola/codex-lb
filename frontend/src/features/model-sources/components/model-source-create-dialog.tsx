@@ -82,6 +82,8 @@ function ModelSourceCreateDialogContent({
       supportsResponses: draft.supportsResponses,
       supportsAudioTranscriptions: draft.supportsAudioTranscriptions,
       supportsEmbeddings: draft.supportsEmbeddings,
+      supportsDecisions: draft.supportsDecisions,
+      supportsSystemone: draft.supportsSystemone,
       models: modelRowsToInputs(rows),
     };
     try {

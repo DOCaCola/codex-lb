@@ -22,6 +22,12 @@ _SSE_LINE_BOUNDARY = re.compile(r"\r\n|\r|\n")
 SSE_KEEPALIVE_FRAME = ": keepalive\n\n"
 CODEX_KEEPALIVE_FRAME = 'event: codex.keepalive\ndata: {"type":"codex.keepalive"}\n\n'
 
+
+def split_sse_lines(text: str) -> list[str]:
+    """Split on CR, LF, or CRLF without splitting Unicode text."""
+    return _SSE_LINE_BOUNDARY.split(text)
+
+
 # The exact single-event shape ``format_sse_event`` emits (and the upstream
 # Codex backend sends): a leading ``event: <type>`` line, one JSON-object
 # ``data:`` line, LF-only framing, and a blank-line terminator. Blocks that
@@ -187,6 +193,7 @@ class ParsedSseBlock(str):
     ``response_id_is_local`` also covers a local ID added to a real upstream event.
     ``failure_phase``/``failure_detail`` attribute a locally generated transport
     terminal (where and how the upstream exchange failed) for the request log.
+    ``is_upstream_keepalive`` preserves excluded source identity across rewrites.
     """
 
     # ``__slots__`` is not supported on ``str`` subclasses; the instance dict
@@ -196,6 +203,7 @@ class ParsedSseBlock(str):
     response_id_is_local: bool
     failure_phase: str | None
     failure_detail: str | None
+    _is_upstream_keepalive: bool
 
     def __new__(
         cls,
@@ -206,6 +214,7 @@ class ParsedSseBlock(str):
         response_id_is_local: bool = False,
         failure_phase: str | None = None,
         failure_detail: str | None = None,
+        is_upstream_keepalive: bool = False,
     ) -> ParsedSseBlock:
         instance = super().__new__(cls, block)
         instance.payload = payload
@@ -213,7 +222,14 @@ class ParsedSseBlock(str):
         instance.response_id_is_local = response_id_is_local
         instance.failure_phase = failure_phase
         instance.failure_detail = failure_detail
+        instance._is_upstream_keepalive = is_upstream_keepalive or (
+            isinstance(block, ParsedSseBlock) and block.is_upstream_keepalive
+        )
         return instance
+
+    @property
+    def is_upstream_keepalive(self) -> bool:
+        return self._is_upstream_keepalive
 
 
 def format_local_sse_event(
@@ -245,6 +261,7 @@ def sse_block_with_payload(event_block: str, payload: dict[str, JsonValue] | Non
         response_id_is_local=parsed is not None and parsed.response_id_is_local,
         failure_phase=parsed.failure_phase if parsed is not None else None,
         failure_detail=parsed.failure_detail if parsed is not None else None,
+        is_upstream_keepalive=parsed is not None and parsed.is_upstream_keepalive,
     )
 
 
@@ -252,10 +269,9 @@ def parse_sse_data_json_text(text: str) -> dict[str, JsonValue] | None:
     """Parse one ``data:`` value as a JSON object.
 
     Equivalent to ``parse_sse_data_json(f"data: {text}\\n\\n")`` but skips SSE
-    line parsing when ``text`` is a single-line JSON object — the shape every
-    upstream websocket frame has. Other inputs (blank, ``[DONE]``, multi-line or
-    whitespace-prefixed text) take the exact SSE field path so the ``None`` and
-    line-joining semantics stay identical.
+    line parsing when ``text`` is a single-line JSON object. Other inputs
+    (blank, ``[DONE]``, multi-line or whitespace-prefixed text) take the exact
+    SSE field path so the ``None`` and line-joining semantics stay identical.
     """
     if _is_single_line_json_object_text(text):
         try:
@@ -266,6 +282,22 @@ def parse_sse_data_json_text(text: str) -> dict[str, JsonValue] | None:
             return payload
         return None
     return parse_sse_data_json(f"data: {text}\n\n")
+
+
+def parse_websocket_json_text(text: str) -> dict[str, JsonValue] | None:
+    """Parse one websocket text frame as a JSON object.
+
+    A websocket frame carries one whole JSON document, which may span several
+    lines (upstream pretty-prints some error frames). Framing it as SSE with
+    ``data: {text}`` would keep only the first line, so decode it directly.
+    """
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if is_json_dict(payload):
+        return payload
+    return None
 
 
 def parse_sse_data_json(event_block: str) -> dict[str, JsonValue] | None:
@@ -283,6 +315,16 @@ def parse_sse_data_json(event_block: str) -> dict[str, JsonValue] | None:
     return None
 
 
+def extract_sse_event_type(event_block: str) -> str | None:
+    """Read the effective event field using SSE line and field-value rules."""
+    event_type = None
+    for raw_line in split_sse_lines(event_block):
+        field, value = parse_sse_field(raw_line)
+        if field == "event":
+            event_type = value
+    return event_type
+
+
 def extract_sse_data(event_block: str, *, include_done: bool = False) -> str | None:
     data_lines = _extract_sse_data_lines(event_block)
     if data_lines is None:
@@ -297,13 +339,13 @@ def extract_sse_data(event_block: str, *, include_done: bool = False) -> str | N
 
 def _extract_sse_data_lines(event_block: str) -> list[str] | None:
     data_lines: list[str] = []
-    for raw_line in _SSE_LINE_BOUNDARY.split(event_block):
+    for raw_line in split_sse_lines(event_block):
         if not raw_line:
             continue
         if raw_line.startswith(":"):
             continue
 
-        field, value = _parse_sse_field(raw_line)
+        field, value = parse_sse_field(raw_line)
         if field == "data":
             data_lines.append(value)
 
@@ -312,7 +354,8 @@ def _extract_sse_data_lines(event_block: str) -> list[str] | None:
     return data_lines
 
 
-def _parse_sse_field(line: str) -> tuple[str, str]:
+def parse_sse_field(line: str) -> tuple[str, str]:
+    """Split an SSE field at the first colon and skip its optional space."""
     if ":" not in line:
         return line, ""
     field, value = line.split(":", 1)

@@ -135,6 +135,7 @@ _BOOTSTRAP_AVAILABLE_IN_PLANS = frozenset(
         "free",
         "free_workspace",
         "quorum",
+        "self_serve_business_prolite",
         "self_serve_business_usage_based",
         "enterprise_cbp_usage_based",
     }
@@ -148,7 +149,7 @@ _BOOTSTRAP_CORE_AVAILABLE_IN_PLANS = frozenset(
 # (codex-rs/models-manager/models.json at rust-v0.145.0).
 _BOOTSTRAP_GPT56_AVAILABLE_IN_PLANS = frozenset(
     {
-        *_BOOTSTRAP_AVAILABLE_IN_PLANS,
+        *(plan for plan in _BOOTSTRAP_AVAILABLE_IN_PLANS if plan != "self_serve_business_prolite"),
         "edu_plus",
         "edu_pro",
         "enterprise_cbp_automation",
@@ -1116,9 +1117,15 @@ def get_model_registry() -> ModelRegistry:
     return _model_registry
 
 
+def is_codex_shell_command_model(model: UpstreamModel) -> bool:
+    return model.raw.get("shell_type") == "shell_command"
+
+
 def is_public_model(model: UpstreamModel, allowed_models: set[str] | None) -> bool:
-    if not model.supported_in_api:
-        return False
     if allowed_models is None:
-        return True
-    return model.slug in allowed_models
+        return model.supported_in_api
+    if model.slug not in allowed_models:
+        return False
+    # An explicit allowlist entry opts a Codex shell-command model in even when
+    # upstream flags it API-unsupported; "all models" keeps upstream's flag.
+    return model.supported_in_api or is_codex_shell_command_model(model)

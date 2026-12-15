@@ -90,6 +90,8 @@ function ModelSourceEditForm({
       supportsResponses: draft.supportsResponses,
       supportsAudioTranscriptions: draft.supportsAudioTranscriptions,
       supportsEmbeddings: draft.supportsEmbeddings,
+      supportsDecisions: draft.supportsDecisions,
+      supportsSystemone: draft.supportsSystemone,
     };
 
     const models = modelRowsToInputs(rows);

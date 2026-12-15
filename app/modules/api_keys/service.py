@@ -21,7 +21,7 @@ from app.core.clients.thread_cache_identity import (
 from app.core.openai.persistent_reasoning import PERSISTENT_EFFORT
 from app.core.usage.pricing import (
     UsageTokens,
-    calculate_cost_from_usage,
+    calculate_cost_microdollars_from_usage,
     get_pricing_for_model,
 )
 from app.core.usage.types import UsageWindowRow
@@ -196,6 +196,7 @@ class ApiKeysRepositoryProtocol(Protocol):
         output_tokens: int | None,
         cached_input_tokens: int | None,
         cost_microdollars: int | None,
+        cache_write_input_tokens: int | None = None,
     ) -> None: ...
 
     async def touch_usage_reservation(self, reservation_id: str) -> bool: ...
@@ -1090,6 +1091,7 @@ class ApiKeysService:
         output_tokens: int | None = None,
         cached_input_tokens: int | None = None,
         service_tier: str | None = None,
+        cache_write_input_tokens: int = 0,
     ) -> None:
         for attempt in range(_SQLITE_BUSY_RETRY_ATTEMPTS):
             try:
@@ -1101,6 +1103,7 @@ class ApiKeysService:
                     cached_input_tokens=cached_input_tokens,
                     service_tier=service_tier,
                     status="failed",
+                    cache_write_input_tokens=cache_write_input_tokens,
                 )
                 return
             except OperationalError as exc:
@@ -1193,6 +1196,7 @@ class ApiKeysService:
                     output_tokens=output_tokens,
                     cached_input_tokens=cached_input_tokens,
                     cost_microdollars=cost_microdollars,
+                    cache_write_input_tokens=cache_write_input_tokens,
                 )
                 await self._repository.commit()
             except Exception:
@@ -1292,6 +1296,7 @@ class ApiKeysService:
         output_tokens: int,
         cached_input_tokens: int = 0,
         service_tier: str | None = None,
+        cache_write_input_tokens: int = 0,
     ) -> None:
         cost_microdollars = _calculate_cost_microdollars(
             model,
@@ -1299,6 +1304,7 @@ class ApiKeysService:
             output_tokens,
             cached_input_tokens,
             service_tier,
+            cache_write_input_tokens=cache_write_input_tokens,
         )
         await self._repository.increment_limit_usage(
             key_id,
@@ -1899,16 +1905,14 @@ def _reserve_cost_budget_microdollars(
     resolved = get_pricing_for_model(model)
     if resolved is None:
         return _unknown_model_reserve_cost_budget_microdollars(input_tokens=input_tokens, output_tokens=output_tokens)
-    cost_usd = calculate_cost_from_usage(
+    cost_microdollars = calculate_cost_microdollars_from_usage(
         UsageTokens(input_tokens=float(input_tokens), output_tokens=float(output_tokens)),
         resolved[1],
         service_tier=service_tier,
     )
-    if cost_usd is None:
+    if cost_microdollars is None:
         return _unknown_model_reserve_cost_budget_microdollars(input_tokens=input_tokens, output_tokens=output_tokens)
-    if cost_usd == 0:
-        return 0
-    return max(1, int(cost_usd * 1_000_000))
+    return cost_microdollars
 
 
 def _unknown_model_reserve_cost_budget_microdollars(*, input_tokens: int, output_tokens: int) -> int:
@@ -2175,10 +2179,7 @@ def _calculate_cost_microdollars(
         cached_input_tokens=float(cached_input_tokens),
         cache_write_input_tokens=float(cache_write_input_tokens),
     )
-    cost_usd = calculate_cost_from_usage(usage, price, service_tier=service_tier)
-    if cost_usd is None:
-        return 0
-    return int(cost_usd * 1_000_000)
+    return calculate_cost_microdollars_from_usage(usage, price, service_tier=service_tier) or 0
 
 
 def _build_api_key_trends(

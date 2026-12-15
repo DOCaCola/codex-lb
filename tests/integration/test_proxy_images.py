@@ -23,11 +23,12 @@ from starlette.responses import JSONResponse
 
 import app.modules.proxy.api as proxy_api_module
 import app.modules.proxy.service as proxy_module
+from app.core.auth import generate_unique_account_id
 from app.core.clients.proxy import NativeImageStream
 from app.core.config.settings import Settings
 from app.core.exceptions import ProxyModelNotAllowed, ProxyRateLimitError
 from app.core.multipart import MultipartPolicy
-from app.db.models import ApiKeyUsageReservation, DashboardSettings
+from app.db.models import Account, ApiKeyUsageReservation, DashboardSettings
 from app.db.session import SessionLocal
 from app.modules.api_keys.repository import ApiKeysRepository
 
@@ -50,11 +51,11 @@ def _encode_jwt(payload: dict) -> str:
     return f"header.{body}.sig"
 
 
-def _make_auth_json(account_id: str, email: str) -> dict:
+def _make_auth_json(account_id: str, email: str, *, plan_type: str = "plus") -> dict:
     payload = {
         "email": email,
         "chatgpt_account_id": account_id,
-        "https://api.openai.com/auth": {"chatgpt_plan_type": "plus"},
+        "https://api.openai.com/auth": {"chatgpt_plan_type": plan_type},
     }
     return {
         "tokens": {
@@ -66,11 +67,12 @@ def _make_auth_json(account_id: str, email: str) -> dict:
     }
 
 
-async def _import_account(async_client, account_id: str, email: str) -> None:
-    auth_json = _make_auth_json(account_id, email)
+async def _import_account(async_client, account_id: str, email: str, *, plan_type: str = "plus") -> str:
+    auth_json = _make_auth_json(account_id, email, plan_type=plan_type)
     files = {"auth_json": ("auth.json", json.dumps(auth_json), "application/json")}
     response = await async_client.post("/api/accounts/import", files=files)
     assert response.status_code == 200
+    return generate_unique_account_id(account_id, email)
 
 
 async def _enable_api_key_auth(async_client) -> None:
@@ -730,7 +732,6 @@ async def test_native_images_release_capacity_and_settle_scoped_key(
     async_client, monkeypatch, result, operation, all_models
 ):
     from app.core.clients.proxy import ProxyResponseError
-    from app.db.models import Account
 
     await _import_account(async_client, "native-scope", "native-scope@example.com")
     await _import_account(async_client, "not-assigned", "not-assigned@example.com")

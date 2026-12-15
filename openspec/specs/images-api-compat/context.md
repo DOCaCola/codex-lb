@@ -160,9 +160,10 @@ their model name and duration alone. No pricing-rate changes accompany this fix.
 
 ## Internal host compatibility
 
-Public Images adapters and default account probes prefer `gpt-5.6-luna`, then `gpt-5.5`,
-using registry plan visibility and suppression. With neither candidate available,
-they default to Luna. For example, a stale catalog still advertising both now
+Default account probes prefer `gpt-5.6-luna`, then `gpt-5.5`, using registry
+plan visibility and suppression; public Images requests are forwarded natively
+and need no host model. With neither candidate available, probes default to
+Luna. For example, a stale catalog still advertising both now
 selects Luna rather than the withdrawn host reported in #2134. Visibility does
 not establish account entitlement. Existing errors are preserved; no host retry
 is performed. Public image models and explicit account-probe models are unchanged.
