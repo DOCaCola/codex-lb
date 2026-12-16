@@ -282,6 +282,13 @@ def test_unreported_cache_creation_and_reasoning_stay_unknown():
     assert "output_tokens_details" not in usage.responses()
 
 
+def test_anthropic_thinking_tokens_are_reasoning_tokens():
+    usage = Usage.model_validate({"input_tokens": 4, "output_tokens": 1000})
+    usage = usage.merged({"output_tokens": 1000, "output_tokens_details": {"thinking_tokens": 900}}, cache_ttl=None)
+    assert usage.reasoning_tokens == 900
+    assert usage.responses()["output_tokens_details"] == {"reasoning_tokens": 900}
+
+
 def test_partial_cache_write_detail_requires_reported_total():
     with pytest.raises(ValueError, match="Claude cache creation total is missing"):
         Usage.model_validate({"cache_creation": {"ephemeral_5m_input_tokens": 10}})

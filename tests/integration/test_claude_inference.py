@@ -913,7 +913,7 @@ async def test_transport_drop_names_its_cause(async_client, pool, monkeypatch):
     assert events[-1]["error"]["message"] == "Claude transport failed before completion: ClientPayloadError"
 
 
-@pytest.mark.parametrize("requested,expected", [(None, 64000), (100000, 100000)])
+@pytest.mark.parametrize("requested,expected", [(None, 128000), (100000, 100000)])
 async def test_translated_output_budget_reaches_upstream(async_client, pool, monkeypatch, requested, expected):
     captured, _ = install_upstream(monkeypatch)
     body = {"model": MODEL, "input": "Hello", "stream": False}

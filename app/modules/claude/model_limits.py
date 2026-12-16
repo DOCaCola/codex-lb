@@ -2,7 +2,8 @@
 
 Discovery wins. Maintained metadata only fills missing fields for exact known
 models (including their dated snapshots), never inferred future family members.
-Sources: authenticated Models API observed 2026-09-29; OpenCodex 8a005dd98; Fable 5.2 from CLIProxyAPI 19a0a85.
+Sources: authenticated Models API observed 2026-09-29 and 2026-12-16; OpenCodex 8a005dd98;
+Fable 5.2 from CLIProxyAPI 19a0a85.
 """
 
 import re
@@ -23,7 +24,7 @@ _KNOWN_LIMITS = {
     "claude-opus-5": (1_000_000, 128_000),
     "claude-sonnet-5": (1_000_000, 128_000),
     "claude-opus-4-6": (1_000_000, 128_000),
-    "claude-sonnet-4-6": (1_000_000, 64_000),
+    "claude-sonnet-4-6": (1_000_000, 128_000),
     "claude-opus-4-5": (200_000, 64_000),
     "claude-sonnet-4-5": (1_000_000, 64_000),
     "claude-haiku-4-5": (200_000, 64_000),
@@ -37,9 +38,3 @@ def resolve_token_limits(model: str, max_input_tokens: int | None, max_tokens: i
     if context is None or output is None:
         return None
     return ModelTokenLimits(context_window=context, max_output_tokens=output)
-
-
-def default_output_tokens(maximum: int) -> int:
-    # OpenCodex #3332/#3474: 8192 truncated answers and provoked client retries.
-    # A request budget is not the model ceiling; explicit budgets remain intact.
-    return min(64_000, maximum)

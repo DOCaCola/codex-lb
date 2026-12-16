@@ -33,7 +33,6 @@ from app.modules.claude.capabilities import (
     supports_mid_system,
 )
 from app.modules.claude.code_mode import CODE_MODE_EXEC, code_mode_contract
-from app.modules.claude.model_limits import default_output_tokens
 from app.modules.claude.search import deferred_search, search_replay, search_tool
 from app.modules.claude.task_input import is_external_task_input, task_metadata_complete
 from app.modules.claude.tool_names import ClaudeToolNames, ToolIdentity
@@ -755,7 +754,9 @@ def project_responses(
     declares_tools = bool(declarations) or any(inline_tools.values())
     search_declared = any(isinstance(t, dict) and t.get("type") == "web_search_20250305" for t in declarations)
     resumed = _resume_deferred_searches(messages, deferred, search_declared=search_declared)
-    limit = payload.get("max_output_tokens", default_output_tokens(max_output_tokens))
+    # An omitted budget is the model's own output maximum (CLIProxyAPI): a lower default
+    # truncated long adaptive thinking with max_tokens before any visible output.
+    limit = payload.get("max_output_tokens", max_output_tokens)
     if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0 or limit > max_output_tokens:
         raise invalid("Requested output limit exceeds the Claude model capability", "max_output_tokens")
     body: dict[str, JsonValue] = {

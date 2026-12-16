@@ -30,13 +30,13 @@ def request(**overrides):
     return {"model": "anthropic/claude-opus-5", "input": "Hello", **overrides}
 
 
-@pytest.mark.parametrize("maximum,expected", [(128000, 64000), (64000, 64000), (32000, 32000)])
-def test_default_output_budget_is_distinct_from_capability(maximum, expected):
-    assert project(request(), max_output_tokens=maximum).body["max_tokens"] == expected
+@pytest.mark.parametrize("maximum", [128000, 64000])
+def test_omitted_output_budget_is_the_model_maximum(maximum):
+    assert project(request(), max_output_tokens=maximum).body["max_tokens"] == maximum
 
 
-def test_explicit_output_budget_can_exceed_default_but_not_capability():
-    assert project(request(max_output_tokens=100000), max_output_tokens=128000).body["max_tokens"] == 100000
+def test_explicit_output_budget_applies_within_capability():
+    assert project(request(max_output_tokens=8192), max_output_tokens=128000).body["max_tokens"] == 8192
     with pytest.raises(ClientPayloadError):
         project(request(max_output_tokens=128001), max_output_tokens=128000)
 

@@ -62,8 +62,8 @@ class Usage(BaseModel):
         detail = value.get("cache_creation")
         result = dict(value)
         output_details = value.get("output_tokens_details")
-        if isinstance(output_details, dict) and "reasoning_tokens" in output_details:
-            result["reasoning_tokens"] = output_details["reasoning_tokens"]
+        if isinstance(output_details, dict) and "thinking_tokens" in output_details:
+            result["reasoning_tokens"] = output_details["thinking_tokens"]
         if not isinstance(detail, dict):
             return result
         five = detail.get("ephemeral_5m_input_tokens")
