@@ -60,6 +60,17 @@ def test_error_log_field_redacts_json_style_secrets(value, expected):
     assert _error_log_field(value) == json.dumps(expected)
 
 
+@pytest.mark.parametrize(
+    "key",
+    ["access_token", "refresh_token", "id_token", "x-api-key", "client_secret", "proxy-authorization"],
+)
+def test_rendered_log_text_redacts_json_values_of_suffixed_secret_keys(key):
+    line = f'upstream body {{"{key}": "plaintext-credential", "model": "gpt-6"}}'
+    assert runtime_logging.redact_rendered_log_text(line) == (
+        f'upstream body {{"{key}": "[REDACTED]", "model": "gpt-6"}}'
+    )
+
+
 @pytest.fixture
 def json_formatter():
     return JsonFormatter()
