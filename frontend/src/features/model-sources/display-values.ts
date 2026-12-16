@@ -14,6 +14,8 @@ export function sourceProtocols(source: ModelSource): string[] {
     source.supportsResponses ? "Responses" : null,
     source.supportsAudioTranscriptions ? "Audio transcriptions" : null,
     source.supportsEmbeddings ? "Embeddings" : null,
+    source.supportsDecisions ? "Decisions" : null,
+    source.supportsSystemone ? "SystemOne (vLLM)" : null,
   ].filter((value): value is string => value !== null);
 }
 

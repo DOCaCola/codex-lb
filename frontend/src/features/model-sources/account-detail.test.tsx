@@ -47,7 +47,7 @@ describe("OpenAI-compatible provider accounts", () => {
     const onDelete = vi.fn();
     renderWithProviders(
       <ModelSourceAccountDetail
-        source={createModelSource({ timeoutSeconds: 30 })}
+        source={createModelSource({ timeoutSeconds: 30, supportsDecisions: true, supportsSystemone: true })}
         readOnly={false}
         busy={false}
         onRename={vi.fn()}
@@ -59,7 +59,7 @@ describe("OpenAI-compatible provider accounts", () => {
 
     await user.click(screen.getByRole("button", { name: "Settings" }));
     expect(screen.getByText("http://localhost:8000/v1")).toBeInTheDocument();
-    expect(screen.getByText("Chat Completions")).toBeInTheDocument();
+    expect(screen.getByText("Chat Completions, Decisions, SystemOne (vLLM)")).toBeInTheDocument();
     expect(screen.getByText("30 s")).toBeInTheDocument();
     expect(screen.getByText("local-coder")).toBeInTheDocument();
 
