@@ -3,7 +3,7 @@ import type { TFunction } from "i18next";
 import { isEmailLabel } from "@/components/blur-email";
 import type { AccountProvider } from "@/components/brand/account-provider";
 import type { AccountColorHexes, AccountColorTarget } from "@/features/accounts/account-colors";
-import { type AccountSubscriptionEnd, findSubscriptionEnd } from "@/features/accounts/account-subscriptions";
+import { type AccountSubscriptionEnd, findSubscriptionEnd, upcomingSubscriptionEnd } from "@/features/accounts/account-subscriptions";
 import type { DetailTab } from "@/features/accounts/hooks/use-detail-tab";
 import type { AccountRoutingPolicy, AccountSummary } from "@/features/accounts/schemas";
 import { sortAccountsForDisplay, type AccountSortMode } from "@/features/accounts/sorting";
@@ -610,7 +610,7 @@ function compareKnown(left: number, right: number, direction: "asc" | "desc"): n
  * sort, which also weighs reset credits; the other providers apply the same
  * sort modes to their summaries.
  */
-function compareSummaries(mode: AccountSortMode, now: number) {
+function compareSummaries(mode: AccountSortMode, subscriptionEnds: AccountSubscriptionEnd[] | undefined, now: number) {
   const byName = (left: ProviderSummary, right: ProviderSummary) =>
     left.name.localeCompare(right.name, undefined, { sensitivity: "base" });
   return (left: ProviderSummary, right: ProviderSummary): number => {
@@ -624,6 +624,12 @@ function compareSummaries(mode: AccountSortMode, now: number) {
       comparison = compareKnown(limitLeft(left, "5h"), limitLeft(right, "5h"), mode.endsWith("desc") ? "desc" : "asc");
     else if (mode === "quota_7d_asc" || mode === "quota_7d_desc")
       comparison = compareKnown(limitLeft(left, "weekly"), limitLeft(right, "weekly"), mode.endsWith("desc") ? "desc" : "asc");
+    else if (mode === "subscription_end_soonest" || mode === "subscription_end_latest")
+      comparison = compareKnown(
+        upcomingSubscriptionEnd(subscriptionEnds, left.colorTarget, now),
+        upcomingSubscriptionEnd(subscriptionEnds, right.colorTarget, now),
+        mode === "subscription_end_latest" ? "desc" : "asc",
+      );
     if (comparison !== 0) return comparison;
     return compareKnown(nextReset(left, now), nextReset(right, now), "asc") || byName(left, right);
   };
@@ -665,9 +671,11 @@ export function summarizeSources(sources: ProviderSources, context: SummaryConte
 /** Every account as a summary, grouped by provider in display order and sorted within each group. */
 export function buildProviderGroups(sources: ProviderSources, sortMode: AccountSortMode, context: SummaryContext): ProviderGroup[] {
   const now = context.now ?? Date.now();
-  const compare = compareSummaries(sortMode, now);
+  const compare = compareSummaries(sortMode, context.subscriptionEnds, now);
   const groups: Record<ProviderKind, ProviderSummary[]> = {
-    codex: sortAccountsForDisplay(sources.accounts, context.quotaDisplay, sortMode).map((account) => codexSummary(account, context, now)),
+    codex: sortAccountsForDisplay(sources.accounts, context.quotaDisplay, sortMode, context.subscriptionEnds).map((account) =>
+      codexSummary(account, context, now),
+    ),
     claude: sources.claudeAccounts.map((account) => claudeSummary(account, context, now)).sort(compare),
     antigravity: sources.antigravityAccounts.map((account) => antigravitySummary(account, context, now)).sort(compare),
     openai_apikey: sources.openAIApiAccounts.map((account) => openAIApiSummary(account, context, now)).sort(compare),

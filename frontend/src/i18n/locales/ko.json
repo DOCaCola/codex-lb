@@ -227,6 +227,8 @@
   "accounts.sort.quota_7d_desc": "주간 할당량 (잔여량 많은 순)",
   "accounts.sort.quota_monthly_asc": "월간 할당량 (잔여량 적은 순)",
   "accounts.sort.quota_monthly_desc": "월간 할당량 (잔여량 많은 순)",
+  "accounts.sort.subscription_end_soonest": "구독 종료 (빠른 순)",
+  "accounts.sort.subscription_end_latest": "구독 종료 (늦은 순)",
   "accounts.sort.most_reset_credits": "reset credit 많은 순",
   "accounts.sort.name_asc": "이름 (A-Z)",
   "accounts.sort.name_desc": "이름 (Z-A)",

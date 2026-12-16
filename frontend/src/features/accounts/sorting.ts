@@ -1,3 +1,4 @@
+import { type AccountSubscriptionEnd, upcomingSubscriptionEnd } from "@/features/accounts/account-subscriptions";
 import type { AccountSummary } from "@/features/accounts/schemas";
 import type { AccountQuotaDisplayPreference } from "@/hooks/use-account-quota-display";
 import { normalizeStatus, type DashboardAccountStatus } from "@/utils/account-status";
@@ -16,7 +17,9 @@ export type AccountSortMode =
   | "quota_7d_asc"
   | "quota_7d_desc"
   | "quota_monthly_asc"
-  | "quota_monthly_desc";
+  | "quota_monthly_desc"
+  | "subscription_end_soonest"
+  | "subscription_end_latest";
 
 export const ACCOUNT_SORT_OPTIONS: readonly { value: AccountSortMode; label: string }[] = [
   { value: "reset_soonest", label: "Reset time (soonest)" },
@@ -32,6 +35,8 @@ export const ACCOUNT_SORT_OPTIONS: readonly { value: AccountSortMode; label: str
   { value: "quota_7d_desc", label: "Weekly quota (highest remaining)" },
   { value: "quota_monthly_asc", label: "Monthly quota (lowest remaining)" },
   { value: "quota_monthly_desc", label: "Monthly quota (highest remaining)" },
+  { value: "subscription_end_soonest", label: "Subscription end (soonest)" },
+  { value: "subscription_end_latest", label: "Subscription end (latest)" },
 ] as const;
 
 export const DEFAULT_ACCOUNT_SORT_MODE: AccountSortMode = "most_reset_credits";
@@ -123,8 +128,10 @@ function compareByResetCredits(left: AccountSummary, right: AccountSummary): num
 export function sortAccountsForDisplay(
   accounts: AccountSummary[],
   quotaDisplay: AccountQuotaDisplayPreference,
-  sortMode: AccountSortMode = DEFAULT_ACCOUNT_SORT_MODE,
+  sortMode: AccountSortMode,
+  subscriptionEnds: AccountSubscriptionEnd[] | undefined,
 ): AccountSummary[] {
+  const now = Date.now();
   return accounts
     .slice()
     .sort((left, right) => {
@@ -139,6 +146,15 @@ export function sortAccountsForDisplay(
         const creditComparison = compareByResetCredits(left, right);
         if (creditComparison !== 0) {
           return creditComparison;
+        }
+      } else if (sortMode === "subscription_end_soonest" || sortMode === "subscription_end_latest") {
+        const endComparison = compareKnownNumbers(
+          upcomingSubscriptionEnd(subscriptionEnds, { accountId: left.accountId }, now),
+          upcomingSubscriptionEnd(subscriptionEnds, { accountId: right.accountId }, now),
+          sortMode === "subscription_end_latest" ? "desc" : "asc",
+        );
+        if (endComparison !== 0) {
+          return endComparison;
         }
       } else if (sortMode === "reset_latest" || sortMode === "reset_soonest") {
         const leftReset = accountResetTimestamp(left, quotaDisplay);

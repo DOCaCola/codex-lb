@@ -48,6 +48,27 @@ describe("provider summaries", () => {
     expect(groups[0].summaries.map((summary) => summary.name)).toEqual(["Zulu", "Alpha"]);
   });
 
+  it("sorts non-Codex groups by upcoming subscription end, undated last", () => {
+    const groups = buildProviderGroups(
+      providerSources({
+        claudeAccounts: [
+          createClaudeAccount({ id: "none", name: "None" }),
+          createClaudeAccount({ id: "late", name: "Late" }),
+          createClaudeAccount({ id: "soon", name: "Soon" }),
+        ],
+      }),
+      "subscription_end_soonest",
+      summaryContext({
+        now: NOW,
+        subscriptionEnds: [
+          { accountId: null, modelSourceId: "late", endsAt: inHours(200) },
+          { accountId: null, modelSourceId: "soon", endsAt: inHours(10) },
+        ],
+      }),
+    );
+    expect(groups[0].summaries.map((summary) => summary.name)).toEqual(["Soon", "Late", "None"]);
+  });
+
   it("keeps each provider's source order when summarising without a sort", () => {
     const summaries = summarizeSources(
       providerSources({

@@ -227,6 +227,8 @@
   "accounts.sort.quota_7d_desc": "每周配额（剩余最多）",
   "accounts.sort.quota_monthly_asc": "每月配额（剩余最少）",
   "accounts.sort.quota_monthly_desc": "每月配额（剩余最多）",
+  "accounts.sort.subscription_end_soonest": "订阅结束（最早）",
+  "accounts.sort.subscription_end_latest": "订阅结束（最晚）",
   "accounts.sort.most_reset_credits": "reset credit 最多",
   "accounts.sort.name_asc": "名称 (A-Z)",
   "accounts.sort.name_desc": "名称 (Z-A)",

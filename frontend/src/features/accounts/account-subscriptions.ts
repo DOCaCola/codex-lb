@@ -33,6 +33,17 @@ export function findSubscriptionEnd(
   return entry?.endsAt ?? null;
 }
 
+/** Time of an end date that is still ahead, or infinity when none is set or it has passed. */
+export function upcomingSubscriptionEnd(
+  ends: AccountSubscriptionEnd[] | undefined,
+  target: AccountSubscriptionTarget,
+  now: number,
+): number {
+  const endsAt = findSubscriptionEnd(ends, target);
+  const time = endsAt === null ? Number.POSITIVE_INFINITY : Date.parse(endsAt);
+  return time > now ? time : Number.POSITIVE_INFINITY;
+}
+
 /** `YYYY-MM-DDTHH:mm` in local time, the value format of a datetime-local input. */
 export function toLocalDateTimeInput(iso: string): string {
   const date = new Date(iso);

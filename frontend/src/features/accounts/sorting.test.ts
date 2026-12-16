@@ -23,7 +23,7 @@ describe("sortAccountsForDisplay — most_reset_credits", () => {
       availableResetCredits: 4,
     });
 
-    const sorted = sortAccountsForDisplay([fewer, more], BOTH, "most_reset_credits");
+    const sorted = sortAccountsForDisplay([fewer, more], BOTH, "most_reset_credits", undefined);
 
     expect(sorted.map((account) => account.accountId)).toEqual([
       "acc-more",
@@ -45,7 +45,7 @@ describe("sortAccountsForDisplay — most_reset_credits", () => {
       resetCreditNearestExpiresAt: "2026-01-10T00:00:00.000Z",
     });
 
-    const sorted = sortAccountsForDisplay([later, sooner], BOTH, "most_reset_credits");
+    const sorted = sortAccountsForDisplay([later, sooner], BOTH, "most_reset_credits", undefined);
 
     expect(sorted.map((account) => account.accountId)).toEqual([
       "acc-sooner",
@@ -71,6 +71,7 @@ describe("sortAccountsForDisplay — most_reset_credits", () => {
       [noExpiry, withExpiry],
       BOTH,
       "most_reset_credits",
+      undefined,
     ) as AccountSummary[];
 
     expect(sorted.map((account) => account.accountId)).toEqual([
@@ -93,7 +94,7 @@ describe("sortAccountsForDisplay — most_reset_credits", () => {
       resetCreditNearestExpiresAt: null,
     });
 
-    const sorted = sortAccountsForDisplay([low, high], BOTH, "most_reset_credits");
+    const sorted = sortAccountsForDisplay([low, high], BOTH, "most_reset_credits", undefined);
 
     expect(sorted.map((account) => account.accountId)).toEqual([
       "acc-high",
@@ -114,16 +115,16 @@ describe("status and remaining quota sorting", () => {
       createAccountSummary({ accountId: "zero", usage: { primaryRemainingPercent: null, secondaryRemainingPercent: null, [field]: 0 } }),
       createAccountSummary({ accountId: "high", usage: { primaryRemainingPercent: null, secondaryRemainingPercent: null, [field]: 80 } }),
     ];
-    expect(sortAccountsForDisplay(accounts, BOTH, `${mode}_asc` as AccountSortMode).map(a => a.accountId)).toEqual(["zero", "high", "unknown"]);
-    expect(sortAccountsForDisplay(accounts, BOTH, `${mode}_desc` as AccountSortMode).map(a => a.accountId)).toEqual(["high", "zero", "unknown"]);
+    expect(sortAccountsForDisplay(accounts, BOTH, `${mode}_asc` as AccountSortMode, undefined).map(a => a.accountId)).toEqual(["zero", "high", "unknown"]);
+    expect(sortAccountsForDisplay(accounts, BOTH, `${mode}_desc` as AccountSortMode, undefined).map(a => a.accountId)).toEqual(["high", "zero", "unknown"]);
     expect(accounts.map(a => a.accountId)).toEqual(["unknown", "zero", "high"]);
   });
 
   it("orders all statuses and reverses their priority", () => {
     const statuses = ["active", "paused", "rate_limited", "quota_exceeded", "reauth_required", "deactivated"] as const;
     const accounts = statuses.map(status => createAccountSummary({ accountId: status, status })).reverse();
-    expect(sortAccountsForDisplay(accounts, BOTH, "status_asc").map(a => a.status)).toEqual(statuses);
-    expect(sortAccountsForDisplay(accounts, BOTH, "status_desc").map(a => a.status)).toEqual([...statuses].reverse());
+    expect(sortAccountsForDisplay(accounts, BOTH, "status_asc", undefined).map(a => a.status)).toEqual(statuses);
+    expect(sortAccountsForDisplay(accounts, BOTH, "status_desc", undefined).map(a => a.status)).toEqual([...statuses].reverse());
   });
 
   it("uses existing name and ID tie breakers for equal and missing quotas", () => {
@@ -132,6 +133,33 @@ describe("status and remaining quota sorting", () => {
       createAccountSummary({ accountId: "b", displayName: "Alpha", resetAtPrimary: null, resetAtSecondary: null, usage: null }),
       createAccountSummary({ accountId: "a", displayName: "Alpha", resetAtPrimary: null, resetAtSecondary: null, usage: null }),
     ];
-    expect(sortAccountsForDisplay(accounts, BOTH, "quota_monthly_desc").map(a => a.accountId)).toEqual(["a", "b", "z"]);
+    expect(sortAccountsForDisplay(accounts, BOTH, "quota_monthly_desc", undefined).map(a => a.accountId)).toEqual(["a", "b", "z"]);
+  });
+});
+
+describe("sortAccountsForDisplay — subscription end", () => {
+  const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
+  const accounts = ["undated", "ended", "late", "soon"].map((accountId) =>
+    createAccountSummary({ accountId, displayName: accountId, resetAtPrimary: null, resetAtSecondary: null }),
+  );
+  const ends = [
+    { accountId: "ended", modelSourceId: null, endsAt: inDays(-1) },
+    { accountId: "late", modelSourceId: null, endsAt: inDays(20) },
+    { accountId: "soon", modelSourceId: null, endsAt: inDays(2) },
+  ];
+
+  it("orders upcoming ends in either direction and puts ended or undated accounts last", () => {
+    expect(sortAccountsForDisplay(accounts, BOTH, "subscription_end_soonest", ends).map(a => a.accountId)).toEqual([
+      "soon",
+      "late",
+      "ended",
+      "undated",
+    ]);
+    expect(sortAccountsForDisplay(accounts, BOTH, "subscription_end_latest", ends).map(a => a.accountId)).toEqual([
+      "late",
+      "soon",
+      "ended",
+      "undated",
+    ]);
   });
 });

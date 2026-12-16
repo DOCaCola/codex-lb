@@ -224,6 +224,8 @@
   "accounts.sort.quota_7d_desc": "Weekly quota (highest remaining)",
   "accounts.sort.quota_monthly_asc": "Monthly quota (lowest remaining)",
   "accounts.sort.quota_monthly_desc": "Monthly quota (highest remaining)",
+  "accounts.sort.subscription_end_soonest": "Subscription end (soonest)",
+  "accounts.sort.subscription_end_latest": "Subscription end (latest)",
   "accounts.sort.most_reset_credits": "Most reset credits",
   "accounts.sort.name_asc": "Name (A-Z)",
   "accounts.sort.name_desc": "Name (Z-A)",
