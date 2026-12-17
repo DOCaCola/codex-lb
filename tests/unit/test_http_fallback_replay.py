@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 
@@ -31,6 +32,27 @@ async def test_replay_survives_restart_and_scopes_content(tmp_path):
     assert await restarted.load(ReplayScope("key-b", "thread-a"), "resp_1") is None
     assert await restarted.load(ReplayScope("key-a", "thread-b"), "resp_1") is None
     assert all(path.stat().st_mode & 0o077 == 0 for path in tmp_path.glob("*.replay"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("max_memory_bytes", [64 * 1024 * 1024, 16])
+async def test_record_is_the_digest_of_its_compact_json_body(tmp_path, max_memory_bytes):
+    store = HTTPFallbackReplayStore(tmp_path, max_memory_bytes=max_memory_bytes)
+    scope = ReplayScope("key", "thread")
+    input_items: list[JsonValue] = [{"role": "user", "content": "caf\u00e9 [,] {}"}, {"type": "x", "n": [1, [2]]}]
+    output: list[JsonValue] = [{"id": "fc_1", "type": "function_call", "call_id": "call_1", "arguments": "{}"}]
+    await store.remember(scope, "resp", json.dumps({"model": "m", "input": input_items}), output, "acct")
+
+    body = json.dumps(
+        {"account_id": "acct", "model": "m", "input": input_items, "output": output}, separators=(",", ":")
+    ).encode()
+    stored = next(tmp_path.glob("*.replay")).read_bytes()
+    assert stored == hashlib.sha256(body).hexdigest().encode() + b"\n" + body
+    # Only a record within the memory budget stays resident; either way it loads.
+    assert bool(store._resident) == (max_memory_bytes > len(stored))
+    retained = await store.load(scope, "resp")
+    assert retained is not None
+    assert (retained.input, retained.output, retained.encoded_bytes) == (input_items, output, len(stored))
 
 
 @pytest.mark.asyncio

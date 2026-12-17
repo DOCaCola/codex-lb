@@ -66,6 +66,7 @@ from app.core.openai.requests import (
 )
 from app.core.resilience.overload import is_local_overload_error_code
 from app.core.types import JsonObject, JsonValue
+from app.core.utils.encoded_json import encode_json_object_by_item
 from app.core.utils.locks import fast_lock
 from app.core.utils.request_id import (
     ensure_request_id,
@@ -1526,11 +1527,14 @@ class _HTTPBridgeRequestSubmitMixin:
         enforce_openai_sdk_contract: bool = True,
         upstream_payload_base: JsonObject | None = None,
         input_fingerprints: _InputFingerprints | None = None,
+        serialize_by_item: bool = False,
     ) -> tuple[_WebSocketRequestState, str]:
         """Build the request state and its upstream body.
 
         ``input_fingerprints``, when it describes ``payload.input``, supplies
         the full input fingerprint from the caller's continuity pass.
+        ``serialize_by_item`` encodes the body one input item at a time, for a
+        caller that prepares a heavy body in a worker thread.
         """
         deduped_replayed_input_count: int | None = None
         deduped_replayed_input_fingerprint: str | None = None
@@ -1657,7 +1661,11 @@ class _HTTPBridgeRequestSubmitMixin:
                 deduped_replayed_tool_call_count,
                 payload.previous_response_id,
             )
-        text_data = json.dumps(upstream_payload, ensure_ascii=True, separators=(",", ":"))
+        text_data = (
+            encode_json_object_by_item(upstream_payload)
+            if serialize_by_item
+            else json.dumps(upstream_payload, ensure_ascii=True, separators=(",", ":"))
+        )
 
         request_state.request_text = text_data
         _record_request_body_account_neutrality(request_state, text_data, upstream_payload)

@@ -1608,6 +1608,13 @@ def _input_content_part_is_self_contained(
 def _url_is_account_neutral(value: JsonValue | None, *, allow_data: bool) -> bool:
     if not isinstance(value, str) or not value.strip():
         return False
+    # An inline image is megabytes of text that ``urlsplit`` scans several
+    # times and then keeps alive in its cache. A value that starts with
+    # ``data:`` and no authority has that scheme, and nothing in it can fail to
+    # split. The authority marker is ``//``; tab and line breaks are skipped
+    # by the parser, so they may hide one and take the full parse.
+    if value.startswith("data:") and value[5:6] not in ("/", "\t", "\n", "\r"):
+        return allow_data
     try:
         scheme = urlsplit(value).scheme.lower()
     except ValueError:

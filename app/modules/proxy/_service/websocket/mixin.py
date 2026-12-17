@@ -5,7 +5,7 @@ import json
 import logging
 import sys
 from collections import deque
-from collections.abc import Collection, Generator
+from collections.abc import Callable, Collection, Generator
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -111,6 +111,7 @@ from app.core.upstream_proxy import UpstreamProxyRouteError
 from app.core.usage.logs import CANCELLED_STATUS, WEBSOCKET_CONNECTION_LIMIT_ERROR_CODE
 from app.core.usage.request_operation import refine_responses_operation
 from app.core.usage.service_tiers import billable_service_tier
+from app.core.utils.body_work import is_heavy_body, run_body_work
 from app.core.utils.request_id import get_request_id, reset_request_id, set_request_id
 from app.core.utils.sse import CODEX_KEEPALIVE_FRAME as CODEX_KEEPALIVE_FRAME  # noqa: F401
 from app.core.utils.sse import format_sse_event
@@ -2012,6 +2013,7 @@ class _WebSocketMixin:
                                     client_ip=client_ip,
                                     synthesized_turn_state=synthesized_turn_state,
                                     capability_header_values=capability_header_values,
+                                    frame_bytes=len(text_data),
                                 )
                                 if await _websocket_full_replay_should_wait_for_continuity(
                                     prepared_request.request_state,
@@ -2057,6 +2059,7 @@ class _WebSocketMixin:
                                         client_ip=client_ip,
                                         synthesized_turn_state=synthesized_turn_state,
                                         capability_header_values=capability_header_values,
+                                        frame_bytes=len(text_data),
                                     )
                                 request_state = prepared_request.request_state
                                 if resolution is not None and (redirect := resolution.redirect) is not None:
@@ -3128,9 +3131,11 @@ class _WebSocketMixin:
                         account_stamp = _request_state_account_stamp(account, request_state)
                         text_data = _text_with_account_stamp(text_data, account_stamp)
                         if unstamped_fresh_text is not None:
-                            fresh_upstream_request_text = _text_with_account_stamp(
-                                unstamped_fresh_text,
-                                account_stamp,
+                            # A full resend is its own fresh body; its stamp is the one just made.
+                            fresh_upstream_request_text = (
+                                text_data
+                                if unstamped_fresh_text is unstamped_text
+                                else _text_with_account_stamp(unstamped_fresh_text, account_stamp)
                             )
                             _websocket_enforce_response_create_text_size(request_state, fresh_upstream_request_text)
                             request_state.fresh_upstream_request_text = fresh_upstream_request_text
@@ -3695,8 +3700,14 @@ class _WebSocketMixin:
         synthesized_turn_state: str | None = None,
         capability_header_values: tuple[str, ...] | None = None,
         model_resolution: ModelResolution | None = None,
+        frame_bytes: int = 0,
     ) -> _PreparedWebSocketRequest:
-        """Validate a create frame, reserve usage, and prepare safe continuity metadata."""
+        """Validate a create frame, reserve usage, and prepare safe continuity metadata.
+
+        ``frame_bytes`` is the size of the client frame ``payload`` was parsed
+        from. With the stored history the frame expands to, it decides whether
+        the body is serialized in a worker thread (see ``body_work``).
+        """
         proxy = cast(_WebSocketServiceProtocol, self)
         _ = proxy
         refreshed_api_key = (
@@ -3719,6 +3730,7 @@ class _WebSocketMixin:
         )
         original_client_previous_id = _facade()._previous_response_id_from_payload(payload)
         replay_account_id = None
+        body_bytes = frame_bytes
         if original_client_previous_id is not None and replay_conversation_id is not None:
             retained = await self._http_fallback_replay_store.load(
                 ReplayScope(refreshed_api_key.id if refreshed_api_key is not None else None, replay_conversation_id),
@@ -3731,6 +3743,7 @@ class _WebSocketMixin:
                 if isinstance(delta, list):
                     payload = {**payload, "input": retained.expand(cast(list[JsonValue], delta))}
                     payload.pop("previous_response_id", None)
+                    body_bytes += retained.encoded_bytes
                     if model_resolution is not None and retained.model == model_resolution.model:
                         replay_account_id = retained.account_id
                     _facade().logger.info("websocket_http_history_expanded")
@@ -3753,6 +3766,7 @@ class _WebSocketMixin:
                     "input": [*continuity_state.last_completed_history, *cast(list[JsonValue], delta)],
                 }
                 payload.pop("previous_response_id", None)
+                body_bytes += continuity_state.last_completed_history_bytes
                 _facade().logger.info("websocket_replayed_anchor_materialized")
         # Normalization may retain nested client objects. Own the complete
         # replay history before any normalization or upstream shaping occurs.
@@ -4001,6 +4015,7 @@ class _WebSocketMixin:
         # and sends only the new items. The history recorded for that response
         # completes such a delta into the full resend a replay needs.
         client_anchor_history: list[JsonValue] | None = None
+        client_anchor_history_bytes = 0
         if (
             session_anchor is None
             and continuity_state is not None
@@ -4009,8 +4024,10 @@ class _WebSocketMixin:
         ):
             if responses_payload.previous_response_id == continuity_state.last_completed_response_id:
                 client_anchor_history = continuity_state.last_completed_history
+                client_anchor_history_bytes = continuity_state.last_completed_history_bytes
             elif responses_payload.previous_response_id == continuity_state.empty_prewarm_response_id:
                 client_anchor_history = continuity_state.empty_prewarm_history
+                client_anchor_history_bytes = continuity_state.empty_prewarm_history_bytes
         session_id = _owner_lookup_session_id_from_headers(
             headers,
             synthesized_turn_state=synthesized_turn_state,
@@ -4034,8 +4051,11 @@ class _WebSocketMixin:
             ),
             request_usage_budget=estimate_api_key_request_usage(responses_payload),
         )
+        heavy_body = is_heavy_body(body_bytes)
         try:
-            request_state, text_data = proxy._prepare_response_bridge_request_state(
+            request_state, text_data = await run_body_work(
+                heavy_body,
+                proxy._prepare_response_bridge_request_state,
                 responses_payload,
                 api_key=refreshed_api_key,
                 api_key_reservation=reservation,
@@ -4046,10 +4066,21 @@ class _WebSocketMixin:
                 headers=headers,
                 session_id=session_id,
                 input_fingerprints=client_input_fingerprints,
+                serialize_by_item=heavy_body,
             )
-        except ProxyResponseError:
+        except (ProxyResponseError, asyncio.CancelledError):
+            # Only the worker-thread wait of a heavy body can be cancelled here.
             await proxy._release_websocket_reservation(reservation)
             raise
+
+        async def replay_body_work[T](heavy: bool, work: Callable[[], T]) -> T:
+            """Build a replay body; a cancelled worker-thread wait gives the reservation back."""
+            try:
+                return await run_body_work(heavy, work)
+            except asyncio.CancelledError:
+                await proxy._release_websocket_request_state_reservation(request_state)
+                raise
+
         request_state.request_operation = refine_responses_operation(
             request_state.request_operation,
             terminal_compaction=terminal_compaction,
@@ -4092,12 +4123,16 @@ class _WebSocketMixin:
             request_state.input_item_count = original_input_item_count or request_state.input_item_count
             request_state.input_full_fingerprint = original_input_fingerprint
             if original_full_resend_payload is not None:
-                request_state.fresh_upstream_request_text = _facade()._response_create_text_with_size_guard(
-                    original_full_resend_payload,
-                    include_type_field=True,
-                    client_metadata=client_metadata,
-                    request_state=request_state,
-                    transport=_REQUEST_TRANSPORT_WEBSOCKET,
+                request_state.fresh_upstream_request_text = await replay_body_work(
+                    heavy_body,
+                    lambda: _facade()._response_create_text_with_size_guard(
+                        original_full_resend_payload,
+                        include_type_field=True,
+                        client_metadata=client_metadata,
+                        request_state=request_state,
+                        transport=_REQUEST_TRANSPORT_WEBSOCKET,
+                        serialize_by_item=heavy_body,
+                    ),
                 )
                 original_full_resend_input = (
                     original_full_resend_payload.get("input")
@@ -4139,12 +4174,16 @@ class _WebSocketMixin:
                 responses_payload.previous_response_id,
             )
         if client_full_resend_payload is not None and not request_state.proxy_injected_previous_response_id:
-            request_state.fresh_upstream_request_text = _facade()._response_create_text_with_size_guard(
-                client_full_resend_payload,
-                include_type_field=True,
-                client_metadata=full_resend_client_metadata,
-                request_state=request_state,
-                transport=_REQUEST_TRANSPORT_WEBSOCKET,
+            request_state.fresh_upstream_request_text = await replay_body_work(
+                heavy_body,
+                lambda: _facade()._response_create_text_with_size_guard(
+                    client_full_resend_payload,
+                    include_type_field=True,
+                    client_metadata=full_resend_client_metadata,
+                    request_state=request_state,
+                    transport=_REQUEST_TRANSPORT_WEBSOCKET,
+                    serialize_by_item=heavy_body,
+                ),
             )
             request_state.fresh_upstream_request_is_retry_safe = request_state.fresh_upstream_request_text is not None
             # A marker-only trusted incremental frame yields a fresh body with
@@ -4166,37 +4205,52 @@ class _WebSocketMixin:
         if request_state.proxy_injected_previous_response_id:
             if isinstance(original_full_resend_input, list):
                 request_state.materialized_input = list(cast(list[JsonValue], original_full_resend_input))
+                request_state.materialized_input_bytes = body_bytes
         elif responses_payload.previous_response_id is None:
             request_state.materialized_input = (
                 [{"role": "user", "content": responses_payload.input}]
                 if isinstance(responses_payload.input, str)
                 else list(cast(list[JsonValue], responses_payload.input))
             )
+            request_state.materialized_input_bytes = body_bytes
         elif client_full_resend_payload is not None:
             request_state.materialized_input = client_full_resend_input_items
+            request_state.materialized_input_bytes = body_bytes
         elif client_anchor_history is not None:
             materialized_input = [*client_anchor_history, *cast(list[JsonValue], responses_payload.input)]
             request_state.materialized_input = materialized_input
-            # The recorded history can begin with the first turn's tool bundle, which makes
-            # the replay a Responses Lite body like that turn; it is serialized as one.
-            history_payload = responses_payload.model_copy(
-                update={"previous_response_id": None, "input": materialized_input, "client_metadata": None}
-            )
-            history_body = history_payload.to_payload()
-            history_metadata = _facade()._response_create_client_metadata(
-                {**history_body, "client_metadata": full_resend_client_metadata},
-                headers=headers,
-            )
-            request_state.fresh_upstream_request_text = _facade()._response_create_text_with_size_guard(
-                history_payload.model_copy(update={"client_metadata": history_metadata}),
-                include_type_field=True,
-                client_metadata=history_metadata,
-                request_state=request_state,
-                transport=_REQUEST_TRANSPORT_WEBSOCKET,
+            request_state.materialized_input_bytes = body_bytes + client_anchor_history_bytes
+            heavy_history = is_heavy_body(request_state.materialized_input_bytes)
+
+            def history_replay_body() -> tuple[str | None, bool]:
+                # The recorded history can begin with the first turn's tool bundle, which makes
+                # the replay a Responses Lite body like that turn; it is serialized as one.
+                history_payload = responses_payload.model_copy(
+                    update={"previous_response_id": None, "input": materialized_input, "client_metadata": None}
+                )
+                history_body = history_payload.to_payload()
+                history_metadata = _facade()._response_create_client_metadata(
+                    {**history_body, "client_metadata": full_resend_client_metadata},
+                    headers=headers,
+                )
+                history_text = _facade()._response_create_text_with_size_guard(
+                    history_payload.model_copy(update={"client_metadata": history_metadata}),
+                    include_type_field=True,
+                    client_metadata=history_metadata,
+                    request_state=request_state,
+                    transport=_REQUEST_TRANSPORT_WEBSOCKET,
+                    serialize_by_item=heavy_history,
+                )
+                return history_text, _payload_uses_responses_lite(history_body)
+
+            # Every delta turn of a long conversation rebuilds this body, so a
+            # heavy one is built off the event loop.
+            request_state.fresh_upstream_request_text, history_uses_responses_lite = await replay_body_work(
+                heavy_history, history_replay_body
             )
             request_state.fresh_upstream_request_is_retry_safe = request_state.fresh_upstream_request_text is not None
             request_state.fresh_upstream_request_responses_lite_model = (
-                responses_payload.model if _payload_uses_responses_lite(history_body) else None
+                responses_payload.model if history_uses_responses_lite else None
             )
         affinity_policy = _sticky_key_for_responses_request(
             # Only the proven restart uses the pre-injection body. Ordinary

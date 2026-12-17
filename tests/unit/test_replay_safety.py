@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 import pytest
 from typing_extensions import TypedDict
@@ -7151,3 +7152,49 @@ def test_the_join_canonicalizes_each_item_once_rather_than_once_per_comparison(
     # The chain's questions and its answer, then the client's copy of both plus
     # the new question: one key each, and not one more.
     assert keys_built == (500 + 1) + (500 + 2)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "data:image/png;base64,AAAA",
+        "data:",
+        "data:[",
+        "data:/x",
+        "data://[",
+        "data:\t//[",
+        "data:\n/\r/[x",
+        "data:x\n//[",
+        " data:image/png;base64,AAAA",
+        "DATA:image/png;base64,AAAA",
+        "data",
+        "https://example.test/a.png",
+        "http://[::1",
+        "ftp://example.test/a.png",
+        "",
+        "   ",
+        None,
+        7,
+    ],
+)
+@pytest.mark.parametrize("allow_data", [True, False])
+def test_url_neutrality_agrees_with_a_full_url_parse(value: JsonValue, allow_data: bool) -> None:
+    def by_full_parse() -> bool:
+        if not isinstance(value, str) or not value.strip():
+            return False
+        try:
+            scheme = urlsplit(value).scheme.lower()
+        except ValueError:
+            return False
+        return scheme in ({"data", "http", "https"} if allow_data else {"http", "https"})
+
+    assert replay_safety_module._url_is_account_neutral(value, allow_data=allow_data) is by_full_parse()
+
+
+def test_an_inline_image_is_neutral_without_a_url_parse(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unexpected(value: str) -> None:
+        raise AssertionError("an inline image must not be parsed as a URL")
+
+    monkeypatch.setattr(replay_safety_module, "urlsplit", unexpected)
+
+    assert replay_safety_module._url_is_account_neutral("data:image/png;base64," + "A" * 64, allow_data=True)

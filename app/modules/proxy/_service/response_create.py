@@ -34,6 +34,7 @@ from app.core.clients.proxy import (
     _ws_transport_payload_budget_bytes,
     apply_codex_installation_metadata,
 )
+from app.core.clients.responses_transport import utf8_size
 from app.core.config.settings import DEFAULT_HOME_DIR, get_settings
 from app.core.errors import openai_error
 from app.core.ingress_limits import MAX_CONFIGURABLE_RESPONSES_BODY_BYTES
@@ -41,6 +42,7 @@ from app.core.ingress_policy import responses_body_limit_bytes
 from app.core.openai.reasoning import ensure_native_provider_history
 from app.core.openai.requests import ResponsesRequest, sanitize_native_responses_input
 from app.core.types import JsonValue
+from app.core.utils.encoded_json import encode_json_object_by_item
 from app.core.utils.json_guards import is_json_mapping
 from app.modules.proxy._service.support import (
     _PENDING_TOOL_CALL_ITEM_TYPES,
@@ -323,6 +325,7 @@ def _response_create_text_with_size_guard(
     client_metadata: Mapping[str, JsonValue] | None,
     request_state: _WebSocketRequestState,
     transport: str,
+    serialize_by_item: bool = False,
 ) -> str | None:
     # Oversized replay bodies remain valid HTTP requests. Keep their full input;
     # the connection adapter decides transport from the final serialized frame.
@@ -331,7 +334,11 @@ def _response_create_text_with_size_guard(
         include_type_field=include_type_field,
         client_metadata=client_metadata,
     )
-    text = json.dumps(upstream_payload, ensure_ascii=True, separators=(",", ":"))
+    text = (
+        encode_json_object_by_item(upstream_payload)
+        if serialize_by_item
+        else json.dumps(upstream_payload, ensure_ascii=True, separators=(",", ":"))
+    )
     # ``ensure_ascii`` output is pure ASCII: its length is its UTF-8 size.
     if len(text) > responses_body_limit_bytes():
         return None
@@ -611,8 +618,7 @@ def _enforce_response_create_size_limit(request_state: _WebSocketRequestState) -
     if not request_text:
         return
 
-    payload_bytes = request_text.encode("utf-8")
-    payload_size = len(payload_bytes)
+    payload_size = utf8_size(request_text)
     # HTTP can carry frames beyond the WS ceiling. Bound fully expanded replay
     # bodies by the Responses HTTP budget, including injected metadata.
     max_bytes = responses_body_limit_bytes()

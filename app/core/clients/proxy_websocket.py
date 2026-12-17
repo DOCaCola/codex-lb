@@ -76,7 +76,7 @@ from app.core.resilience.network_recovery import (
 )
 from app.core.types import JsonValue
 from app.core.upstream_proxy import ResolvedUpstreamRoute
-from app.core.utils.encoded_json import decode_json_object
+from app.core.utils.encoded_json import EncodedJsonObject, decode_json_object
 from app.core.utils.proxy_env import resolve_websocket_proxy_from_env
 from app.core.utils.request_id import get_request_id
 
@@ -1419,6 +1419,20 @@ def _socket_message_limit(websocket: UpstreamWebSocket, *, whole_frame_limit: in
     return announced
 
 
+def _http_request_from_frame(text: str) -> tuple[EncodedJsonObject, ResponsesRequest]:
+    """Parse a ``response.create`` frame into the HTTP request that replaces it.
+
+    The frame is parsed once. Its members keep their encoded text, so the HTTP
+    body re-encodes only what the HTTP shaping changes (``type``, ``stream``,
+    Lite metadata) and reuses the history verbatim.
+    """
+    frame = decode_json_object(text)
+    payload = dict(frame.values)
+    payload.pop("type", None)
+    payload["stream"] = True
+    return frame, ResponsesRequest.model_validate(payload)
+
+
 async def connect_responses_websocket(
     headers: dict[str, str],
     access_token: str,
@@ -1468,16 +1482,12 @@ async def connect_responses_websocket(
         return UPSTREAM_RESPONSE_CREATE_MAX_BYTES if limit is None else limit
 
     async def stream_http(text: str) -> AsyncGenerator[str, None]:
-        # The frame is parsed once. Its members keep their encoded text, so the
-        # HTTP body re-encodes only what the HTTP shaping changes (``type``,
-        # ``stream``, Lite metadata) and reuses the history verbatim.
-        frame = decode_json_object(text)
-        payload = dict(frame.values)
-        payload.pop("type", None)
-        payload["stream"] = True
+        # Only a frame too large for the socket takes this path. Parsing and
+        # validating it is tens of megabytes of work, done off the event loop.
+        frame, request = await asyncio.to_thread(_http_request_from_frame, text)
         async with aclosing(
             stream_responses(
-                ResponsesRequest.model_validate(payload),
+                request,
                 headers,
                 access_token,
                 account_id,

@@ -1179,6 +1179,9 @@ class _WebSocketRequestState:
     # request's own input, or the anchored response's history followed by the
     # client's delta. ``None`` when the proxy does not know the full context.
     materialized_input: list[JsonValue] | None = None
+    # Serialized size the request and stored history behind ``materialized_input``
+    # arrived with, which tells how heavy that history is to process again.
+    materialized_input_bytes: int = 0
     # Output of the completed or interrupted response, collected once at its
     # terminal event for continuity history and checkpoint retention.
     completed_output: list[JsonValue] | None = None
@@ -1833,6 +1836,8 @@ class _WebSocketContinuityState:
     # on a fresh upstream connection. ``None`` when that history is unknown.
     last_completed_history: list[JsonValue] | None = None
     empty_prewarm_history: list[JsonValue] | None = None
+    last_completed_history_bytes: int = 0
+    empty_prewarm_history_bytes: int = 0
     # The id the client read for ``last_completed_response_id``. A
     # single-lifecycle replay shows the client its first attempt's id while
     # upstream only knows the replay's own id.

@@ -5,6 +5,11 @@ rules (state.ts at 9a27e86992d7a014e0aa92c046199b9fac148201). Small serialized
 entries stay resident; large histories spill to disk. Atomic files also persist
 resident entries for restart recovery. SQLite's process lock serializes file
 publication across workers without depending on Unix-only flock.
+
+Records are encoded, hashed, written and decoded one history item at a time.
+The work runs in a worker thread, and a single ``json`` call over an
+image-heavy history would hold the interpreter lock, and with it the event
+loop, for its whole duration.
 """
 
 from __future__ import annotations
@@ -18,7 +23,7 @@ import tempfile
 from collections import OrderedDict
 from collections.abc import Generator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
@@ -26,8 +31,12 @@ import anyio
 
 from app.core.clock import REAL_CLOCK, Clock
 from app.core.types import JsonValue
+from app.core.utils.encoded_json import encode_json_object_parts, loads_json_object
 
 logger = logging.getLogger(__name__)
+
+# A record file starts with the hex SHA-256 of its body and a newline.
+_DIGEST_HEADER_BYTES = hashlib.sha256().digest_size * 2 + 1
 
 
 @dataclass(frozen=True)
@@ -60,6 +69,8 @@ class ReplayHistory:
     output: list[JsonValue]
     chat_input: list[JsonValue] | None = None
     chat_instructions: str | None = None
+    # Size of the stored record, a measure of how heavy the history is to process.
+    encoded_bytes: int = field(default=0, compare=False)
 
     def expand(self, delta: list[JsonValue]) -> list[JsonValue]:
         history = [*self.input, *self.output]
@@ -81,6 +92,27 @@ class ReplayHistory:
 class ScopedReplayHistory:
     response_id: str
     history: ReplayHistory
+
+
+def _history_from_record(serialized: bytes, content: bytes) -> ReplayHistory | None:
+    """Decode a digest-checked record body; ``None`` when its members have the wrong types."""
+    body = loads_json_object(content.decode())
+    account_id = body.get("account_id")
+    model = body.get("model")
+    input_items = body.get("input")
+    output = body.get("output")
+    chat_input = body.get("chat_input")
+    chat_instructions = body.get("chat_instructions")
+    if (
+        not isinstance(account_id, str)
+        or not isinstance(model, str)
+        or not isinstance(input_items, list)
+        or not isinstance(output, list)
+        or not (chat_input is None or isinstance(chat_input, list))
+        or not (chat_instructions is None or isinstance(chat_instructions, str))
+    ):
+        return None
+    return ReplayHistory(account_id, model, input_items, output, chat_input, chat_instructions, len(serialized))
 
 
 class HTTPFallbackReplayStore:
@@ -200,32 +232,10 @@ class HTTPFallbackReplayStore:
                 digest, separator, content = serialized.partition(b"\n")
                 if not separator or digest != hashlib.sha256(content).hexdigest().encode():
                     continue
-                body = json.loads(content)
-                if (
-                    not isinstance(body, dict)
-                    or not isinstance(body.get("account_id"), str)
-                    or not isinstance(body.get("model"), str)
-                    or not isinstance(body.get("input"), list)
-                    or not isinstance(body.get("output"), list)
-                    or body.get("chat_input") is not None
-                    and not isinstance(body["chat_input"], list)
-                    or body.get("chat_instructions") is not None
-                    and not isinstance(body["chat_instructions"], str)
-                ):
+                history = _history_from_record(serialized, content)
+                if history is None:
                     continue
-                result.append(
-                    ScopedReplayHistory(
-                        metadata["response_id"],
-                        ReplayHistory(
-                            body["account_id"],
-                            body["model"],
-                            body["input"],
-                            body["output"],
-                            body.get("chat_input"),
-                            body.get("chat_instructions"),
-                        ),
-                    )
-                )
+                result.append(ScopedReplayHistory(metadata["response_id"], history))
             return result
 
     def _load(self, scope: StoreScope, response_id: str) -> ReplayHistory | None:
@@ -247,27 +257,10 @@ class HTTPFallbackReplayStore:
                 self._resident.pop(path, None)
                 raise ValueError("Replay digest mismatch")
             self._retain(path, stamp, serialized)
-            body = json.loads(content)
-            if (
-                not isinstance(body, dict)
-                or not isinstance(body.get("account_id"), str)
-                or not isinstance(body.get("model"), str)
-                or not isinstance(body.get("input"), list)
-                or not isinstance(body.get("output"), list)
-                or body.get("chat_input") is not None
-                and not isinstance(body["chat_input"], list)
-                or body.get("chat_instructions") is not None
-                and not isinstance(body["chat_instructions"], str)
-            ):
+            history = _history_from_record(serialized, content)
+            if history is None:
                 raise ValueError("Invalid replay entry")
-            return ReplayHistory(
-                body["account_id"],
-                body["model"],
-                body["input"],
-                body["output"],
-                body.get("chat_input"),
-                body.get("chat_instructions"),
-            )
+            return history
 
     async def remember(
         self,
@@ -309,7 +302,7 @@ class HTTPFallbackReplayStore:
         chat_input: list[JsonValue] | None,
         chat_instructions: str | None,
     ) -> None:
-        request = json.loads(request_text)
+        request = loads_json_object(request_text)
         if request.get("previous_response_id"):
             return
         input_value = original_input if original_input is not None else request.get("input", [])
@@ -324,26 +317,43 @@ class HTTPFallbackReplayStore:
         if chat_input is not None:
             record["chat_input"] = chat_input
             record["chat_instructions"] = chat_instructions
-        body = json.dumps(record, separators=(",", ":")).encode()
-        body = hashlib.sha256(body).hexdigest().encode() + b"\n" + body
-        if len(body) > min(self.max_entry_bytes, self.max_total_bytes):
-            logger.warning("http_fallback_replay_entry_too_large bytes=%d", len(body))
+        # The parts are ASCII, so their lengths are the record's size on disk.
+        parts = encode_json_object_parts(record)
+        size = _DIGEST_HEADER_BYTES + sum(map(len, parts))
+        if size > min(self.max_entry_bytes, self.max_total_bytes):
+            logger.warning("http_fallback_replay_entry_too_large bytes=%d", size)
             return
+        resident = size <= self.max_memory_bytes
         with self._locked():
             path = self._path(scope, response_id)
             path.unlink(missing_ok=True)
-            self._prune(incoming_bytes=len(body))
+            self._prune(incoming_bytes=size)
             fd, name = tempfile.mkstemp(suffix=".tmp", dir=self.directory)
             temporary = Path(name)
             try:
                 with os.fdopen(fd, "wb") as stream:
-                    stream.write(body)
+                    # The digest precedes the body it covers: reserve its place,
+                    # hash while writing, then fill it in.
+                    stream.write(bytes(_DIGEST_HEADER_BYTES))
+                    digest = hashlib.sha256()
+                    chunks: list[bytes] = []
+                    for part in parts:
+                        chunk = part.encode("ascii")
+                        digest.update(chunk)
+                        stream.write(chunk)
+                        if resident:
+                            chunks.append(chunk)
+                    header = digest.hexdigest().encode() + b"\n"
+                    stream.seek(0)
+                    stream.write(header)
                     stream.flush()
                     os.fsync(stream.fileno())
                 temporary.replace(path)
                 completed_at = self._clock.time()
                 os.utime(path, (completed_at, completed_at))
-                self._retain(path, path.stat().st_mtime_ns, body)
+                self._resident.pop(path, None)
+                if resident:
+                    self._retain(path, path.stat().st_mtime_ns, header + b"".join(chunks))
                 sidecar = path.with_suffix(".scope")
                 sidecar_fd, sidecar_name = tempfile.mkstemp(suffix=".tmp", dir=self.directory)
                 sidecar_temporary = Path(sidecar_name)

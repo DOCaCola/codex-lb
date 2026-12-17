@@ -15,7 +15,13 @@ from app.core.clients.responses_transport import utf8_size
 from app.core.config.settings import Settings
 from app.core.openai.requests import ResponsesRequest
 from app.core.types import JsonValue
-from app.core.utils.encoded_json import EncodedJsonObject, decode_json_object, encode_json_object
+from app.core.utils.encoded_json import (
+    EncodedJsonObject,
+    decode_json_object,
+    encode_json_object,
+    encode_json_object_parts,
+    loads_json_object,
+)
 
 
 def _compact(value: object) -> str:
@@ -31,12 +37,17 @@ def _compact(value: object) -> str:
         '{ "input" : [ {"role" : "user"} ] , "model":"m" }',
         '{"k":1,"k":2}',
         '{"\u00fc":"\u00df"}',
+        '{"input":[]}',
+        '{"input":[ ]}',
+        '{"input": [ 1 ,[2,[3]] , {"a":[4]} ,"x" ] ,"tools":[{"type":"function"}]}',
+        '{"input":[\n{"role":"user","content":"[,]"}\n,\n{"type":"function_call"}\n]}',
     ],
 )
 def test_decode_matches_json_loads_and_records_member_text(text: str) -> None:
     decoded = decode_json_object(text)
 
     assert decoded.values == json.loads(text)
+    assert loads_json_object(text) == json.loads(text)
     assert decoded.encoded.keys() == decoded.values.keys()
     for key, encoded in decoded.encoded.items():
         assert json.loads(encoded) == decoded.values[key]
@@ -44,17 +55,58 @@ def test_decode_matches_json_loads_and_records_member_text(text: str) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["", "[]", '"a"', '{"a":1} x', '{"a" 1}', '{"a":1,}', "{a:1}", '{"a":1 "b":2}', '{"a":}', '{"a":1', "{,}"],
+    [
+        "",
+        "[]",
+        '"a"',
+        '{"a":1} x',
+        '{"a" 1}',
+        '{"a":1,}',
+        "{a:1}",
+        '{"a":1 "b":2}',
+        '{"a":}',
+        '{"a":1',
+        "{,}",
+        '{"a":[1,]}',
+        '{"a":[,1]}',
+        '{"a":[1 2]}',
+        '{"a":[1',
+        '{"a":[1,',
+        '{"a":[',
+        '{"a":[1}',
+    ],
 )
 def test_decode_rejects_anything_that_is_not_one_json_object(text: str) -> None:
     with pytest.raises(json.JSONDecodeError):
         decode_json_object(text)
+    with pytest.raises(json.JSONDecodeError):
+        loads_json_object(text)
 
 
 def test_encode_without_source_is_compact_ascii_json() -> None:
     payload: dict[str, JsonValue] = {"a": [1, True, None], "\u00e9": "\u00df"}
 
     assert encode_json_object(payload) == _compact(payload)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"input": []},
+        {"model": "m", "input": [{"role": "user", "content": "\u00e9"}, [1, [2]], "x", None, 1.5], "store": False},
+        {"input": [{"b": 1, "a": {"d": [], "c": {}}}], "tools": [{"type": "function"}], "\u00fc": {"k": [1]}},
+    ],
+)
+def test_encoded_parts_join_to_the_single_pass_encoding(payload: dict[str, JsonValue]) -> None:
+    assert "".join(encode_json_object_parts(payload)) == _compact(payload)
+
+
+def test_encoded_parts_split_arrays_per_element() -> None:
+    parts = encode_json_object_parts({"input": [{"a": 1}, {"b": 2}]})
+
+    assert '{"a":1}' in parts
+    assert '{"b":2}' in parts
 
 
 def test_encode_reuses_unchanged_member_text_and_encodes_changed_members() -> None:

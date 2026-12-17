@@ -1083,6 +1083,7 @@ def _record_websocket_continuity_completion(
         if request_state.materialized_input is not None and request_state.completed_output is not None
         else None
     )
+    continuity_state.last_completed_history_bytes = request_state.materialized_input_bytes
     if request_state.input_item_count > 0 and request_state.input_full_fingerprint is not None:
         continuity_state.last_completed_input_count = request_state.input_item_count
         continuity_state.last_completed_input_prefix_fingerprint = request_state.input_full_fingerprint
@@ -1104,6 +1105,7 @@ def _record_websocket_empty_prewarm_completion(
     # turn chained to it references that id, never the hidden upstream one.
     continuity_state.empty_prewarm_response_id = request_state.replay_downstream_response_id or response_id
     continuity_state.empty_prewarm_history = request_state.materialized_input
+    continuity_state.empty_prewarm_history_bytes = request_state.materialized_input_bytes
     continuity_state.empty_prewarm_input_covers_context = request_state.input_covers_anchor_context
     if request_state.input_item_count > 0 and request_state.input_full_fingerprint is not None:
         continuity_state.empty_prewarm_input_count = request_state.input_item_count
