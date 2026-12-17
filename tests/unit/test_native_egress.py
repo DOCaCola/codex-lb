@@ -1188,6 +1188,59 @@ os._exit(9)
     await client.aclose()
 
 
+@pytest.mark.asyncio
+async def test_native_websocket_close_cancels_an_unacknowledged_send(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    helper = tmp_path / "native-helper"
+    seen = tmp_path / "commands.log"
+    _write_helper(
+        helper,
+        f"""#!/usr/bin/env python3
+import json
+import sys
+
+for command in commands():
+    request_id = command["request_id"]
+    with open({str(seen)!r}, "a", encoding="utf-8") as log:
+        log.write(command["type"] + "\\n")
+    if command["type"] == "websocket_connect":
+        print(json.dumps({{
+            "type": "websocket_open", "request_id": request_id,
+            "status": 101, "headers": [],
+        }}), flush=True)
+    elif command["type"] == "cancel":
+        print(json.dumps({{"type": "cancelled", "request_id": request_id}}), flush=True)
+    # A send stays unacknowledged, as when the upload is stalled. A close
+    # would wait behind it, so it gets no reply either.
+""",
+    )
+    monkeypatch.setattr(native_egress_module, "_NATIVE_WEBSOCKET_COMMAND_TIMEOUT_SECONDS", 0.2)
+    client = SubprocessNativeEgressClient(helper)
+    websocket = await client.websocket(
+        NativeWebSocketRequest(
+            url="wss://example.test/codex/responses",
+            headers={},
+            connect_timeout_seconds=2,
+            max_message_bytes=1024,
+        )
+    )
+
+    with pytest.raises(NativeEgressTransportError, match="acknowledgement timed out"):
+        await websocket.send_text("stalled upload")
+    assert client._streams
+
+    await asyncio.wait_for(websocket.close(), timeout=1)
+
+    assert seen.read_text(encoding="utf-8").splitlines() == [
+        "websocket_connect",
+        "websocket_send_text",
+        "cancel",
+    ]
+    assert not client._streams
+    await client.aclose()
+
+
 def _sse_helper_source(events: list[dict[str, object]]) -> str:
     return f"""#!/usr/bin/env python3
 import json

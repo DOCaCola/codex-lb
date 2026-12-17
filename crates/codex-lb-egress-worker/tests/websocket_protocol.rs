@@ -4,7 +4,7 @@ use std::time::Duration;
 use futures_util::SinkExt;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::TcpListener;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::oneshot;
@@ -70,32 +70,55 @@ async fn read_event_within(
 
 /// Send one text message: the command line, then its raw payload.
 async fn send_text(stdin: &mut ChildStdin, request_id: &str, command_id: &str, text: &str) {
+    send_payload(
+        stdin,
+        "websocket_send_text",
+        request_id,
+        command_id,
+        text.as_bytes(),
+    )
+    .await;
+}
+
+/// Send one data message: the command line, then its raw payload.
+async fn send_payload(
+    stdin: &mut ChildStdin,
+    command_type: &str,
+    request_id: &str,
+    command_id: &str,
+    payload: &[u8],
+) {
     write_command(
         stdin,
         &json!({
-            "type": "websocket_send_text",
+            "type": command_type,
             "request_id": request_id,
             "command_id": command_id,
-            "payload_bytes": text.len()
+            "payload_bytes": payload.len()
         }),
     )
     .await;
     stdin
-        .write_all(text.as_bytes())
+        .write_all(payload)
         .await
         .expect("send native helper payload");
 }
 
+/// Bytes with no structure for deflate to use.
+fn pseudo_random_bytes(len: usize) -> impl Iterator<Item = u8> {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    (0..len).map(move |_| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 32) as u8
+    })
+}
+
 /// Text deflate cannot collapse, so compressed fragments keep a realistic size.
 fn incompressible_text(len: usize) -> String {
-    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
-    (0..len)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            char::from(b'a' + (state % 26) as u8)
-        })
+    pseudo_random_bytes(len)
+        .map(|byte| char::from(b'a' + byte % 26))
         .collect()
 }
 
@@ -405,31 +428,31 @@ async fn oversized_message_names_the_capacity_limit() {
 const FRAGMENT_BYTES: usize = 1024 * 1024;
 
 /// A message above one fragment must reach the peer intact without any frame
-/// exceeding the fragment size, with and without negotiated compression.
-async fn assert_large_message_arrives_in_bounded_fragments(mut config: WebSocketConfig) {
-    let text = incompressible_text(3 * FRAGMENT_BYTES + 17);
-    let expected = text.clone();
+/// exceeding `frame_limit` on the wire.
+async fn assert_large_message_arrives_in_bounded_fragments(
+    mut config: WebSocketConfig,
+    upload: Message,
+    frame_limit: usize,
+) {
+    let expected = upload.clone();
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind websocket server");
     let address = listener.local_addr().expect("server address");
     let (release_server, wait_for_release) = oneshot::channel::<()>();
-    config.max_frame_size = Some(FRAGMENT_BYTES);
+    config.max_frame_size = Some(frame_limit);
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept websocket client");
         let mut websocket = accept_async_with_config(stream, Some(config))
             .await
             .expect("accept websocket handshake");
-        let message = websocket
+        let received = websocket
             .next()
             .await
             .expect("fragmented message")
             .expect("frames within the server frame limit");
-        let Message::Text(received) = message else {
-            panic!("unexpected message: {message:?}");
-        };
         assert_eq!(received.len(), expected.len());
-        assert!(received.as_str() == expected, "reassembled text differs");
+        assert!(received == expected, "reassembled message differs");
         wait_for_release.await.expect("release websocket server");
     });
 
@@ -449,7 +472,12 @@ async fn assert_large_message_arrives_in_bounded_fragments(mut config: WebSocket
     let open = read_event(&mut lines, "open event timeout").await;
     assert_eq!(open["type"], "websocket_open");
 
-    send_text(&mut stdin, "fragment-test", "upload", &text).await;
+    let (command_type, payload) = match &upload {
+        Message::Text(text) => ("websocket_send_text", text.as_bytes()),
+        Message::Binary(data) => ("websocket_send_binary", data.as_ref()),
+        other => panic!("unsupported upload: {other:?}"),
+    };
+    send_payload(&mut stdin, command_type, "fragment-test", "upload", payload).await;
     let sent = read_event_within(&mut lines, Duration::from_secs(10), "sent event timeout").await;
     assert_eq!(sent["type"], "websocket_sent", "upload failed: {sent}");
     assert_eq!(sent["command_id"], "upload");
@@ -465,12 +493,36 @@ async fn assert_large_message_arrives_in_bounded_fragments(mut config: WebSocket
 
 #[tokio::test]
 async fn large_message_is_sent_in_bounded_fragments() {
-    assert_large_message_arrives_in_bounded_fragments(WebSocketConfig::default()).await;
+    assert_large_message_arrives_in_bounded_fragments(
+        WebSocketConfig::default(),
+        Message::text(incompressible_text(3 * FRAGMENT_BYTES + 17)),
+        FRAGMENT_BYTES,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn large_message_fragments_share_the_negotiated_compression() {
-    assert_large_message_arrives_in_bounded_fragments(deflate_server_config()).await;
+    assert_large_message_arrives_in_bounded_fragments(
+        deflate_server_config(),
+        Message::text(incompressible_text(3 * FRAGMENT_BYTES + 17)),
+        FRAGMENT_BYTES,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn incompressible_fragments_grow_only_by_the_deflate_framing() {
+    // The fragment size bounds the message bytes a frame carries. Deflate
+    // stores data it cannot compress and adds a few bytes per stored block.
+    const DEFLATE_FRAMING_BYTES: usize = 1024;
+    let data: Vec<u8> = pseudo_random_bytes(3 * FRAGMENT_BYTES + 17).collect();
+    assert_large_message_arrives_in_bounded_fragments(
+        deflate_server_config(),
+        Message::binary(data),
+        FRAGMENT_BYTES + DEFLATE_FRAMING_BYTES,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -496,14 +548,14 @@ async fn inbound_frames_are_relayed_while_a_send_is_blocked() {
                 Err(error) => panic!("server read failed: {error}"),
             }
         }
-        // Leave the upload and the helper's next ping unread for longer than
-        // the pong timeout, and speak to the helper in the meantime.
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Leave the upload and the helper's pings unread for longer than the
+        // pong timeout in total, and speak to the helper halfway through.
+        tokio::time::sleep(Duration::from_millis(600)).await;
         websocket
             .send(Message::text("during-upload"))
             .await
             .expect("send frame during the upload");
-        tokio::time::sleep(Duration::from_millis(900)).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
         loop {
             match websocket.next().await.expect("uploaded message") {
                 Ok(Message::Text(text)) => {
@@ -539,7 +591,7 @@ async fn inbound_frames_are_relayed_while_a_send_is_blocked() {
         "connect_timeout_ms": 2_000,
         "max_message_bytes": 1_024,
         "ping_interval_ms": 50,
-        "ping_timeout_ms": 800,
+        "ping_timeout_ms": 1_000,
         "proxy_url": null
     });
     write_command(&mut stdin, &connect).await;
@@ -565,8 +617,9 @@ async fn inbound_frames_are_relayed_while_a_send_is_blocked() {
     assert_eq!(during["type"], "websocket_text", "upload stalled: {during}");
     assert_eq!(during["text"], "during-upload");
 
-    // The frame also proved the transport alive, so the ping left unanswered
-    // for the whole upload must not trip the pong watchdog.
+    // The pong deadline keeps running during the upload. The frame proved
+    // the transport alive and restarted it, so the upload outlives the pings
+    // the server left unanswered before that frame.
     let sent = read_event_within(&mut lines, Duration::from_secs(10), "sent event timeout").await;
     assert_eq!(sent["type"], "websocket_sent", "upload failed: {sent}");
     assert_eq!(sent["command_id"], "upload");
@@ -653,6 +706,17 @@ async fn peer_close_during_a_blocked_send_is_reported_without_acknowledgement() 
 
     // The interrupted send is never acknowledged.
     drop(stdin);
+    assert_no_acknowledgement_follows(&mut lines).await;
+    tokio::time::timeout(Duration::from_secs(2), helper.wait())
+        .await
+        .expect("helper exit timeout")
+        .expect("wait for helper");
+    release_server.send(()).expect("release websocket server");
+    server.await.expect("websocket server task");
+}
+
+/// Read helper events until its output ends, asserting the upload was never acknowledged.
+async fn assert_no_acknowledgement_follows(lines: &mut HelperLines) {
     while let Some(line) = tokio::time::timeout(Duration::from_secs(2), lines.next_line())
         .await
         .expect("helper output timeout")
@@ -661,6 +725,158 @@ async fn peer_close_during_a_blocked_send_is_reported_without_acknowledgement() 
         let event: Value = serde_json::from_str(&line).expect("decode native helper event");
         assert_ne!(event["type"], "websocket_sent", "unexpected: {event}");
     }
+}
+
+#[tokio::test]
+async fn silent_peer_during_a_blocked_send_emits_liveness_timeout() {
+    const UPLOAD_BYTES: usize = 32 * FRAGMENT_BYTES;
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind websocket server");
+    let address = listener.local_addr().expect("server address");
+    let (release_server, wait_for_release) = oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept websocket client");
+        let mut websocket = accept_async_with_config(stream, None)
+            .await
+            .expect("accept websocket handshake");
+        loop {
+            match websocket.next().await.expect("start message") {
+                Ok(Message::Text(text)) if text.as_str() == "start" => break,
+                Ok(_) => {}
+                Err(error) => panic!("server read failed: {error}"),
+            }
+        }
+        // Stop reading: the upload blocks and no ping is answered.
+        wait_for_release.await.expect("server release");
+    });
+
+    let (mut helper, mut stdin, mut lines) = start_helper().await;
+    let connect = json!({
+        "type": "websocket_connect",
+        "request_id": "silent-peer-test",
+        "url": format!("ws://{address}/v1/responses"),
+        "headers": [],
+        "connect_timeout_ms": 2_000,
+        "max_message_bytes": 1_024,
+        "ping_interval_ms": 50,
+        "ping_timeout_ms": 200,
+        "proxy_url": null
+    });
+    write_command(&mut stdin, &connect).await;
+    let open = read_event(&mut lines, "open event timeout").await;
+    assert_eq!(open["type"], "websocket_open");
+
+    send_text(&mut stdin, "silent-peer-test", "start", "start").await;
+    let started = read_event(&mut lines, "start acknowledgement timeout").await;
+    assert_eq!(started["type"], "websocket_sent");
+
+    send_text(
+        &mut stdin,
+        "silent-peer-test",
+        "upload",
+        &"x".repeat(UPLOAD_BYTES),
+    )
+    .await;
+
+    let failure = read_event(&mut lines, "liveness event timeout").await;
+    assert_eq!(failure["type"], "websocket_error", "unexpected: {failure}");
+    assert_eq!(failure["failure_phase"], "liveness_timeout");
+
+    drop(stdin);
+    assert_no_acknowledgement_follows(&mut lines).await;
+    tokio::time::timeout(Duration::from_secs(2), helper.wait())
+        .await
+        .expect("helper exit timeout")
+        .expect("wait for helper");
+    release_server.send(()).expect("release websocket server");
+    server.await.expect("websocket server task");
+}
+
+#[tokio::test]
+async fn peer_close_during_a_flowing_send_stops_the_upload() {
+    const UPLOAD_BYTES: usize = 64 * FRAGMENT_BYTES;
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind websocket server");
+    let address = listener.local_addr().expect("server address");
+    let (release_server, mut wait_for_release) = oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept websocket client");
+        // The server rejects the message once two fragments have arrived.
+        let mut config = WebSocketConfig::default();
+        config.max_message_size = Some(2 * FRAGMENT_BYTES);
+        let mut websocket = accept_async_with_config(stream, Some(config))
+            .await
+            .expect("accept websocket handshake");
+        loop {
+            match websocket.next().await.expect("start message") {
+                Ok(Message::Text(text)) if text.as_str() == "start" => break,
+                Ok(_) => {}
+                Err(error) => panic!("server read failed: {error}"),
+            }
+        }
+        let rejected = websocket.next().await.expect("oversized message");
+        assert!(rejected.is_err(), "unexpected: {rejected:?}");
+        websocket
+            .send(Message::Close(Some(CloseFrame {
+                code: CloseCode::Size,
+                reason: "message too big".into(),
+            })))
+            .await
+            .expect("send close frame during the upload");
+        // Keep draining the socket, so the helper's writes never block and
+        // only its read ahead of a fragment can notice the close.
+        let stream = websocket.get_mut();
+        let mut discarded = vec![0_u8; 64 * 1024];
+        loop {
+            tokio::select! {
+                _ = &mut wait_for_release => return,
+                read = stream.read(&mut discarded) => {
+                    if !matches!(read, Ok(1..)) {
+                        break;
+                    }
+                }
+            }
+        }
+        wait_for_release.await.expect("server release");
+    });
+
+    let (mut helper, mut stdin, mut lines) = start_helper().await;
+    let connect = json!({
+        "type": "websocket_connect",
+        "request_id": "close-during-flow-test",
+        "url": format!("ws://{address}/v1/responses"),
+        "headers": [],
+        "connect_timeout_ms": 2_000,
+        "max_message_bytes": 1_024,
+        "ping_interval_ms": 20_000,
+        "ping_timeout_ms": 120_000,
+        "proxy_url": null
+    });
+    write_command(&mut stdin, &connect).await;
+    let open = read_event(&mut lines, "open event timeout").await;
+    assert_eq!(open["type"], "websocket_open");
+
+    send_text(&mut stdin, "close-during-flow-test", "start", "start").await;
+    let started = read_event(&mut lines, "start acknowledgement timeout").await;
+    assert_eq!(started["type"], "websocket_sent");
+
+    send_text(
+        &mut stdin,
+        "close-during-flow-test",
+        "upload",
+        &"x".repeat(UPLOAD_BYTES),
+    )
+    .await;
+
+    let closed = read_event(&mut lines, "close event timeout").await;
+    assert_eq!(closed["type"], "websocket_close", "unexpected: {closed}");
+    assert_eq!(closed["code"], 1009);
+    assert_eq!(closed["close_frame_received"], true);
+
+    drop(stdin);
+    assert_no_acknowledgement_follows(&mut lines).await;
     tokio::time::timeout(Duration::from_secs(2), helper.wait())
         .await
         .expect("helper exit timeout")

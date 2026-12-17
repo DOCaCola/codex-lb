@@ -60,6 +60,7 @@ from app.core.clients.proxy import (
 )
 from app.core.clients.upstream_websocket_limits import (
     MAX_MESSAGE_BYTES_HEADER,
+    parse_max_message_bytes,
     upstream_websocket_message_limits,
 )
 from app.core.config.dashboard_overrides import with_dashboard_overrides
@@ -497,10 +498,9 @@ class WebsocketsUpstreamWebSocket:
         headers = getattr(response, "headers", None)
         if headers is None:
             return None
-        value = headers.get(name)
-        if value is None:
-            return None
-        return str(value)
+        # A header the peer repeated has no single value.
+        values = headers.get_all(name)
+        return str(values[0]) if len(values) == 1 else None
 
 
 class NativeUpstreamWebSocket:
@@ -1401,6 +1401,24 @@ def _native_websocket_handshake_error(
     )
 
 
+def _socket_message_limit(websocket: UpstreamWebSocket, *, whole_frame_limit: int) -> int | None:
+    """Largest message the socket carries, when its handshake announced one.
+
+    The native helper and the ``websockets`` client split a large message into
+    bounded continuation frames, as the Codex client does. The aiohttp client
+    used for routed connections without the helper writes each message as one
+    frame, so ``whole_frame_limit`` caps what it carries whatever the upstream
+    announces.
+    """
+    announced = parse_max_message_bytes(websocket.response_header(MAX_MESSAGE_BYTES_HEADER))
+    if announced is None:
+        return None
+    transport = websocket._wrapped if isinstance(websocket, ArchivingUpstreamWebSocket) else websocket
+    if isinstance(transport, CodexUpstreamWebSocket):
+        return min(announced, whole_frame_limit)
+    return announced
+
+
 async def connect_responses_websocket(
     headers: dict[str, str],
     access_token: str,
@@ -1433,17 +1451,21 @@ async def connect_responses_websocket(
             routing_hint=routing_hint,
         )
         if codex_lb_account_id is not None:
-            upstream_websocket_message_limits.record_handshake(
+            await upstream_websocket_message_limits.record_handshake(
                 codex_lb_account_id,
-                websocket.response_header(MAX_MESSAGE_BYTES_HEADER),
+                _socket_message_limit(websocket, whole_frame_limit=UPSTREAM_RESPONSE_CREATE_MAX_BYTES),
             )
         return websocket
 
-    def max_frame_bytes() -> int:
+    def predial_max_frame_bytes() -> int:
         return upstream_websocket_message_limits.response_create_max_bytes(
             codex_lb_account_id,
             default=UPSTREAM_RESPONSE_CREATE_MAX_BYTES,
         )
+
+    def socket_max_frame_bytes(websocket: UpstreamWebSocket) -> int:
+        limit = _socket_message_limit(websocket, whole_frame_limit=UPSTREAM_RESPONSE_CREATE_MAX_BYTES)
+        return UPSTREAM_RESPONSE_CREATE_MAX_BYTES if limit is None else limit
 
     async def stream_http(text: str) -> AsyncGenerator[str, None]:
         # The frame is parsed once. Its members keep their encoded text, so the
@@ -1473,12 +1495,13 @@ async def connect_responses_websocket(
             async for event in events:
                 yield event
 
-    oversized = initial_request_text is not None and utf8_size(initial_request_text) > max_frame_bytes()
+    oversized = initial_request_text is not None and utf8_size(initial_request_text) > predial_max_frame_bytes()
     return ResponsesTransport(
         None if oversized else await connect(),
         connect=connect,
         stream_http=stream_http,
-        max_frame_bytes=max_frame_bytes,
+        predial_max_frame_bytes=predial_max_frame_bytes,
+        socket_max_frame_bytes=socket_max_frame_bytes,
     )
 
 
@@ -1546,7 +1569,8 @@ def _codex_websocket_response_headers(websocket: object, context: object | None)
 def _response_headers_from_source(source: object | None) -> Mapping[str, str]:
     if source is None:
         return {}
-    for attr in ("response", "handshake_response"):
+    # aiohttp keeps the handshake response of a websocket in ``_response``.
+    for attr in ("response", "_response", "handshake_response"):
         response = getattr(source, attr, None)
         headers = getattr(response, "headers", None)
         if headers:

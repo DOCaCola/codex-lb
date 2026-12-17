@@ -2230,14 +2230,15 @@ def _http_bridge_eventless_precreated_deadline(
     *,
     stuck_gate_retire_after_seconds: float,
 ) -> float | None:
-    sent_at = request_state.response_create_sent_at
+    flushed_at = request_state.response_create_flushed_at
     if (
         request_state.transport != "http"
         or request_state.skip_request_log
         or not request_state.response_create_gate_acquired
         or request_state.response_create_gate is None
         or not request_state.awaiting_response_created
-        or sent_at is None
+        or request_state.response_create_sent_at is None
+        or flushed_at is None
         or request_state.response_id is not None
         or request_state.latency_response_created_ms is not None
         or request_state.downstream_visible
@@ -2246,10 +2247,10 @@ def _http_bridge_eventless_precreated_deadline(
         return None
     # Non-response telemetry (for example ``codex.rate_limits``) may update
     # the generic activity marker, but it must not extend the response.create
-    # acknowledgement deadline. Keep the send-time anchor until a matched
+    # acknowledgement deadline. Keep the flush-time anchor until a matched
     # response-lifecycle event exists; then use the latest lifecycle activity
     # so deferred reasoning is not retired from the original send time.
-    deadline_anchor = sent_at
+    deadline_anchor = flushed_at
     has_response_lifecycle_activity = request_state.response_event_count > 0 or request_state.upstream_model_output_seen
     if has_response_lifecycle_activity and request_state.last_upstream_activity_at is not None:
         deadline_anchor = request_state.last_upstream_activity_at

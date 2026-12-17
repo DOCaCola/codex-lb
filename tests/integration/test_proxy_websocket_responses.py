@@ -10205,13 +10205,18 @@ def test_backend_responses_websocket_oversized_turn_preserves_socket_and_account
     import app.core.clients.proxy as core_proxy
     from app.core.clients.proxy_websocket import UpstreamWebSocketMessage
     from app.core.clients.responses_transport import ResponsesTransport
-    from app.core.clients.upstream_websocket_limits import upstream_websocket_message_limits
+    from app.core.clients.upstream_websocket_limits import (
+        MAX_MESSAGE_BYTES_HEADER,
+        upstream_websocket_message_limits,
+    )
     from app.core.openai.requests import ResponsesRequest
     from app.core.utils.encoded_json import decode_json_object
     from app.core.utils.sse import format_sse_event
     from app.modules.proxy.replay_store import HTTPFallbackReplayStore
 
     limit = 2048
+    # The message limit the account's upstream websocket announces.
+    announced = 100000 if resume_websocket else None
     http_bodies = []
     ws_bodies = []
     log_calls = []
@@ -10260,7 +10265,7 @@ def test_backend_responses_websocket_oversized_turn_preserves_socket_and_account
             return await self.events.get()
 
         def response_header(self, name):
-            return None
+            return str(announced) if announced is not None and name == MAX_MESSAGE_BYTES_HEADER else None
 
         async def close(self, code=1000, reason=""):
             self.closed = True
@@ -10268,6 +10273,7 @@ def test_backend_responses_websocket_oversized_turn_preserves_socket_and_account
     async def connect():
         socket = Socket()
         sockets.append(socket)
+        await upstream_websocket_message_limits.record_handshake("acct_size", announced)
         return socket
 
     async def http_events(text):
@@ -10343,9 +10349,10 @@ def test_backend_responses_websocket_oversized_turn_preserves_socket_and_account
             None,
             connect=connect,
             stream_http=stream_http,
-            max_frame_bytes=lambda: upstream_websocket_message_limits.response_create_max_bytes(
+            predial_max_frame_bytes=lambda: upstream_websocket_message_limits.response_create_max_bytes(
                 "acct_size", default=limit
             ),
+            socket_max_frame_bytes=lambda _: announced or limit,
         )
 
     async def write_log(self, **kwargs):
@@ -10386,9 +10393,9 @@ def test_backend_responses_websocket_oversized_turn_preserves_socket_and_account
         # continuity slot. A new store instance also exercises restart loading.
         monkeypatch.setattr(proxy_module.ProxyService, "_http_fallback_replay_store", HTTPFallbackReplayStore(tmp_path))
         if resume_websocket:
-            # Another connection of the account has announced a message limit
-            # that admits the rebuilt history.
-            upstream_websocket_message_limits.record_handshake("acct_size", "100000")
+            # Another connection of the account has learned the message limit,
+            # which admits the rebuilt history.
+            asyncio.run(upstream_websocket_message_limits.record_handshake("acct_size", announced))
         with client.websocket_connect(
             "/backend-api/codex/responses", headers={"session_id": "http-replay-test"}
         ) as websocket:
@@ -10468,7 +10475,10 @@ def test_backend_responses_websocket_oversized_anchored_turn_never_reaches_http_
     import app.core.clients.proxy as core_proxy
     from app.core.clients.proxy_websocket import UpstreamWebSocketMessage
     from app.core.clients.responses_transport import ResponsesTransport
-    from app.core.clients.upstream_websocket_limits import upstream_websocket_message_limits
+    from app.core.clients.upstream_websocket_limits import (
+        MAX_MESSAGE_BYTES_HEADER,
+        upstream_websocket_message_limits,
+    )
     from app.core.openai.requests import ResponsesRequest
     from app.core.utils.encoded_json import decode_json_object
     from app.core.utils.sse import format_sse_event
@@ -10476,6 +10486,8 @@ def test_backend_responses_websocket_oversized_anchored_turn_never_reaches_http_
     from app.modules.request_logs.repository import PreviousResponseOwnerRecord, RequestLogsRepository
 
     limit = 2048
+    # The message limit the account's upstream websocket announces.
+    announced = 100000 if follow_up_session == "announced_limit" else None
     http_bodies: list[dict[str, Any]] = []
     ws_bodies: list[dict[str, Any]] = []
     log_calls: list[dict[str, Any]] = []
@@ -10517,12 +10529,13 @@ def test_backend_responses_websocket_oversized_anchored_turn_never_reaches_http_
             return await self.events.get()
 
         def response_header(self, name):
-            return None
+            return str(announced) if announced is not None and name == MAX_MESSAGE_BYTES_HEADER else None
 
         async def close(self, code=1000, reason=""):
             return None
 
     async def connect():
+        await upstream_websocket_message_limits.record_handshake("acct_size", announced)
         return Socket()
 
     async def stream_http(text):
@@ -10551,9 +10564,10 @@ def test_backend_responses_websocket_oversized_anchored_turn_never_reaches_http_
             None,
             connect=connect,
             stream_http=stream_http,
-            max_frame_bytes=lambda: upstream_websocket_message_limits.response_create_max_bytes(
+            predial_max_frame_bytes=lambda: upstream_websocket_message_limits.response_create_max_bytes(
                 "acct_size", default=limit
             ),
+            socket_max_frame_bytes=lambda _: announced or limit,
         )
 
     async def write_log(self, **kwargs):
@@ -10584,8 +10598,6 @@ def test_backend_responses_websocket_oversized_anchored_turn_never_reaches_http_
             websocket.send_json({"type": "response.create", "model": "gpt-5.4", "input": first_input})
             assert json.loads(websocket.receive_text())["type"] == "response.created"
             assert json.loads(websocket.receive_text())["type"] == "response.completed"
-            if follow_up_session == "announced_limit":
-                upstream_websocket_message_limits.record_handshake("acct_size", "100000")
             if follow_up_session in ("same_socket", "announced_limit"):
                 websocket.send_json(follow_up)
                 assert json.loads(websocket.receive_text())["type"] == "response.created"
@@ -10654,7 +10666,11 @@ def test_backend_responses_websocket_turn_failed_over_http_records_transport_att
 
     async def select_account(self, headers, **kwargs):
         return account_fixture(id="acct_http_failure", codex_installation_id="installation"), ResponsesTransport(
-            None, connect=connect, stream_http=stream_http, max_frame_bytes=lambda: limit
+            None,
+            connect=connect,
+            stream_http=stream_http,
+            predial_max_frame_bytes=lambda: limit,
+            socket_max_frame_bytes=lambda _: limit,
         )
 
     async def write_log(self, **kwargs):

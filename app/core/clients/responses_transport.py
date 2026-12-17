@@ -52,8 +52,10 @@ class ResponsesTransport:
     reservations. A one-event queue propagates downstream backpressure to HTTP;
     every producer is owned and joined by close(). No sent turn is retried here.
 
-    ``max_frame_bytes`` is read for every create, because the upstream
-    announces its message limit at the WebSocket handshake.
+    The upstream announces its message limit at the WebSocket handshake. A
+    connected socket keeps the ceiling ``socket_max_frame_bytes`` reads from
+    it. ``predial_max_frame_bytes`` decides whether a socket is worth dialing
+    for a frame, and the dialed socket's own ceiling then selects the route.
     """
 
     def __init__(
@@ -62,12 +64,15 @@ class ResponsesTransport:
         *,
         connect: Callable[[], Awaitable[UpstreamWebSocket]],
         stream_http: Callable[[str], AsyncGenerator[str, None]],
-        max_frame_bytes: Callable[[], int],
+        predial_max_frame_bytes: Callable[[], int],
+        socket_max_frame_bytes: Callable[[UpstreamWebSocket], int],
     ) -> None:
-        self._websocket = websocket
+        self._websocket: UpstreamWebSocket | None = None
+        self._websocket_max_frame_bytes: int | None = None
         self._connect = connect
         self._stream_http = stream_http
-        self._max_frame_bytes = max_frame_bytes
+        self._predial_max_frame_bytes = predial_max_frame_bytes
+        self._socket_max_frame_bytes = socket_max_frame_bytes
         self._events: asyncio.Queue[UpstreamWebSocketMessage] = asyncio.Queue(maxsize=1)
         self._tasks: set[asyncio.Task[None]] = set()
         self._reader: asyncio.Task[None] | None = None
@@ -81,6 +86,17 @@ class ResponsesTransport:
         self._http_response_id: str | None = None
         self._http_output: list[object] = []
         self._http_terminal_relayed = False
+        if websocket is not None:
+            self._adopt(websocket)
+
+    def _adopt(self, websocket: UpstreamWebSocket) -> None:
+        self._websocket = websocket
+        self._websocket_max_frame_bytes = self._socket_max_frame_bytes(websocket)
+
+    def _max_frame_bytes(self) -> int:
+        if self._websocket_max_frame_bytes is not None:
+            return self._websocket_max_frame_bytes
+        return self._predial_max_frame_bytes()
 
     def _spawn(self, coroutine: Coroutine[None, None, None]) -> asyncio.Task[None]:
         task = asyncio.create_task(coroutine, name="responses-transport-relay")
@@ -213,25 +229,30 @@ class ResponsesTransport:
         async with self._send_lock:
             await self._check_send_open()
             frame_bytes = utf8_size(text)
-            max_frame_bytes = self._max_frame_bytes()
-            if frame_bytes > max_frame_bytes:
-                # Serialize HTTP turns on this connection. Unlike a native WS
-                # send, each HTTP turn allocates a response and producer task.
-                await self._http_idle.wait()
-                await self._check_send_open()
-                logger.info(
-                    "responses_transport_selected transport=http reason=frame_size bytes=%s limit=%s",
-                    frame_bytes,
-                    max_frame_bytes,
-                )
-                self._http_idle.clear()
-                self._http_task = self._spawn(self._read_http(text))
-                self._http_task.add_done_callback(lambda _: self._http_idle.set())
-                return
-            websocket = await self._connected_websocket()
-            await websocket.send_text(text)
-            if self._reader is None:
-                self._reader = self._spawn(self._read_websocket(websocket))
+            if frame_bytes <= self._max_frame_bytes():
+                # A socket dialed here announces its own ceiling, which may
+                # differ from the one that justified dialing. Decide the route
+                # once the socket that would carry the frame is known.
+                websocket = await self._connected_websocket()
+                if frame_bytes <= self._max_frame_bytes():
+                    # Read before sending, so a close the peer sends during
+                    # the upload reaches the owner.
+                    if self._reader is None:
+                        self._reader = self._spawn(self._read_websocket(websocket))
+                    await websocket.send_text(text)
+                    return
+            # Serialize HTTP turns on this connection. Unlike a native WS
+            # send, each HTTP turn allocates a response and producer task.
+            await self._http_idle.wait()
+            await self._check_send_open()
+            logger.info(
+                "responses_transport_selected transport=http reason=frame_size bytes=%s limit=%s",
+                frame_bytes,
+                self._max_frame_bytes(),
+            )
+            self._http_idle.clear()
+            self._http_task = self._spawn(self._read_http(text))
+            self._http_task.add_done_callback(lambda _: self._http_idle.set())
 
     async def _check_send_open(self) -> None:
         if self._closed:
@@ -244,21 +265,22 @@ class ResponsesTransport:
             raise RuntimeError("Upstream websocket has closed")
 
     async def _connected_websocket(self) -> UpstreamWebSocket:
-        if self._websocket is None:
+        websocket = self._websocket
+        if websocket is None:
             websocket = await self._connect()
             if self._closed:
                 await websocket.close()
                 raise RuntimeError("Responses connection closed during websocket connect")
-            self._websocket = websocket
-        return self._websocket
+            self._adopt(websocket)
+        return websocket
 
     async def send_bytes(self, data: bytes) -> None:
         async with self._send_lock:
             await self._check_send_open()
             websocket = await self._connected_websocket()
-            await websocket.send_bytes(data)
             if self._reader is None:
                 self._reader = self._spawn(self._read_websocket(websocket))
+            await websocket.send_bytes(data)
 
     async def receive(self) -> UpstreamWebSocketMessage:
         if not self._closed and self._websocket is not None and self._reader is None:

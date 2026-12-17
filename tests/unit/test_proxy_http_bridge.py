@@ -2996,6 +2996,7 @@ def _make_eventless_http_bridge_owner(
         response_create_gate_acquired=True,
         awaiting_response_created=True,
         response_create_sent_at=sent_at,
+        response_create_flushed_at=sent_at,
         event_queue=asyncio.Queue(),
     )
 
@@ -3307,6 +3308,29 @@ def test_http_bridge_eventless_precreated_deadline_uses_current_send_and_client_
     )
 
 
+def test_http_bridge_eventless_precreated_deadline_starts_when_the_frame_is_flushed() -> None:
+    request_state = _make_eventless_http_bridge_owner(sent_at=100.0)
+
+    # A large frame is still uploading: upstream cannot acknowledge it yet.
+    request_state.response_create_flushed_at = None
+    assert (
+        http_bridge_helpers_module._http_bridge_eventless_precreated_deadline(
+            request_state,
+            stuck_gate_retire_after_seconds=300.0,
+        )
+        is None
+    )
+
+    request_state.response_create_flushed_at = 205.0
+    assert (
+        http_bridge_helpers_module._http_bridge_eventless_precreated_deadline(
+            request_state,
+            stuck_gate_retire_after_seconds=300.0,
+        )
+        == 265.0
+    )
+
+
 @pytest.mark.parametrize(
     ("field_name", "field_value"),
     [
@@ -3318,6 +3342,7 @@ def test_http_bridge_eventless_precreated_deadline_uses_current_send_and_client_
         ("response_create_gate_acquired", False),
         ("response_create_gate", None),
         ("response_create_sent_at", None),
+        ("response_create_flushed_at", None),
     ],
 )
 def test_http_bridge_eventless_precreated_deadline_requires_narrow_owner_evidence(
@@ -3454,6 +3479,49 @@ async def test_http_bridge_send_replaces_timestamp_and_wakes_existing_reader(
     assert request_state.response_create_attempt is not first_attempt
     assert request_state.response_create_attempt is not None
     assert request_state.response_create_attempt.ordinal == 2
+    assert session.upstream_reader_wakeup.is_set() is True
+
+
+@pytest.mark.asyncio
+async def test_http_bridge_send_starts_the_acknowledgement_deadline_when_the_frame_is_flushed() -> None:
+    request_state = _make_eventless_http_bridge_owner(sent_at=1.0)
+    session = _make_bridge_session()
+    clock = VirtualClock(monotonic_value=100.0)
+    deadlines_during_upload: list[float | None] = []
+
+    async def send_text(_text: str) -> None:
+        # A large frame takes longer to upload than upstream gets to acknowledge it.
+        assert request_state.response_create_flushed_at is None
+        clock.advance(300.0)
+        deadlines_during_upload.append(
+            http_bridge_helpers_module._http_bridge_eventless_precreated_deadline(
+                request_state, stuck_gate_retire_after_seconds=60.0
+            )
+        )
+        session.upstream_reader_wakeup.clear()
+
+    session.upstream = cast(
+        UpstreamWebSocket,
+        SimpleNamespace(send_text=send_text, close=AsyncMock()),
+    )
+
+    await http_bridge_request_submit_module._send_http_bridge_request_text_with_archive_id(
+        session,
+        request_state,
+        "request",
+        clock=clock,
+    )
+
+    assert deadlines_during_upload == [None]
+    assert request_state.response_create_sent_at == 100.0
+    assert request_state.response_create_flushed_at == 400.0
+    assert (
+        http_bridge_helpers_module._http_bridge_eventless_precreated_deadline(
+            request_state, stuck_gate_retire_after_seconds=60.0
+        )
+        == 460.0
+    )
+    # The reader waits without a deadline during the upload and is woken to arm it.
     assert session.upstream_reader_wakeup.is_set() is True
 
 

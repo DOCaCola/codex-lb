@@ -1120,6 +1120,7 @@ async def _send_http_bridge_request_text_with_archive_id(
         attempt = _HTTPBridgeResponseCreateAttempt(ordinal=request_state.response_create_attempt_count)
         request_state.response_create_attempt = attempt
         request_state.response_create_sent_at = clock.monotonic()
+        request_state.response_create_flushed_at = None
         session.upstream_reader_wakeup.set()
         try:
             await session.upstream.send_text(text_data)
@@ -1132,6 +1133,11 @@ async def _send_http_bridge_request_text_with_archive_id(
                 request_state.response_create_sent_at = None
             session.upstream_reader_wakeup.set()
             raise
+        if request_state.response_create_attempt is attempt:
+            # The acknowledgement deadline starts once upstream holds the
+            # whole frame. Wake the reader so it arms that deadline.
+            request_state.response_create_flushed_at = clock.monotonic()
+            session.upstream_reader_wakeup.set()
     finally:
         reset_request_id(token)
 

@@ -1,4 +1,5 @@
 use std::future::poll_fn;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
@@ -42,7 +43,13 @@ pub(crate) type NativeWebSocket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<Box<dyn AsyncIo>>>;
 
 /// Largest frame a data message is written in, matching the Codex client.
+///
+/// The bound applies to the message bytes a frame carries. A negotiated
+/// compression extension encodes those bytes afterwards, so incompressible
+/// data can occupy a few more bytes on the wire.
 const FRAGMENT_BYTES: usize = 1024 * 1024;
+/// Inbound frames read ahead of each fragment of an upload.
+const INBOUND_FRAMES_BEFORE_FRAGMENT: usize = 32;
 
 pub(crate) enum WebSocketCommand {
     Send {
@@ -125,22 +132,38 @@ enum WriteProgress {
 
 /// Write and flush one frame, yielding any inbound frame that arrives first.
 ///
-/// A large upload spans many writes. Reading between them keeps pongs and
-/// early server frames moving instead of leaving them unread until the last
-/// byte is flushed.
+/// A large upload spans many frames. The socket is read before each frame
+/// starts, as the Codex client does, so a close or an error the peer sent in
+/// reply to earlier frames ends the upload. Once the frame is started the
+/// write goes first and the socket is read whenever the write blocks.
+/// `control` is a ping that came due and is written ahead of the frame.
 async fn write_frame(
     websocket: &mut NativeWebSocket,
+    control: &mut Option<Message>,
     frame: &mut Option<Message>,
+    read_ahead: &mut usize,
 ) -> Result<WriteProgress, WebSocketError> {
     poll_fn(|cx| {
-        if frame.is_some()
-            && let Poll::Ready(ready) = websocket.poll_ready_unpin(cx)
-        {
-            ready?;
-            let frame = frame.take().expect("pending websocket frame");
-            websocket.start_send_unpin(frame)?;
+        if frame.is_some() && *read_ahead > 0 {
+            if let Poll::Ready(inbound) = websocket.poll_next_unpin(cx) {
+                *read_ahead -= 1;
+                return Poll::Ready(Ok(WriteProgress::Inbound(inbound)));
+            }
+            *read_ahead = 0;
         }
-        if frame.is_none()
+        while control.is_some() || frame.is_some() {
+            let Poll::Ready(ready) = websocket.poll_ready_unpin(cx) else {
+                break;
+            };
+            ready?;
+            let next = control
+                .take()
+                .or_else(|| frame.take())
+                .expect("pending websocket frame");
+            websocket.start_send_unpin(next)?;
+        }
+        if control.is_none()
+            && frame.is_none()
             && let Poll::Ready(flushed) = websocket.poll_flush_unpin(cx)
         {
             return Poll::Ready(flushed.map(|()| WriteProgress::Flushed));
@@ -165,22 +188,98 @@ enum SendOutcome {
     Failed(WebSocketError),
 }
 
+/// Ping schedule and pong deadline of one connection.
+///
+/// Any inbound frame proves the transport is alive, so a pong queued behind
+/// streamed output does not trip the deadline.
+struct Liveness {
+    ping_interval: Option<Duration>,
+    ping_timeout: Option<Duration>,
+    next_ping: Pin<Box<tokio::time::Sleep>>,
+    pong_deadline: Pin<Box<tokio::time::Sleep>>,
+    ping_sequence: u64,
+    awaiting_pong: bool,
+}
+
+impl Liveness {
+    fn new(request: &NativeWebSocketRequest) -> Self {
+        let ping_interval = request.ping_interval_ms.map(Duration::from_millis);
+        let dormant_timer = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+        Self {
+            ping_interval,
+            ping_timeout: request.ping_timeout_ms.map(Duration::from_millis),
+            next_ping: Box::pin(tokio::time::sleep(ping_interval.unwrap_or(dormant_timer))),
+            pong_deadline: Box::pin(tokio::time::sleep(dormant_timer)),
+            ping_sequence: 0,
+            awaiting_pong: false,
+        }
+    }
+
+    fn inbound_frame(&mut self) {
+        self.awaiting_pong = false;
+    }
+
+    /// Schedule the following ping and return the one to write now.
+    ///
+    /// The pong deadline starts here. During an upload the ping is written
+    /// ahead of the next fragment, and a peer that lets neither the upload
+    /// progress nor any frame arrive within the deadline is not alive.
+    fn ping_due(&mut self) -> Option<Message> {
+        let interval = self.ping_interval.expect("guarded ping interval");
+        let now = tokio::time::Instant::now();
+        self.next_ping.as_mut().reset(now + interval);
+        if self.awaiting_pong {
+            return None;
+        }
+        self.ping_sequence = self.ping_sequence.wrapping_add(1);
+        if let Some(timeout) = self.ping_timeout {
+            self.awaiting_pong = true;
+            self.pong_deadline.as_mut().reset(now + timeout);
+        }
+        Some(Message::Ping(Bytes::copy_from_slice(
+            &self.ping_sequence.to_be_bytes(),
+        )))
+    }
+}
+
 /// Write one message, relaying the inbound frames that arrive during the upload.
 async fn send_message(
     websocket: &mut NativeWebSocket,
     message: Message,
     request: &NativeWebSocketRequest,
     output: &Output,
-    awaiting_pong: &mut bool,
+    liveness: &mut Liveness,
 ) -> Result<SendOutcome, NativeWebSocketFailure> {
-    for frame in message_frames(message) {
+    let mut ping = None;
+    for (index, frame) in message_frames(message).enumerate() {
+        if index > 0 {
+            // An upload whose writes never block would keep this task
+            // running without the runtime polling for socket readiness.
+            // Yielding lets the read ahead of the fragment see what the
+            // peer has sent since the previous one.
+            tokio::task::yield_now().await;
+        }
         let mut frame = Some(frame);
+        let mut read_ahead = INBOUND_FRAMES_BEFORE_FRAGMENT;
         loop {
-            match write_frame(websocket, &mut frame).await {
+            let progress = tokio::select! {
+                biased;
+                _ = &mut liveness.pong_deadline, if liveness.awaiting_pong => {
+                    return Err(NativeWebSocketFailure::LivenessTimeout);
+                }
+                _ = &mut liveness.next_ping, if liveness.ping_interval.is_some() => {
+                    if let Some(due) = liveness.ping_due() {
+                        ping = Some(due);
+                    }
+                    continue;
+                }
+                progress = write_frame(websocket, &mut ping, &mut frame, &mut read_ahead) => progress,
+            };
+            match progress {
                 Ok(WriteProgress::Flushed) => break,
                 Ok(WriteProgress::Inbound(inbound)) => {
                     if matches!(inbound, Some(Ok(_))) {
-                        *awaiting_pong = false;
+                        liveness.inbound_frame();
                     }
                     // Tungstenite queues the pong for a ping it reads. The
                     // write in progress flushes it.
@@ -310,30 +409,16 @@ pub(crate) async fn execute_websocket(
     )
     .await?;
 
-    let ping_interval = request.ping_interval_ms.map(Duration::from_millis);
-    let ping_timeout = request.ping_timeout_ms.map(Duration::from_millis);
-    let dormant_timer = Duration::from_secs(100 * 365 * 24 * 60 * 60);
-    let mut next_ping = Box::pin(tokio::time::sleep(ping_interval.unwrap_or(dormant_timer)));
-    let mut pong_deadline = Box::pin(tokio::time::sleep(dormant_timer));
-    let mut ping_sequence = 0_u64;
-    let mut awaiting_pong = false;
+    let mut liveness = Liveness::new(&request);
 
     loop {
         tokio::select! {
-            _ = &mut next_ping, if ping_interval.is_some() => {
-                let interval = ping_interval.expect("guarded ping interval");
-                next_ping.as_mut().reset(tokio::time::Instant::now() + interval);
-                if !awaiting_pong {
-                    ping_sequence = ping_sequence.wrapping_add(1);
-                    let payload = Bytes::copy_from_slice(&ping_sequence.to_be_bytes());
-                    websocket.send(Message::Ping(payload)).await?;
-                    if let Some(timeout) = ping_timeout {
-                        awaiting_pong = true;
-                        pong_deadline.as_mut().reset(tokio::time::Instant::now() + timeout);
-                    }
+            _ = &mut liveness.next_ping, if liveness.ping_interval.is_some() => {
+                if let Some(ping) = liveness.ping_due() {
+                    websocket.send(ping).await?;
                 }
             }
-            _ = &mut pong_deadline, if awaiting_pong => {
+            _ = &mut liveness.pong_deadline, if liveness.awaiting_pong => {
                 return Err(NativeWebSocketFailure::LivenessTimeout);
             }
             command = commands.recv() => {
@@ -347,7 +432,7 @@ pub(crate) async fn execute_websocket(
                             message,
                             &request,
                             output,
-                            &mut awaiting_pong,
+                            &mut liveness,
                         )
                         .await?;
                         match sent {
@@ -414,7 +499,7 @@ pub(crate) async fn execute_websocket(
                 // Any inbound frame proves the transport is alive. A pong
                 // queued behind streamed output must not trip the watchdog.
                 if matches!(incoming, Some(Ok(_))) {
-                    awaiting_pong = false;
+                    liveness.inbound_frame();
                 }
                 match relay_inbound(incoming, &request, output).await? {
                     Inbound::Relayed => {}

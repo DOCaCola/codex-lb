@@ -58,6 +58,7 @@ async def test_reader_owner_loss_finishes_typed_cleanup_without_cancelling_reade
         monkeypatch.setattr(service, "_write_request_log", AsyncMock())
         request.started_at -= 2.0
         request.response_create_sent_at = request.started_at
+        request.response_create_flushed_at = request.started_at
         monkeypatch.setattr(http_bridge_helpers, "HTTP_BRIDGE_STUCK_GATE_RETIRE_AFTER_SECONDS", 1.0)
         upstream.receive = AsyncMock(side_effect=asyncio.Event().wait)
     select = AsyncMock(

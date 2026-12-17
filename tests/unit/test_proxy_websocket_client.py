@@ -1079,6 +1079,49 @@ def test_routed_live_websocket_exposes_unoffered_raw_subprotocol_for_rejection()
     assert websocket.response_header("sec-websocket-protocol") == "live.private"
 
 
+def test_aiohttp_websocket_handshake_headers_are_read_from_its_response() -> None:
+    # aiohttp keeps the handshake response of a client websocket in ``_response``.
+    websocket = SimpleNamespace(
+        _response=SimpleNamespace(headers={"x-codex-websocket-max-message-bytes": "134217728"}),
+    )
+
+    headers = proxy_websocket_module._codex_websocket_response_headers(websocket, None)
+
+    assert headers == {"x-codex-websocket-max-message-bytes": "134217728"}
+
+
+@pytest.mark.parametrize("archived", [False, True], ids=["bare", "archived"])
+def test_whole_frame_websocket_carries_at_most_the_whole_frame_limit(archived: bool) -> None:
+    def socket(announced: str | None) -> Any:
+        headers = {} if announced is None else {"x-codex-websocket-max-message-bytes": announced}
+        websocket: Any = CodexUpstreamWebSocket(_FakeCodexWebSocket(), response_headers=headers)
+        if archived:
+            websocket = proxy_websocket_module.ArchivingUpstreamWebSocket(
+                websocket, url="wss://upstream.test/responses", headers={}, account_id=None
+            )
+        return websocket
+
+    limit = proxy_websocket_module._socket_message_limit
+
+    assert limit(socket("134217728"), whole_frame_limit=1024) == 1024
+    assert limit(socket("512"), whole_frame_limit=1024) == 512
+    assert limit(socket(None), whole_frame_limit=1024) is None
+
+
+def test_fragmenting_websocket_carries_the_announced_limit() -> None:
+    def socket(headers: list[tuple[str, str]]) -> WebsocketsUpstreamWebSocket:
+        connection = SimpleNamespace(response=SimpleNamespace(headers=Headers(headers)), subprotocol=None)
+        return WebsocketsUpstreamWebSocket(cast(Any, connection))
+
+    limit = proxy_websocket_module._socket_message_limit
+    name = "x-codex-websocket-max-message-bytes"
+
+    assert limit(socket([(name, "134217728")]), whole_frame_limit=1024) == 134217728
+    assert limit(socket([]), whole_frame_limit=1024) is None
+    # A repeated header has no single value to follow.
+    assert limit(socket([(name, "134217728"), (name, "1048576")]), whole_frame_limit=1024) is None
+
+
 @pytest.mark.asyncio
 async def test_connect_live_websocket_closes_owned_client_when_handshake_is_cancelled(monkeypatch):
     route = ResolvedUpstreamRoute(

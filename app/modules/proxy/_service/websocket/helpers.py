@@ -582,11 +582,15 @@ def _websocket_anchor_connection_retired_error() -> ProxyResponseError:
 
 
 def _response_create_frame_requires_http(frame: str, account_id: str) -> bool:
-    """Whether ``ResponsesTransport`` carries this create frame over HTTP.
+    """Whether ``ResponsesTransport`` is expected to carry this create frame over HTTP.
 
-    Frames beyond the message limit the account's upstream websocket announced
-    cannot cross the socket. The default budget applies until a handshake has
-    announced one.
+    Frames beyond the message limit of the account's most recent upstream
+    websocket cannot cross the socket. The default budget applies until a
+    handshake has announced one.
+
+    This predicts the transport's choice from the account's limit. The
+    transport follows the limit of the socket it holds, which differs only
+    while another socket of the account has since opened with a different one.
     """
     return utf8_size(frame) > upstream_websocket_message_limits.response_create_max_bytes(
         account_id,

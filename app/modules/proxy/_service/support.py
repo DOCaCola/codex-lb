@@ -1133,6 +1133,11 @@ class _WebSocketRequestState:
     # send. Retries replace this value so admission wait and prior attempts do
     # not age a fresh send into the eventless owner deadline.
     response_create_sent_at: float | None = None
+    # Monotonic time the current HTTP bridge send returned, with the frame
+    # handed to the upstream transport in full. ``None`` while a large frame
+    # is still uploading: upstream cannot acknowledge a frame it has not
+    # received, so the eventless owner deadline starts here.
+    response_create_flushed_at: float | None = None
     response_create_attempt_count: int = 0
     response_create_attempt: _HTTPBridgeResponseCreateAttempt | None = None
     bridge_queue_wait_started_at: float | None = None

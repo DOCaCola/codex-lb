@@ -522,6 +522,9 @@ class NativeEgressWebSocket:
         self._completed = False
         self._closing = False
         self._remote_closed = False
+        # A command the worker accepted and has not acknowledged, such as an
+        # upload its caller stopped waiting for.
+        self._command_unacknowledged = False
         self._terminal_failure: BaseException | None = None
         self._pump_task = asyncio.create_task(
             self._pump(),
@@ -550,6 +553,11 @@ class NativeEgressWebSocket:
             return
         self._closing = True
         try:
+            if self._command_unacknowledged:
+                # The worker runs one command per socket at a time. A close
+                # would wait behind the unfinished one, so drop the socket.
+                await self._abort()
+                return
             try:
                 await self._send(
                     "websocket_close",
@@ -568,26 +576,10 @@ class NativeEgressWebSocket:
                 # though the connection already ended cleanly.
                 if self._remote_closed:
                     return
-                if not self._pump_task.done():
-                    self._pump_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await self._pump_task
-                await self._client._cancel_request(
-                    self._request_id,
-                    self._generation,
-                    self._events,
-                )
+                await self._abort()
                 raise
             except BaseException:
-                if not self._pump_task.done():
-                    self._pump_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await self._pump_task
-                await self._client._cancel_request(
-                    self._request_id,
-                    self._generation,
-                    self._events,
-                )
+                await self._abort()
                 raise
         finally:
             if not self._pump_task.done():
@@ -595,6 +587,22 @@ class NativeEgressWebSocket:
                 with contextlib.suppress(asyncio.CancelledError):
                     await self._pump_task
             self._finish()
+
+    async def _abort(self) -> None:
+        """Stop the pump, then have the worker drop the socket.
+
+        The pump stops first so the cancellation reads the worker's reply
+        from the event queue itself.
+        """
+        if not self._pump_task.done():
+            self._pump_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._pump_task
+        await self._client._cancel_request(
+            self._request_id,
+            self._generation,
+            self._events,
+        )
 
     def response_header(self, name: str) -> str | None:
         return self.headers.get(name)
@@ -639,9 +647,12 @@ class NativeEgressWebSocket:
             ) from exc
         finally:
             self._pending.pop(command_id, None)
+            if not future.done():
+                self._command_unacknowledged = True
 
     async def _pump(self) -> None:
         terminal_failure: BaseException | None = None
+        closed_locally = False
         try:
             while True:
                 item = await self._events.get()
@@ -739,6 +750,7 @@ class NativeEgressWebSocket:
                     return
                 raise NativeEgressProtocolError(f"unexpected native websocket event: {event_type!r}")
         except asyncio.CancelledError:
+            closed_locally = True
             terminal_failure = NativeEgressTransportError(
                 "native websocket was closed locally",
                 failure_phase="cancelled",
@@ -760,7 +772,10 @@ class NativeEgressWebSocket:
             if terminal_failure is not None:
                 self._fail_pending(terminal_failure)
                 self._queue_terminal(terminal_failure)
-            self._finish()
+            if not closed_locally:
+                # close() cancels the pump and still needs the stream
+                # registered to cancel the request in the worker.
+                self._finish()
 
     def _queue_message(self, message: NativeWebSocketMessage) -> None:
         try:

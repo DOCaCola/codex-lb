@@ -254,6 +254,7 @@ from app.core.utils.sse import (
     parse_sse_data_json,
 )
 from app.core.utils.time import to_utc_naive, utcnow
+from app.core.websocket_protocol import max_message_bytes_accept_headers
 from app.db.models import Account, AccountStatus, ModelSource
 from app.db.session import detach_session_objects, get_background_session
 from app.dependencies import ProxyContext, get_proxy_context, get_proxy_websocket_context
@@ -1575,7 +1576,12 @@ async def responses_websocket(
             return
     turn_state_header_present = proxy_affinity_module._turn_state_header_present(websocket.headers)
     turn_state = proxy_affinity_module.ensure_downstream_turn_state(websocket.headers)
-    await websocket.accept(headers=proxy_affinity_module.build_downstream_turn_state_accept_headers(turn_state))
+    await websocket.accept(
+        headers=[
+            *proxy_affinity_module.build_downstream_turn_state_accept_headers(turn_state),
+            *max_message_bytes_accept_headers(websocket.scope),
+        ]
+    )
     forwarded_headers = dict(websocket.headers)
     if not turn_state_header_present and CODEX_0150_RESPONSES_WEBSOCKET_WIRE_PROFILE.synthesized_turn_state_header:
         forwarded_headers["x-codex-turn-state"] = turn_state
@@ -2010,7 +2016,12 @@ async def v1_responses_websocket(
             return
     turn_state_header_present = proxy_affinity_module._turn_state_header_present(websocket.headers)
     turn_state = proxy_affinity_module.ensure_downstream_turn_state(websocket.headers)
-    await websocket.accept(headers=proxy_affinity_module.build_downstream_turn_state_accept_headers(turn_state))
+    await websocket.accept(
+        headers=[
+            *proxy_affinity_module.build_downstream_turn_state_accept_headers(turn_state),
+            *max_message_bytes_accept_headers(websocket.scope),
+        ]
+    )
     forwarded_headers = dict(websocket.headers)
     if not turn_state_header_present and CODEX_0150_RESPONSES_WEBSOCKET_WIRE_PROFILE.synthesized_turn_state_header:
         forwarded_headers["x-codex-turn-state"] = turn_state
