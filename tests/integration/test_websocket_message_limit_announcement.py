@@ -80,3 +80,8 @@ async def test_server_that_states_no_limit_announces_none() -> None:
 
     assert headers.get_all("x-codex-websocket-max-message-bytes") == []
     assert headers["x-codex-turn-state"] == "turn"
+
+
+def test_scope_without_extensions_announces_none() -> None:
+    # ASGI makes the scope's extensions optional; in-process servers omit them.
+    assert max_message_bytes_accept_headers({"type": "websocket"}) == []

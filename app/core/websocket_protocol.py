@@ -56,9 +56,9 @@ def max_message_bytes_accept_headers(scope: Mapping[str, Any]) -> list[tuple[byt
 
     The Codex client reads it and sends a larger request over HTTP without
     uploading it to a socket that would close with 1009. Empty under a server
-    that does not state its limit.
+    that does not state its limit; ASGI makes the scope's extensions optional.
     """
-    extension = scope["extensions"].get(_SCOPE_EXTENSION)
+    extension = scope.get("extensions", {}).get(_SCOPE_EXTENSION)
     if extension is None:
         return []
     return [(MAX_MESSAGE_BYTES_HEADER.encode("ascii"), str(extension["max_message_bytes"]).encode("ascii"))]
