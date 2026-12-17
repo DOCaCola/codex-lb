@@ -41,6 +41,13 @@ def test_framer_ignores_one_leading_bom_split_across_chunks() -> None:
     assert framer.feed(b"\xbfdata: a\n\n") == [b"data: a\n\n"]
 
 
+def test_framer_ignores_a_leading_bom_after_an_empty_chunk() -> None:
+    framer = SseEventFramer()
+
+    assert framer.feed(b"") == []
+    assert framer.feed(b"\xef\xbb\xbfdata: a\n\n") == [b"data: a\n\n"]
+
+
 def test_framer_skips_blank_events() -> None:
     framer = SseEventFramer()
 

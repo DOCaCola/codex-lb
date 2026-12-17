@@ -41,6 +41,8 @@ from app.modules.openrouter.tool_names import ToolNames
 logger = logging.getLogger(__name__)
 
 _DEFAULT_SOURCE_TIMEOUT_SECONDS = 600
+# Request-log timings and token counts use SQL Integer (PostgreSQL int32).
+_MAX_REQUEST_LOG_INTEGER = 2_147_483_647
 
 # Bounded exposure for OpenAI-compatible model-source transport (#2123 WP-C1,
 # design v3 §3, §8.2). Single definition: callers import, never re-literal.
@@ -1551,11 +1553,14 @@ def _timings_from_metrics(metrics: Mapping[str, JsonValue]) -> SourceTimings | N
         return None
     if (isinstance(ttft, float) and not isfinite(ttft)) or (isinstance(generation, float) and not isfinite(generation)):
         return None
-    if ttft < 0 or generation < 0:
+    if not (0 <= ttft <= _MAX_REQUEST_LOG_INTEGER and 0 <= generation <= _MAX_REQUEST_LOG_INTEGER):
+        return None
+    total = ttft + generation
+    if total > _MAX_REQUEST_LOG_INTEGER:
         return None
     return SourceTimings(
         latency_first_token_ms=round(ttft),
-        latency_ms=round(ttft + generation),
+        latency_ms=round(total),
     )
 
 
@@ -1570,64 +1575,60 @@ def _reported_cost(usage: Mapping[str, JsonValue]) -> float | None:
     )
 
 
+def _nonnegative_token_count(value: JsonValue) -> int | None:
+    return (
+        value
+        if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= _MAX_REQUEST_LOG_INTEGER
+        else None
+    )
+
+
+def _reasoning_tokens_from_details(
+    usage: Mapping[str, JsonValue], details_field: str, output_tokens: int
+) -> int | None:
+    """Reasoning tokens are part of output tokens; a larger report is not a reasoning count."""
+    details = usage.get(details_field)
+    value = _nonnegative_token_count(details.get("reasoning_tokens")) if is_json_mapping(details) else None
+    return value if value is not None and value <= output_tokens else None
+
+
 def _usage_from_mapping(usage: Mapping[str, JsonValue]) -> SourceUsage | None:
-    prompt_tokens = usage.get("prompt_tokens")
-    completion_tokens = usage.get("completion_tokens")
-    if not isinstance(prompt_tokens, int) or not isinstance(completion_tokens, int):
-        return None
-    if prompt_tokens < 0 or completion_tokens < 0:
-        # Fail closed: negative counts from a misbehaving source would reduce
-        # API-key limit counters or record negative cost at settlement.
+    prompt_tokens = _nonnegative_token_count(usage.get("prompt_tokens"))
+    completion_tokens = _nonnegative_token_count(usage.get("completion_tokens"))
+    if prompt_tokens is None or completion_tokens is None:
+        # Fail closed: invalid counts must not reduce API-key limit counters
+        # or overflow request-log persistence at settlement.
         return None
     cached_tokens = 0
     details = usage.get("prompt_tokens_details")
     if is_json_mapping(details):
-        raw_cached = details.get("cached_tokens")
-        cached_tokens = raw_cached if isinstance(raw_cached, int) else 0
+        cached_tokens = _nonnegative_token_count(details.get("cached_tokens")) or 0
     return SourceUsage(
         input_tokens=prompt_tokens,
         output_tokens=completion_tokens,
         cached_input_tokens=max(0, min(cached_tokens, prompt_tokens)),
         reported_cost_usd=_reported_cost(usage),
+        reasoning_tokens=_reasoning_tokens_from_details(usage, "completion_tokens_details", completion_tokens),
     )
 
 
 def _usage_from_responses_mapping(usage: Mapping[str, JsonValue]) -> SourceUsage | None:
-    input_tokens = usage.get("input_tokens")
-    output_tokens = usage.get("output_tokens")
-    if not isinstance(input_tokens, int) or not isinstance(output_tokens, int):
-        return None
-    if input_tokens < 0 or output_tokens < 0:
-        # Fail closed: negative counts from a misbehaving source would reduce
-        # API-key limit counters or record negative cost at settlement.
+    input_tokens = _nonnegative_token_count(usage.get("input_tokens"))
+    output_tokens = _nonnegative_token_count(usage.get("output_tokens"))
+    if input_tokens is None or output_tokens is None:
+        # Fail closed: invalid counts must not reduce API-key limit counters
+        # or overflow request-log persistence at settlement.
         return None
     cached_tokens = 0
     cache_creation_tokens: int | None = None
     cache_creation_5m_tokens: int | None = None
     cache_creation_1h_tokens: int | None = None
-    reasoning_tokens: int | None = None
     details = usage.get("input_tokens_details")
     if is_json_mapping(details):
-        raw_cached = details.get("cached_tokens")
-        cached_tokens = raw_cached if isinstance(raw_cached, int) else 0
-        for key, target in (
-            ("cache_creation_tokens", "total"),
-            ("cache_creation_5m_tokens", "5m"),
-            ("cache_creation_1h_tokens", "1h"),
-        ):
-            value = details.get(key)
-            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-                if target == "total":
-                    cache_creation_tokens = value
-                elif target == "5m":
-                    cache_creation_5m_tokens = value
-                else:
-                    cache_creation_1h_tokens = value
-    output_details = usage.get("output_tokens_details")
-    if is_json_mapping(output_details):
-        value = output_details.get("reasoning_tokens")
-        if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= output_tokens:
-            reasoning_tokens = value
+        cached_tokens = _nonnegative_token_count(details.get("cached_tokens")) or 0
+        cache_creation_tokens = _nonnegative_token_count(details.get("cache_creation_tokens"))
+        cache_creation_5m_tokens = _nonnegative_token_count(details.get("cache_creation_5m_tokens"))
+        cache_creation_1h_tokens = _nonnegative_token_count(details.get("cache_creation_1h_tokens"))
     return SourceUsage(
         input_tokens=input_tokens,
         output_tokens=output_tokens,
@@ -1636,13 +1637,13 @@ def _usage_from_responses_mapping(usage: Mapping[str, JsonValue]) -> SourceUsage
         cache_creation_tokens=cache_creation_tokens,
         cache_creation_5m_tokens=cache_creation_5m_tokens,
         cache_creation_1h_tokens=cache_creation_1h_tokens,
-        reasoning_tokens=reasoning_tokens,
+        reasoning_tokens=_reasoning_tokens_from_details(usage, "output_tokens_details", output_tokens),
     )
 
 
 def _usage_from_total_tokens_mapping(usage: Mapping[str, JsonValue]) -> SourceUsage | None:
-    total_tokens = usage.get("total_tokens")
-    if not isinstance(total_tokens, int) or total_tokens < 0:
+    total_tokens = _nonnegative_token_count(usage.get("total_tokens"))
+    if total_tokens is None:
         return None
     return SourceUsage(input_tokens=total_tokens, output_tokens=0)
 
@@ -1776,17 +1777,18 @@ class SourceStreamUsageParser:
         if not isinstance(parsed, dict):
             return
         self._observe_timing(parsed)
+        if self._response_shape == "claude":
+            # Claude usage is owned by the native observer; this parser only times the stream.
+            return
         if self._response_shape == "responses":
-            usage = _usage_from_responses_event(parsed)
+            has_usage, usage = _usage_from_responses_event(parsed)
             timings = _timings_from_responses_event(parsed)
             self._observe_responses_event(parsed)
-        elif self._response_shape == "claude":
-            usage = None
-            timings = None
         else:
+            has_usage = is_json_mapping(parsed.get("usage"))
             usage = _usage_from_chat_payload(parsed)
             timings = _timings_from_payload(parsed)
-        if usage is not None:
+        if has_usage:
             self._usage_holder.usage = usage
         if timings is not None and self._clock is None:
             self._usage_holder.timings = timings
@@ -1838,12 +1840,17 @@ class SourceStreamUsageParser:
                 holder.delta_chars += len(delta)
 
 
-def _usage_from_responses_event(payload: Mapping[str, JsonValue]) -> SourceUsage | None:
+def _usage_from_responses_event(payload: Mapping[str, JsonValue]) -> tuple[bool, SourceUsage | None]:
     response = payload.get("response")
-    usage = _usage_from_responses_payload(response) if is_json_mapping(response) else None
-    if usage is None:
-        usage = _usage_from_responses_payload(payload)
-    return usage
+    nested_usage = response.get("usage") if is_json_mapping(response) else None
+    if is_json_mapping(nested_usage):
+        usage = _usage_from_responses_mapping(nested_usage)
+        if usage is not None:
+            return True, usage
+    top_level_usage = payload.get("usage")
+    if is_json_mapping(top_level_usage):
+        return True, _usage_from_responses_mapping(top_level_usage)
+    return is_json_mapping(nested_usage), None
 
 
 def _timings_from_responses_event(payload: Mapping[str, JsonValue]) -> SourceTimings | None:

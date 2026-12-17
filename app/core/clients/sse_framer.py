@@ -41,8 +41,8 @@ class SseEventFramer:
                 if buffer[:3] == b"\xef\xbb\xbf":
                     del buffer[:3]
                 self._bom_pending = False
-            elif bytes(buffer) in (b"\xef", b"\xef\xbb"):
-                # Partial possible BOM: wait for the disambiguating bytes.
+            elif b"\xef\xbb\xbf".startswith(buffer):
+                # Nothing yet, or a partial possible BOM: wait for the disambiguating bytes.
                 return []
             else:
                 self._bom_pending = False
