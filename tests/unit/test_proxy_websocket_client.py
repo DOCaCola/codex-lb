@@ -330,6 +330,29 @@ async def test_direct_adapter_classifies_keepalive_timeout() -> None:
 
 
 @pytest.mark.asyncio
+async def test_direct_adapter_sends_a_large_message_as_fragments() -> None:
+    sent: list[str | list[str]] = []
+
+    class Connection:
+        async def send(self, message):
+            sent.append(message if isinstance(message, str) else list(message))
+
+    websocket = WebsocketsUpstreamWebSocket(cast(Any, Connection()))
+    fragment = 1024 * 1024
+    small = "a" * fragment
+    large = "b" * (2 * fragment) + "\u00e9" * 10
+
+    await websocket.send_text(small)
+    await websocket.send_text(large)
+
+    assert sent[0] == small
+    fragments = sent[1]
+    assert isinstance(fragments, list)
+    assert [len(part) for part in fragments] == [fragment, fragment, 10]
+    assert "".join(fragments) == large
+
+
+@pytest.mark.asyncio
 async def test_direct_adapter_classifies_keepalive_timeout_after_close_ack() -> None:
     class Connection:
         async def recv(self):

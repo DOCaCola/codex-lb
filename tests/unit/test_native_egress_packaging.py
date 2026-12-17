@@ -82,8 +82,8 @@ def test_native_egress_pins_codex_websocket_forks() -> None:
     manifest = (_REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8")
     lockfile = (_REPO_ROOT / "Cargo.lock").read_text(encoding="utf-8")
 
-    assert "0e5b2d73aa18dd9f0a50ee9ff199d5aef7594186" in manifest
-    assert "4fffad30fe373adbdcffab9545e9e9bf4f2fc19f" in manifest
+    assert "7a920470d62138955446b64220c7609e46ad770e" in manifest
+    assert "e19950ef7828cb311e6d51a6bedcebf0192e055c" in manifest
     assert 'name = "tokio-tungstenite"\nversion = "0.28.0"' in lockfile
     assert 'name = "tungstenite"\nversion = "0.27.0"' in lockfile
 

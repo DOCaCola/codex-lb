@@ -74,6 +74,7 @@ print(json.dumps({
         "websocket_responses_events_v1",
         "websocket_responses_routing_v1",
         "websocket_close_frame_provenance_v1",
+        "websocket_fragmented_send_v1",
         "websocket_send_ack",
     ],
 }), flush=True)
@@ -1517,6 +1518,16 @@ def test_websocket_message_size_counts_retained_payload_bytes() -> None:
     assert size(NativeWebSocketMessage(kind="close", close_code=1000, close_reason="done")) == 4
     assert size(NativeWebSocketMessage(kind="close", close_code=1000)) == 0
     assert size(RuntimeError("terminal")) == 0
+
+
+def test_websocket_send_acknowledgement_wait_grows_with_the_payload() -> None:
+    timeout = native_egress_module._websocket_command_timeout_seconds
+    base = native_egress_module._NATIVE_WEBSOCKET_COMMAND_TIMEOUT_SECONDS
+
+    assert timeout(None) == base
+    assert timeout(b"") == base
+    assert timeout(bytes(1024 * 1024)) == base + 1.0
+    assert timeout(bytes(64 * 1024 * 1024)) == base + 64.0
 
 
 def _websocket_burst_helper_source(*, frames: int, frame_text: str, acknowledge: bool) -> str:

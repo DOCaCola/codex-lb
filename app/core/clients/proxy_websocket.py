@@ -6,7 +6,7 @@ import logging
 import os
 import re
 import ssl
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterator
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -57,6 +57,10 @@ from app.core.clients.proxy import (
     _normalize_non_native_upstream_fingerprint,
     _openai_error_detail,
     filter_inbound_headers,
+)
+from app.core.clients.upstream_websocket_limits import (
+    MAX_MESSAGE_BYTES_HEADER,
+    upstream_websocket_message_limits,
 )
 from app.core.config.dashboard_overrides import with_dashboard_overrides
 from app.core.config.settings import get_settings
@@ -373,6 +377,15 @@ async def _raise_websocket_send_error(
     ) from None
 
 
+# The Codex client sends a larger message as a sequence of frames this size.
+_WEBSOCKET_FRAGMENT_CHARACTERS = 1024 * 1024
+
+
+def _text_fragments(text: str) -> Iterator[str]:
+    for start in range(0, len(text), _WEBSOCKET_FRAGMENT_CHARACTERS):
+        yield text[start : start + _WEBSOCKET_FRAGMENT_CHARACTERS]
+
+
 class UpstreamWebSocket(Protocol):
     async def send_text(self, text: str) -> None: ...
 
@@ -402,7 +415,7 @@ class WebsocketsUpstreamWebSocket:
 
     async def send_text(self, text: str) -> None:
         try:
-            await self._connection.send(text)
+            await self._connection.send(text if len(text) <= _WEBSOCKET_FRAGMENT_CHARACTERS else _text_fragments(text))
         except Exception as exc:
             await _raise_websocket_send_error(exc, uses_proxy=self._uses_proxy)
 
@@ -1408,7 +1421,7 @@ async def connect_responses_websocket(
     upstream_base = (base_url or settings.upstream_base_url).rstrip("/")
 
     async def connect() -> UpstreamWebSocket:
-        return await _connect_upstream_websocket(
+        websocket = await _connect_upstream_websocket(
             headers,
             access_token,
             account_id,
@@ -1418,6 +1431,18 @@ async def connect_responses_websocket(
             allow_direct_egress=allow_direct_egress,
             policy=_RESPONSES_WEBSOCKET_POLICY,
             routing_hint=routing_hint,
+        )
+        if codex_lb_account_id is not None:
+            upstream_websocket_message_limits.record_handshake(
+                codex_lb_account_id,
+                websocket.response_header(MAX_MESSAGE_BYTES_HEADER),
+            )
+        return websocket
+
+    def max_frame_bytes() -> int:
+        return upstream_websocket_message_limits.response_create_max_bytes(
+            codex_lb_account_id,
+            default=UPSTREAM_RESPONSE_CREATE_MAX_BYTES,
         )
 
     async def stream_http(text: str) -> AsyncGenerator[str, None]:
@@ -1448,14 +1473,12 @@ async def connect_responses_websocket(
             async for event in events:
                 yield event
 
-    oversized = (
-        initial_request_text is not None and utf8_size(initial_request_text) > UPSTREAM_RESPONSE_CREATE_MAX_BYTES
-    )
+    oversized = initial_request_text is not None and utf8_size(initial_request_text) > max_frame_bytes()
     return ResponsesTransport(
         None if oversized else await connect(),
         connect=connect,
         stream_http=stream_http,
-        max_frame_bytes=UPSTREAM_RESPONSE_CREATE_MAX_BYTES,
+        max_frame_bytes=max_frame_bytes,
     )
 
 

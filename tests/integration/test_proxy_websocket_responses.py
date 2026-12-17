@@ -10205,6 +10205,7 @@ def test_backend_responses_websocket_oversized_turn_preserves_socket_and_account
     import app.core.clients.proxy as core_proxy
     from app.core.clients.proxy_websocket import UpstreamWebSocketMessage
     from app.core.clients.responses_transport import ResponsesTransport
+    from app.core.clients.upstream_websocket_limits import upstream_websocket_message_limits
     from app.core.openai.requests import ResponsesRequest
     from app.core.utils.encoded_json import decode_json_object
     from app.core.utils.sse import format_sse_event
@@ -10342,7 +10343,9 @@ def test_backend_responses_websocket_oversized_turn_preserves_socket_and_account
             None,
             connect=connect,
             stream_http=stream_http,
-            max_frame_bytes=100_000 if resume_websocket and http_bodies else limit,
+            max_frame_bytes=lambda: upstream_websocket_message_limits.response_create_max_bytes(
+                "acct_size", default=limit
+            ),
         )
 
     async def write_log(self, **kwargs):
@@ -10382,6 +10385,10 @@ def test_backend_responses_websocket_oversized_turn_preserves_socket_and_account
         # A new downstream connection must find history without an in-memory
         # continuity slot. A new store instance also exercises restart loading.
         monkeypatch.setattr(proxy_module.ProxyService, "_http_fallback_replay_store", HTTPFallbackReplayStore(tmp_path))
+        if resume_websocket:
+            # Another connection of the account has announced a message limit
+            # that admits the rebuilt history.
+            upstream_websocket_message_limits.record_handshake("acct_size", "100000")
         with client.websocket_connect(
             "/backend-api/codex/responses", headers={"session_id": "http-replay-test"}
         ) as websocket:
@@ -10443,7 +10450,7 @@ def test_backend_responses_websocket_oversized_turn_preserves_socket_and_account
     assert [call["previous_response_id"] for call in owner_calls] == ["resp_small"]
 
 
-@pytest.mark.parametrize("follow_up_session", ["same_socket", "reconnect", "unrelated"])
+@pytest.mark.parametrize("follow_up_session", ["same_socket", "reconnect", "unrelated", "announced_limit"])
 def test_backend_responses_websocket_oversized_anchored_turn_never_reaches_http_with_anchor(
     app_instance,
     monkeypatch,
@@ -10455,11 +10462,13 @@ def test_backend_responses_websocket_oversized_anchored_turn_never_reaches_http_
     The Codex backend rejects ``previous_response_id`` over HTTP. With the
     anchor's history known to the session (also after a downstream
     reconnect), the full-history body goes upstream instead; without it, the
-    request fails closed before dispatch.
+    request fails closed before dispatch. A frame within the message limit the
+    account's websocket announced stays on the websocket with its anchor.
     """
     import app.core.clients.proxy as core_proxy
     from app.core.clients.proxy_websocket import UpstreamWebSocketMessage
     from app.core.clients.responses_transport import ResponsesTransport
+    from app.core.clients.upstream_websocket_limits import upstream_websocket_message_limits
     from app.core.openai.requests import ResponsesRequest
     from app.core.utils.encoded_json import decode_json_object
     from app.core.utils.sse import format_sse_event
@@ -10485,6 +10494,7 @@ def test_backend_responses_websocket_oversized_anchored_turn_never_reaches_http_
 
         async def send_text(self, text):
             ws_bodies.append(json.loads(text))
+            response_id = "resp_small" if len(ws_bodies) == 1 else f"resp_small_{len(ws_bodies)}"
             for kind in ("created", "completed"):
                 await self.events.put(
                     UpstreamWebSocketMessage(
@@ -10493,7 +10503,7 @@ def test_backend_responses_websocket_oversized_anchored_turn_never_reaches_http_
                             {
                                 "type": "response." + kind,
                                 "response": {
-                                    "id": "resp_small",
+                                    "id": response_id,
                                     "status": "completed" if kind == "completed" else "in_progress",
                                     "output": [tool_call] if kind == "completed" else [],
                                     "usage": {"input_tokens": 3, "output_tokens": 2},
@@ -10538,7 +10548,12 @@ def test_backend_responses_websocket_oversized_anchored_turn_never_reaches_http_
 
     async def select_account(self, headers, **kwargs):
         return account_fixture(id="acct_size", codex_installation_id="installation"), ResponsesTransport(
-            None, connect=connect, stream_http=stream_http, max_frame_bytes=limit
+            None,
+            connect=connect,
+            stream_http=stream_http,
+            max_frame_bytes=lambda: upstream_websocket_message_limits.response_create_max_bytes(
+                "acct_size", default=limit
+            ),
         )
 
     async def write_log(self, **kwargs):
@@ -10569,11 +10584,13 @@ def test_backend_responses_websocket_oversized_anchored_turn_never_reaches_http_
             websocket.send_json({"type": "response.create", "model": "gpt-5.4", "input": first_input})
             assert json.loads(websocket.receive_text())["type"] == "response.created"
             assert json.loads(websocket.receive_text())["type"] == "response.completed"
-            if follow_up_session == "same_socket":
+            if follow_up_session == "announced_limit":
+                upstream_websocket_message_limits.record_handshake("acct_size", "100000")
+            if follow_up_session in ("same_socket", "announced_limit"):
                 websocket.send_json(follow_up)
                 assert json.loads(websocket.receive_text())["type"] == "response.created"
                 assert json.loads(websocket.receive_text())["type"] == "response.completed"
-        if follow_up_session != "same_socket":
+        if follow_up_session in ("reconnect", "unrelated"):
             session_id = "anchor-http" if follow_up_session == "reconnect" else "anchor-http-unrelated"
             with client.websocket_connect(
                 "/backend-api/codex/responses", headers={"session_id": session_id}
@@ -10587,6 +10604,11 @@ def test_backend_responses_websocket_oversized_anchored_turn_never_reaches_http_
                 assert event["type"] == "response.failed"
                 assert event["response"]["error"]["code"] == "previous_response_not_found"
 
+    if follow_up_session == "announced_limit":
+        assert http_bodies == []
+        assert ws_bodies[1]["previous_response_id"] == "resp_small"
+        assert ws_bodies[1]["input"] == delta
+        return
     assert len(ws_bodies) == 1
     if follow_up_session == "unrelated":
         assert http_bodies == []
@@ -10632,7 +10654,7 @@ def test_backend_responses_websocket_turn_failed_over_http_records_transport_att
 
     async def select_account(self, headers, **kwargs):
         return account_fixture(id="acct_http_failure", codex_installation_id="installation"), ResponsesTransport(
-            None, connect=connect, stream_http=stream_http, max_frame_bytes=limit
+            None, connect=connect, stream_http=stream_http, max_frame_bytes=lambda: limit
         )
 
     async def write_log(self, **kwargs):

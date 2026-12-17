@@ -1,4 +1,6 @@
+use std::future::poll_fn;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -18,7 +20,8 @@ use tokio_tungstenite::tungstenite::error::{ProtocolError, TlsError};
 use tokio_tungstenite::tungstenite::handshake::client::Response as WebSocketResponse;
 use tokio_tungstenite::tungstenite::http::HeaderName as WebSocketHeaderName;
 use tokio_tungstenite::tungstenite::http::HeaderValue as WebSocketHeaderValue;
-use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::{CloseCode, Data};
+use tokio_tungstenite::tungstenite::protocol::frame::{Fragment, Frame};
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::proxy::ProxyConfig;
 use tokio_tungstenite::tungstenite::{Error as WebSocketError, Message};
@@ -37,6 +40,9 @@ impl<T> AsyncIo for T where T: AsyncRead + AsyncWrite + Send + Unpin {}
 
 pub(crate) type NativeWebSocket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<Box<dyn AsyncIo>>>;
+
+/// Largest frame a data message is written in, matching the Codex client.
+const FRAGMENT_BYTES: usize = 1024 * 1024;
 
 pub(crate) enum WebSocketCommand {
     Send {
@@ -82,6 +88,200 @@ impl From<WebSocketError> for NativeWebSocketFailure {
 impl From<std::io::Error> for NativeWebSocketFailure {
     fn from(error: std::io::Error) -> Self {
         Self::Output(error)
+    }
+}
+
+/// Split a data message into the frames it is written in.
+///
+/// A message above `FRAGMENT_BYTES` becomes continuation fragments that share
+/// one compression context, so a large request never occupies the socket as a
+/// single frame.
+fn message_frames(message: Message) -> impl Iterator<Item = Message> {
+    let (whole, mut opcode, mut data) = match message {
+        Message::Text(text) if text.len() > FRAGMENT_BYTES => (None, Data::Text, Bytes::from(text)),
+        Message::Binary(data) if data.len() > FRAGMENT_BYTES => (None, Data::Binary, data),
+        message => (Some(message), Data::Continue, Bytes::new()),
+    };
+    whole.into_iter().chain(std::iter::from_fn(move || {
+        if data.is_empty() {
+            return None;
+        }
+        let payload = data.split_to(data.len().min(FRAGMENT_BYTES));
+        let fragment = if data.is_empty() {
+            Fragment::Final
+        } else {
+            Fragment::More
+        };
+        let frame = Frame::message_fragment(payload, opcode, fragment);
+        opcode = Data::Continue;
+        Some(Message::Frame(frame))
+    }))
+}
+
+enum WriteProgress {
+    Flushed,
+    Inbound(Option<Result<Message, WebSocketError>>),
+}
+
+/// Write and flush one frame, yielding any inbound frame that arrives first.
+///
+/// A large upload spans many writes. Reading between them keeps pongs and
+/// early server frames moving instead of leaving them unread until the last
+/// byte is flushed.
+async fn write_frame(
+    websocket: &mut NativeWebSocket,
+    frame: &mut Option<Message>,
+) -> Result<WriteProgress, WebSocketError> {
+    poll_fn(|cx| {
+        if frame.is_some()
+            && let Poll::Ready(ready) = websocket.poll_ready_unpin(cx)
+        {
+            ready?;
+            let frame = frame.take().expect("pending websocket frame");
+            websocket.start_send_unpin(frame)?;
+        }
+        if frame.is_none()
+            && let Poll::Ready(flushed) = websocket.poll_flush_unpin(cx)
+        {
+            return Poll::Ready(flushed.map(|()| WriteProgress::Flushed));
+        }
+        websocket
+            .poll_next_unpin(cx)
+            .map(|inbound| Ok(WriteProgress::Inbound(inbound)))
+    })
+    .await
+}
+
+enum Inbound {
+    Relayed,
+    Ping(Bytes),
+    Closed,
+}
+
+enum SendOutcome {
+    Sent,
+    /// The peer closed the connection before the message was flushed.
+    Closed,
+    Failed(WebSocketError),
+}
+
+/// Write one message, relaying the inbound frames that arrive during the upload.
+async fn send_message(
+    websocket: &mut NativeWebSocket,
+    message: Message,
+    request: &NativeWebSocketRequest,
+    output: &Output,
+    awaiting_pong: &mut bool,
+) -> Result<SendOutcome, NativeWebSocketFailure> {
+    for frame in message_frames(message) {
+        let mut frame = Some(frame);
+        loop {
+            match write_frame(websocket, &mut frame).await {
+                Ok(WriteProgress::Flushed) => break,
+                Ok(WriteProgress::Inbound(inbound)) => {
+                    if matches!(inbound, Some(Ok(_))) {
+                        *awaiting_pong = false;
+                    }
+                    // Tungstenite queues the pong for a ping it reads. The
+                    // write in progress flushes it.
+                    if let Inbound::Closed = relay_inbound(inbound, request, output).await? {
+                        return Ok(SendOutcome::Closed);
+                    }
+                }
+                Err(error) => return Ok(SendOutcome::Failed(error)),
+            }
+        }
+    }
+    Ok(SendOutcome::Sent)
+}
+
+/// Forward one inbound frame to the proxy.
+async fn relay_inbound(
+    inbound: Option<Result<Message, WebSocketError>>,
+    request: &NativeWebSocketRequest,
+    output: &Output,
+) -> Result<Inbound, NativeWebSocketFailure> {
+    let request_id = &request.request_id;
+    match inbound {
+        Some(Ok(Message::Text(text))) => {
+            let text = text.to_string();
+            let event = request
+                .interpret_responses
+                .then(|| interpret_websocket(&text))
+                .flatten();
+            if let Some(event) = event {
+                emit(
+                    output,
+                    &NativeEvent::WebsocketResponsesText {
+                        request_id: request_id.clone(),
+                        text,
+                        event_type: event.event_type,
+                        payload: event.payload,
+                        payload_response_id: event.payload_response_id,
+                        sequence_number: event.sequence_number,
+                    },
+                )
+                .await?;
+            } else {
+                emit(
+                    output,
+                    &NativeEvent::WebsocketText {
+                        request_id: request_id.clone(),
+                        text,
+                    },
+                )
+                .await?;
+            }
+            Ok(Inbound::Relayed)
+        }
+        Some(Ok(Message::Binary(data))) => {
+            emit(
+                output,
+                &NativeEvent::WebsocketBinary {
+                    request_id: request_id.clone(),
+                    data: base64::engine::general_purpose::STANDARD.encode(data),
+                },
+            )
+            .await?;
+            Ok(Inbound::Relayed)
+        }
+        Some(Ok(Message::Ping(payload))) => Ok(Inbound::Ping(payload)),
+        Some(Ok(Message::Pong(_) | Message::Frame(_))) => Ok(Inbound::Relayed),
+        Some(Ok(Message::Close(frame))) => {
+            let (code, reason) = frame
+                .map(|frame| {
+                    (
+                        Some(u16::from(frame.code)),
+                        (!frame.reason.is_empty()).then(|| frame.reason.to_string()),
+                    )
+                })
+                .unwrap_or((None, None));
+            emit(
+                output,
+                &NativeEvent::WebsocketClose {
+                    request_id: request_id.clone(),
+                    code,
+                    reason,
+                    close_frame_received: true,
+                },
+            )
+            .await?;
+            Ok(Inbound::Closed)
+        }
+        Some(Err(error)) => Err(error.into()),
+        None => {
+            emit(
+                output,
+                &NativeEvent::WebsocketClose {
+                    request_id: request_id.clone(),
+                    code: None,
+                    reason: None,
+                    close_frame_received: false,
+                },
+            )
+            .await?;
+            Ok(Inbound::Closed)
+        }
     }
 }
 
@@ -142,8 +342,16 @@ pub(crate) async fn execute_websocket(
                 };
                 match command {
                     WebSocketCommand::Send { command_id, message } => {
-                        match websocket.send(message).await {
-                            Ok(()) => {
+                        let sent = send_message(
+                            &mut websocket,
+                            message,
+                            &request,
+                            output,
+                            &mut awaiting_pong,
+                        )
+                        .await?;
+                        match sent {
+                            SendOutcome::Sent => {
                                 emit(
                                     output,
                                     &NativeEvent::WebsocketSent {
@@ -152,7 +360,8 @@ pub(crate) async fn execute_websocket(
                                     },
                                 ).await?;
                             }
-                            Err(error) => {
+                            SendOutcome::Closed => return Ok(()),
+                            SendOutcome::Failed(error) => {
                                 emit_websocket_error(
                                     output,
                                     &request_id,
@@ -207,86 +416,10 @@ pub(crate) async fn execute_websocket(
                 if matches!(incoming, Some(Ok(_))) {
                     awaiting_pong = false;
                 }
-                match incoming {
-                    Some(Ok(Message::Text(text))) => {
-                        let text = text.to_string();
-                        let event = request
-                            .interpret_responses
-                            .then(|| interpret_websocket(&text))
-                            .flatten();
-                        if let Some(event) = event {
-                            emit(
-                                output,
-                                &NativeEvent::WebsocketResponsesText {
-                                    request_id: request_id.clone(),
-                                    text,
-                                    event_type: event.event_type,
-                                    payload: event.payload,
-                                    payload_response_id: event.payload_response_id,
-                                    sequence_number: event.sequence_number,
-                                },
-                            )
-                            .await?;
-                        } else {
-                            emit(
-                                output,
-                                &NativeEvent::WebsocketText {
-                                    request_id: request_id.clone(),
-                                    text,
-                                },
-                            )
-                            .await?;
-                        }
-                    }
-                    Some(Ok(Message::Binary(data))) => {
-                        emit(
-                            output,
-                            &NativeEvent::WebsocketBinary {
-                                request_id: request_id.clone(),
-                                data: base64::engine::general_purpose::STANDARD.encode(data),
-                            },
-                        ).await?;
-                    }
-                    Some(Ok(Message::Ping(payload))) => {
-                        if let Err(error) = websocket.send(Message::Pong(payload)).await {
-                            return Err(error.into());
-                        }
-                    }
-                    Some(Ok(Message::Pong(_))) => {}
-                    Some(Ok(Message::Close(frame))) => {
-                        let (code, reason) = frame
-                            .map(|frame| {
-                                (
-                                    Some(u16::from(frame.code)),
-                                    (!frame.reason.is_empty()).then(|| frame.reason.to_string()),
-                                )
-                            })
-                            .unwrap_or((None, None));
-                        emit(
-                            output,
-                            &NativeEvent::WebsocketClose {
-                                request_id,
-                                code,
-                                reason,
-                                close_frame_received: true,
-                            },
-                        ).await?;
-                        return Ok(());
-                    }
-                    Some(Ok(Message::Frame(_))) => {}
-                    Some(Err(error)) => return Err(error.into()),
-                    None => {
-                        emit(
-                            output,
-                            &NativeEvent::WebsocketClose {
-                                request_id,
-                                code: None,
-                                reason: None,
-                                close_frame_received: false,
-                            },
-                        ).await?;
-                        return Ok(());
-                    }
+                match relay_inbound(incoming, &request, output).await? {
+                    Inbound::Relayed => {}
+                    Inbound::Ping(payload) => websocket.send(Message::Pong(payload)).await?,
+                    Inbound::Closed => return Ok(()),
                 }
             }
         }

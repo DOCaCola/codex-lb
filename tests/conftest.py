@@ -231,6 +231,20 @@ def _clear_rejected_encrypted_content():
 
 
 @pytest.fixture(autouse=True)
+def _clear_upstream_websocket_message_limits():
+    """Start every test without message limits announced by an earlier test.
+
+    The registry is process-global by design (a limit one connection learns
+    applies to every later request of that account), so a limit one test
+    records would otherwise change another test's transport choice."""
+    from app.core.clients.upstream_websocket_limits import upstream_websocket_message_limits
+
+    upstream_websocket_message_limits.clear()
+    yield
+    upstream_websocket_message_limits.clear()
+
+
+@pytest.fixture(autouse=True)
 def _disable_account_usage_summary_cache(monkeypatch):
     """Zero the account request-usage summary cache TTL so listing summaries
     stay exact within a test. The TTL is a fixed constant in production;

@@ -77,6 +77,12 @@ helpers fail closed before dispatch. Persistent socket lifetime, pending queues,
 retries and settlement remain in Python; sequence watermarks advance only after downstream delivery,
 and a terminal response does not close a shared WebSocket.
 
+With `websocket_fragmented_send_v1`, the worker writes a WebSocket message above
+1 MiB as 1 MiB continuation frames and keeps reading the connection while the
+upload is in progress, as the Codex client does. Inbound frames that arrive
+during the upload are relayed in order and the send is acknowledged after the
+last frame is flushed.
+
 Compact requests additionally require `http_compact_sse_v1`. Their
 `content_type_aware` framing option preserves raw JSON success bodies, while
 the exact `text/event-stream` media type (ignoring parameters and case) and

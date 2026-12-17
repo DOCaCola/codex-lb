@@ -41,6 +41,7 @@ _REQUIRED_NATIVE_CAPABILITIES = frozenset(
         "websocket_responses_events_v1",
         "websocket_responses_routing_v1",
         "websocket_close_frame_provenance_v1",
+        "websocket_fragmented_send_v1",
         "websocket_send_ack",
     }
 )
@@ -66,6 +67,17 @@ _NATIVE_WEBSOCKET_MESSAGE_QUEUE_BYTES_LIMIT = 32 * 1024 * 1024
 _NATIVE_QUEUED_ITEM_OVERHEAD_BYTES = 1024
 _NATIVE_CANCEL_TIMEOUT_SECONDS = 2.0
 _NATIVE_WEBSOCKET_COMMAND_TIMEOUT_SECONDS = 30.0
+# The worker acknowledges a send once the whole message has reached the
+# socket, so the wait for that acknowledgement grows with the payload.
+_NATIVE_WEBSOCKET_SEND_SECONDS_PER_MIB = 1.0
+
+
+def _websocket_command_timeout_seconds(payload: bytes | None) -> float:
+    if payload is None:
+        return _NATIVE_WEBSOCKET_COMMAND_TIMEOUT_SECONDS
+    return _NATIVE_WEBSOCKET_COMMAND_TIMEOUT_SECONDS + (
+        len(payload) / (1024 * 1024) * _NATIVE_WEBSOCKET_SEND_SECONDS_PER_MIB
+    )
 
 
 def _event_payload_size(item: object) -> int:
@@ -618,7 +630,7 @@ class NativeEgressWebSocket:
             )
             await asyncio.wait_for(
                 asyncio.shield(future),
-                timeout=_NATIVE_WEBSOCKET_COMMAND_TIMEOUT_SECONDS,
+                timeout=_websocket_command_timeout_seconds(payload),
             )
         except TimeoutError as exc:
             raise NativeEgressTransportError(

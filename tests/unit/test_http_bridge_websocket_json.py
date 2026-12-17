@@ -262,6 +262,7 @@ print(json.dumps({{
         "websocket_responses_events_v1",
         "websocket_responses_routing_v1",
         "websocket_close_frame_provenance_v1",
+        "websocket_fragmented_send_v1",
         "websocket_send_ack",
     ],
 }}), flush=True)

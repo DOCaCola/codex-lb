@@ -51,6 +51,9 @@ class ResponsesTransport:
     The owner already enforces turn admission and associates response IDs with
     reservations. A one-event queue propagates downstream backpressure to HTTP;
     every producer is owned and joined by close(). No sent turn is retried here.
+
+    ``max_frame_bytes`` is read for every create, because the upstream
+    announces its message limit at the WebSocket handshake.
     """
 
     def __init__(
@@ -59,7 +62,7 @@ class ResponsesTransport:
         *,
         connect: Callable[[], Awaitable[UpstreamWebSocket]],
         stream_http: Callable[[str], AsyncGenerator[str, None]],
-        max_frame_bytes: int,
+        max_frame_bytes: Callable[[], int],
     ) -> None:
         self._websocket = websocket
         self._connect = connect
@@ -210,12 +213,17 @@ class ResponsesTransport:
         async with self._send_lock:
             await self._check_send_open()
             frame_bytes = utf8_size(text)
-            if frame_bytes > self._max_frame_bytes:
+            max_frame_bytes = self._max_frame_bytes()
+            if frame_bytes > max_frame_bytes:
                 # Serialize HTTP turns on this connection. Unlike a native WS
                 # send, each HTTP turn allocates a response and producer task.
                 await self._http_idle.wait()
                 await self._check_send_open()
-                logger.info("responses_transport_selected transport=http reason=frame_size bytes=%s", frame_bytes)
+                logger.info(
+                    "responses_transport_selected transport=http reason=frame_size bytes=%s limit=%s",
+                    frame_bytes,
+                    max_frame_bytes,
+                )
                 self._http_idle.clear()
                 self._http_task = self._spawn(self._read_http(text))
                 self._http_task.add_done_callback(lambda _: self._http_idle.set())

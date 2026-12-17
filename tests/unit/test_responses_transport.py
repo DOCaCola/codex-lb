@@ -10,6 +10,7 @@ import app.core.clients.proxy as http_client
 import app.core.clients.proxy_websocket as ws_client
 from app.core.clients.proxy_websocket import UpstreamWebSocket, UpstreamWebSocketMessage
 from app.core.clients.responses_transport import ResponsesTransport
+from app.core.clients.upstream_websocket_limits import upstream_websocket_message_limits
 from app.core.config.settings import Settings
 from app.core.upstream_proxy import ResolvedProxyEndpoint, ResolvedUpstreamRoute
 from app.core.utils.sse import format_sse_event
@@ -23,10 +24,11 @@ async def receive_json(transport: UpstreamWebSocket):
 
 
 class Socket:
-    def __init__(self):
+    def __init__(self, max_message_bytes=None):
         self.sent = []
         self.events = asyncio.Queue()
         self.closed = False
+        self.max_message_bytes = max_message_bytes
 
     async def send_text(self, text):
         self.sent.append(text)
@@ -38,6 +40,8 @@ class Socket:
         return await self.events.get()
 
     def response_header(self, name):
+        if name == "x-codex-websocket-max-message-bytes":
+            return self.max_message_bytes
         return "turn-state" if name == "x-codex-turn-state" else None
 
     async def close(self, code=1000, reason=""):
@@ -115,6 +119,128 @@ async def test_oversized_turn_uses_same_account_http_and_next_small_turn_uses_ws
     assert socket.closed
 
 
+def _create_frame(input_bytes: int) -> str:
+    return json.dumps(
+        {
+            "type": "response.create",
+            "model": "gpt-6-astra",
+            "instructions": "",
+            "input": [{"role": "user", "content": [{"type": "input_text", "text": "A" * input_bytes}]}],
+            "store": False,
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_announced_message_limit_replaces_the_default_budget(monkeypatch):
+    socket = Socket(max_message_bytes="4096")
+    connect = AsyncMock(return_value=socket)
+    settings = Settings()
+    monkeypatch.setattr(http_client, "UPSTREAM_RESPONSE_CREATE_MAX_BYTES", 1024)
+    monkeypatch.setattr(ws_client, "get_settings", lambda: settings)
+    monkeypatch.setattr(ws_client, "_connect_upstream_websocket", connect)
+    http_bodies = []
+
+    async def stream(payload, headers, access_token, account_id, **kwargs):
+        http_bodies.append(payload.to_payload())
+        yield format_sse_event({"type": "response.created", "response": {"id": "resp_http"}})
+        yield format_sse_event({"type": "response.completed", "response": {"id": "resp_http", "output": []}})
+
+    monkeypatch.setattr(http_client, "stream_responses", stream)
+    small, between, over = _create_frame(16), _create_frame(2048), _create_frame(8192)
+    exact = _create_frame(4096 - len(_create_frame(0)))
+    assert len(exact) == 4096
+    transport = await ws_client.connect_responses_websocket(
+        {"session_id": "session"},
+        "account-token",
+        "account-id",
+        initial_request_text=small,
+        allow_direct_egress=True,
+        codex_lb_account_id="acct_limit",
+    )
+    try:
+        connect.assert_awaited_once()
+        assert upstream_websocket_message_limits.announced_bytes("acct_limit") == 4096
+        await transport.send_text(small)
+        # Larger than the default budget, within what the handshake announced.
+        await transport.send_text(between)
+        await transport.send_text(exact)
+        assert socket.sent == [small, between, exact]
+        assert http_bodies == []
+        await transport.send_text(over)
+        assert (await receive_json(transport))["type"] == "response.created"
+        assert (await receive_json(transport))["type"] == "response.completed"
+        assert socket.sent == [small, between, exact]
+        assert len(http_bodies) == 1
+    finally:
+        await transport.close()
+
+
+@pytest.mark.asyncio
+async def test_initial_turn_within_the_announced_limit_opens_the_websocket(monkeypatch):
+    socket = Socket(max_message_bytes="4096")
+    connect = AsyncMock(return_value=socket)
+    settings = Settings()
+    monkeypatch.setattr(http_client, "UPSTREAM_RESPONSE_CREATE_MAX_BYTES", 1024)
+    monkeypatch.setattr(ws_client, "get_settings", lambda: settings)
+    monkeypatch.setattr(ws_client, "_connect_upstream_websocket", connect)
+    upstream_websocket_message_limits.record_handshake("acct_limit", "4096")
+    frame = _create_frame(2048)
+
+    transport = await ws_client.connect_responses_websocket(
+        {"session_id": "session"},
+        "account-token",
+        "account-id",
+        initial_request_text=frame,
+        allow_direct_egress=True,
+        codex_lb_account_id="acct_limit",
+    )
+    try:
+        connect.assert_awaited_once()
+        await transport.send_text(frame)
+        assert socket.sent == [frame]
+    finally:
+        await transport.close()
+
+
+@pytest.mark.asyncio
+async def test_handshake_without_a_limit_returns_the_account_to_the_default_budget(monkeypatch):
+    socket = Socket()
+    connect = AsyncMock(return_value=socket)
+    settings = Settings()
+    monkeypatch.setattr(http_client, "UPSTREAM_RESPONSE_CREATE_MAX_BYTES", 1024)
+    monkeypatch.setattr(ws_client, "get_settings", lambda: settings)
+    monkeypatch.setattr(ws_client, "_connect_upstream_websocket", connect)
+    http_bodies = []
+
+    async def stream(payload, headers, access_token, account_id, **kwargs):
+        http_bodies.append(payload.to_payload())
+        yield format_sse_event({"type": "response.created", "response": {"id": "resp_http"}})
+        yield format_sse_event({"type": "response.completed", "response": {"id": "resp_http", "output": []}})
+
+    monkeypatch.setattr(http_client, "stream_responses", stream)
+    upstream_websocket_message_limits.record_handshake("acct_limit", "4096")
+    small, between = _create_frame(16), _create_frame(2048)
+
+    transport = await ws_client.connect_responses_websocket(
+        {"session_id": "session"},
+        "account-token",
+        "account-id",
+        initial_request_text=small,
+        allow_direct_egress=True,
+        codex_lb_account_id="acct_limit",
+    )
+    try:
+        assert upstream_websocket_message_limits.announced_bytes("acct_limit") is None
+        await transport.send_text(between)
+        assert (await receive_json(transport))["type"] == "response.created"
+        assert (await receive_json(transport))["type"] == "response.completed"
+        assert socket.sent == []
+        assert len(http_bodies) == 1
+    finally:
+        await transport.close()
+
+
 @pytest.mark.asyncio
 async def test_utf8_boundary_and_interleaved_events_preserve_existing_ws_turn():
     socket = Socket()
@@ -127,7 +253,7 @@ async def test_utf8_boundary_and_interleaved_events_preserve_existing_ws_turn():
         await release_http.wait()
         yield format_sse_event({"type": "response.completed", "response": {"id": "http"}})
 
-    transport = ResponsesTransport(socket, connect=AsyncMock(), stream_http=stream, max_frame_bytes=8)
+    transport = ResponsesTransport(socket, connect=AsyncMock(), stream_http=stream, max_frame_bytes=lambda: 8)
     try:
         await transport.send_text("é" * 4)
         assert socket.sent == ["é" * 4]
@@ -160,7 +286,7 @@ async def test_close_cancels_and_joins_backpressured_http_stream():
         finally:
             finalized.set()
 
-    transport = ResponsesTransport(None, connect=AsyncMock(), stream_http=stream, max_frame_bytes=1)
+    transport = ResponsesTransport(None, connect=AsyncMock(), stream_http=stream, max_frame_bytes=lambda: 1)
     await transport.send_text("large")
     await started.wait()
     assert len(emitted) <= 2
@@ -179,7 +305,7 @@ async def test_ws_close_waits_for_http_terminal():
         await release.wait()
         yield format_sse_event({"type": "response.completed", "response": {"id": "http"}})
 
-    transport = ResponsesTransport(socket, connect=AsyncMock(), stream_http=stream, max_frame_bytes=1)
+    transport = ResponsesTransport(socket, connect=AsyncMock(), stream_http=stream, max_frame_bytes=lambda: 1)
     try:
         await transport.send_text("large")
         await transport.receive()
@@ -205,7 +331,7 @@ async def test_close_during_lazy_connect_disposes_unsent_socket():
     async def stream(text):
         yield ""
 
-    transport = ResponsesTransport(None, connect=connect, stream_http=stream, max_frame_bytes=1024)
+    transport = ResponsesTransport(None, connect=connect, stream_http=stream, max_frame_bytes=lambda: 1024)
     send = asyncio.create_task(transport.send_text("small"))
     await connecting.wait()
     await transport.close()
@@ -227,7 +353,7 @@ async def test_http_turn_admission_is_bounded_and_close_wakes_waiting_send():
         await asyncio.Event().wait()
         yield ""
 
-    transport = ResponsesTransport(None, connect=AsyncMock(), stream_http=stream, max_frame_bytes=1)
+    transport = ResponsesTransport(None, connect=AsyncMock(), stream_http=stream, max_frame_bytes=lambda: 1)
     await transport.send_text("first")
     await started.wait()
     waiting = asyncio.create_task(transport.send_text("second"))
@@ -252,7 +378,7 @@ async def test_new_http_turn_cannot_dispatch_behind_pending_ws_close():
         await release.wait()
         yield format_sse_event({"type": "response.completed", "response": {"id": "http"}})
 
-    transport = ResponsesTransport(socket, connect=AsyncMock(), stream_http=stream, max_frame_bytes=1)
+    transport = ResponsesTransport(socket, connect=AsyncMock(), stream_http=stream, max_frame_bytes=lambda: 1)
     try:
         await transport.send_text("first")
         await transport.receive()
@@ -285,7 +411,7 @@ async def test_interrupt_http_ends_turn_incomplete_with_completed_items():
             finalized.set()
 
     connect = AsyncMock()
-    transport = ResponsesTransport(None, connect=connect, stream_http=stream, max_frame_bytes=1)
+    transport = ResponsesTransport(None, connect=connect, stream_http=stream, max_frame_bytes=lambda: 1)
     try:
         await transport.send_text("large")
         assert (await receive_json(transport))["type"] == "response.created"
@@ -321,7 +447,7 @@ async def test_interrupt_http_ignores_other_and_finished_responses():
         await release.wait()
         yield format_sse_event({"type": "response.completed", "response": {"id": "resp_http", "output": []}})
 
-    transport = ResponsesTransport(None, connect=AsyncMock(), stream_http=stream, max_frame_bytes=1)
+    transport = ResponsesTransport(None, connect=AsyncMock(), stream_http=stream, max_frame_bytes=lambda: 1)
     try:
         await transport.send_text("large")
         assert (await receive_json(transport))["type"] == "response.created"

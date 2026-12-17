@@ -3148,7 +3148,7 @@ class _WebSocketMixin:
                         )
                         _facade()._enforce_response_create_size_limit(request_state)
                         if request_state.previous_response_id is not None and _response_create_frame_requires_http(
-                            text_data
+                            text_data, account.id
                         ):
                             withdrawn_text = _withdraw_anchor_for_http_frame(request_state, surface="websocket")
                             if withdrawn_text is None:
@@ -5638,7 +5638,7 @@ class _WebSocketMixin:
             oversized = (
                 request_state is not None
                 and request_state.request_text is not None
-                and len(request_state.request_text.encode("utf-8")) > _facade()._UPSTREAM_RESPONSE_CREATE_MAX_BYTES
+                and _response_create_frame_requires_http(request_state.request_text, account.id)
             )
             if connect_progress is not None and route is None and not oversized:
                 connect_progress.direct_upstream_connect_started = True

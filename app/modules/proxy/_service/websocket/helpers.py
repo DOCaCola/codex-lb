@@ -45,6 +45,7 @@ from app.core.clients.proxy_websocket import (
     UpstreamWebSocketMessage,
 )
 from app.core.clients.responses_transport import utf8_size
+from app.core.clients.upstream_websocket_limits import upstream_websocket_message_limits
 from app.core.clock import Scheduler, clock_for
 from app.core.errors import (
     PREVIOUS_RESPONSE_MALFORMED_PARAM_REASON,
@@ -580,12 +581,17 @@ def _websocket_anchor_connection_retired_error() -> ProxyResponseError:
     )
 
 
-def _response_create_frame_requires_http(frame: str) -> bool:
+def _response_create_frame_requires_http(frame: str, account_id: str) -> bool:
     """Whether ``ResponsesTransport`` carries this create frame over HTTP.
 
-    Frames beyond the upstream websocket frame limit cannot cross the socket.
+    Frames beyond the message limit the account's upstream websocket announced
+    cannot cross the socket. The default budget applies until a handshake has
+    announced one.
     """
-    return utf8_size(frame) > _facade()._UPSTREAM_RESPONSE_CREATE_MAX_BYTES
+    return utf8_size(frame) > upstream_websocket_message_limits.response_create_max_bytes(
+        account_id,
+        default=_facade()._UPSTREAM_RESPONSE_CREATE_MAX_BYTES,
+    )
 
 
 def _withdraw_anchor_for_http_frame(request_state: "_WebSocketRequestState", *, surface: str) -> str | None:
