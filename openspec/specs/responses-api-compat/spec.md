@@ -13429,7 +13429,7 @@ from a proven dead anchor.
 
 ### Requirement: Upstream WebSocket create budget follows the announced message limit
 
-For turns carried by a downstream WebSocket or an HTTP bridge session, an upstream WebSocket MUST carry response.create frames up to the limit its own handshake announced in `x-codex-websocket-max-message-bytes`, or up to the default create budget when it announced none. The limit MUST apply to the exact frame without a margin. Before a socket exists, the account's recorded limit MUST decide whether one is dialed, and the dialed socket's limit MUST then select the transport.
+For turns carried by a downstream WebSocket or an HTTP bridge session, an upstream WebSocket MUST carry response.create frames up to the limit its own handshake announced in `x-codex-websocket-max-message-bytes`, or up to the default create budget when it announced none. The limit MUST apply to the exact frame without a margin. Before a socket exists, the account's dial limit MUST decide whether one is dialed, and the dialed socket's limit MUST then select the transport.
 
 #### Scenario: Frame between the default budget and the announced limit stays on WebSocket
 
@@ -13478,9 +13478,9 @@ For turns carried by a downstream WebSocket or an HTTP bridge session, an upstre
 
 #### Scenario: Unknown limit keeps the default budget
 
-- **WHEN** a create frame exceeds the default budget for an account with no recorded limit
+- **GIVEN** an upstream WebSocket whose handshake announced no valid limit
+- **WHEN** a create frame exceeds the default create budget
 - **THEN** the proxy sends that turn over upstream HTTP
-- **AND** no upstream WebSocket is opened for an initial turn
 
 #### Scenario: Per-request HTTP streaming keeps the default budget
 
@@ -13490,7 +13490,7 @@ For turns carried by a downstream WebSocket or an HTTP bridge session, an upstre
 
 ### Requirement: Announced WebSocket message limits are recorded per account
 
-Every successful handshake of a persistent upstream Responses WebSocket MUST replace the account's recorded message limit with the limit it announced, and a handshake without a valid limit MUST discard it. A valid limit is a positive decimal integer of at most 1 GiB. The recorded limit MUST be kept on the account's row, MUST NOT apply to another account, and MUST be logged when it is first recorded and when it changes.
+Every successful handshake of a persistent upstream Responses WebSocket MUST replace the account's recorded message limit with the limit it announced, and a handshake without a valid limit MUST discard it. A valid limit is a positive decimal integer of at most 1 GiB. The recorded limit MUST be kept on the account's row, MUST NOT be changed by another account's handshake, and MUST be logged when it is first recorded and when it changes.
 
 #### Scenario: Handshake records the limit
 
@@ -13502,7 +13502,9 @@ Every successful handshake of a persistent upstream Responses WebSocket MUST rep
 
 - **GIVEN** an account with a recorded message limit above the default create budget
 - **WHEN** a later successful handshake of that account carries no valid limit
-- **THEN** a first create frame above the default budget uses HTTP again
+- **THEN** that socket carries create frames only up to the default budget
+- **AND** the account has no recorded limit
+- **AND** its next dial decision is that of an account without a recorded limit
 
 #### Scenario: Invalid header value is ignored
 
@@ -13543,8 +13545,10 @@ Every successful handshake of a persistent upstream Responses WebSocket MUST rep
 
 #### Scenario: Limit is scoped to its account
 
-- **WHEN** one account has a recorded limit and another has none
-- **THEN** the default create budget applies to the account without one
+- **GIVEN** two accounts with recorded message limits
+- **WHEN** a handshake of one account announces a different limit
+- **THEN** the other account's recorded limit is unchanged
+- **AND** each account's dial decision uses its own recorded limit
 
 ### Requirement: Whole-frame WebSocket transports keep the default create budget
 
@@ -13559,7 +13563,7 @@ An upstream WebSocket transport that writes each message as a single frame MUST 
 
 ### Requirement: Anchor withdrawal follows the connected socket
 
-When the proxy decides whether an anchored create frame will leave the upstream WebSocket for HTTP, and a connection for the turn exists, it MUST compare the frame with the limit that connection sends under. The account's recorded limit MUST decide only while no connection exists.
+When the proxy decides whether an anchored create frame will leave the upstream WebSocket for HTTP, and a connection for the turn exists, it MUST compare the frame with the limit that connection sends under. The account's dial limit MUST decide only while the connection holds no socket. While no dial limit is known, the frame MUST NOT be treated as leaving the WebSocket.
 
 #### Scenario: Another socket of the account announced a higher limit
 
@@ -13567,6 +13571,12 @@ When the proxy decides whether an anchored create frame will leave the upstream 
 - **AND** a later handshake of the same account recorded a higher limit
 - **WHEN** an anchored create frame exceeds the connected socket's limit and fits the recorded one
 - **THEN** the proxy withdraws the anchor before sending the turn over HTTP
+
+#### Scenario: No dial limit is known
+
+- **GIVEN** no account has a recorded message limit and no socket is connected for the turn
+- **WHEN** the proxy decides whether an anchored create frame will leave the WebSocket
+- **THEN** it keeps the anchor
 
 ### Requirement: Downstream Responses WebSocket handshake announces the accepted message size
 
@@ -13624,3 +13634,55 @@ The HTTP fallback replay store MUST encode, hash, write and decode a record one 
 
 - **WHEN** a record exceeds the store's memory budget
 - **THEN** it is written to disk and not retained in memory
+
+### Requirement: Accounts without a recorded WebSocket message limit share the largest recorded one
+
+Before a socket exists, the dial limit that decides whether an account's upstream WebSocket is dialed MUST be the account's recorded message limit. An account without one MUST use the largest limit recorded for any account. While no account has a recorded limit, the socket MUST be dialed whatever the frame size. The default create budget MUST NOT take part in this decision, and a shared limit MUST NOT be stored as the account's own.
+
+#### Scenario: Account without a limit dials under another account's limit
+
+- **GIVEN** one account has a recorded message limit above the default create budget and another has none
+- **WHEN** a first create frame of the account without one exceeds the default budget and does not exceed that limit
+- **THEN** the proxy opens the upstream WebSocket for it
+- **AND** the dialed socket's own limit selects the transport
+
+#### Scenario: Frame above every recorded limit uses HTTP without a dial
+
+- **GIVEN** one account has a recorded message limit and another has none
+- **WHEN** a first create frame of the account without one exceeds that limit
+- **THEN** the proxy sends that turn over upstream HTTP
+- **AND** no upstream WebSocket is opened for it
+
+#### Scenario: Largest recorded limit is the shared one
+
+- **GIVEN** several accounts have recorded different message limits
+- **WHEN** the dial limit of an account without a recorded limit is read
+- **THEN** it equals the largest of the recorded limits
+
+#### Scenario: Own limit outranks a larger shared one
+
+- **GIVEN** an account has a recorded message limit and another account has recorded a larger one
+- **WHEN** a first create frame of the first account exceeds its own limit and fits the larger one
+- **THEN** the proxy sends that turn over upstream HTTP
+
+#### Scenario: Shared limit is replaced by the account's own handshake
+
+- **GIVEN** an account without a recorded limit dialed a socket under another account's limit
+- **WHEN** that socket announces a lower limit and the frame exceeds it
+- **THEN** the proxy sends that turn over upstream HTTP
+- **AND** the account's recorded limit is the one its socket announced
+- **AND** the other account's recorded limit is unchanged
+
+#### Scenario: First turn with no recorded limit dials the socket
+
+- **GIVEN** no account has a recorded message limit
+- **WHEN** a first create frame exceeds the default create budget
+- **THEN** the proxy opens the upstream WebSocket
+- **AND** it sends the frame on that socket when the handshake announced a limit that admits it
+
+#### Scenario: Dialed socket announces no limit
+
+- **GIVEN** no account has a recorded message limit
+- **WHEN** the socket dialed for a first create frame above the default budget announces no limit
+- **THEN** the proxy sends that turn over upstream HTTP
+- **AND** later frames on the connection are measured against the default create budget
