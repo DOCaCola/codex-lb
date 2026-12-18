@@ -26,3 +26,12 @@
 - [x] 3.7 Read inbound frames before each fragment, keep the liveness timers running during an upload, and yield between fragments.
 - [x] 3.8 Announce the listener's message limit in the downstream Responses WebSocket handshake.
 - [x] 3.9 Tests for each item above: transport, registry, client, native adapter, HTTP bridge, worker protocol and handshake announcement.
+
+## 4. Retain the limit on the account
+
+- [x] 4.1 Add the nullable `accounts.upstream_websocket_max_message_bytes` column and its migration.
+- [x] 4.2 Replace the JSON file with a store on the account row: write-through on change, retry of failed writes on every handshake and reload, load at startup.
+- [x] 4.3 Bump `account_routing` after a write and reload the column on every replica that observes the bump.
+- [x] 4.4 Record the value the upstream announced and apply the whole-frame cap per socket.
+- [x] 4.5 Decide anchor withdrawal from the limit of the connected socket.
+- [x] 4.6 Tests: registry with a store, the store against the real schema, two replicas, raw announcement on the whole-frame transport, anchor check on a connected socket.

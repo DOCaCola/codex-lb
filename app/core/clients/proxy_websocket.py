@@ -1465,9 +1465,11 @@ async def connect_responses_websocket(
             routing_hint=routing_hint,
         )
         if codex_lb_account_id is not None:
+            # The account keeps what the upstream announced. Each socket
+            # applies the cap of its own client in socket_max_frame_bytes.
             await upstream_websocket_message_limits.record_handshake(
                 codex_lb_account_id,
-                _socket_message_limit(websocket, whole_frame_limit=UPSTREAM_RESPONSE_CREATE_MAX_BYTES),
+                parse_max_message_bytes(websocket.response_header(MAX_MESSAGE_BYTES_HEADER)),
             )
         return websocket
 

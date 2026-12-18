@@ -1103,7 +1103,7 @@ async def _send_http_bridge_request_text_with_archive_id(
 
     text_data = egress_frame(text_data)
     if request_state.previous_response_id is not None and _response_create_frame_requires_http(
-        text_data, session.account.id
+        text_data, session.account.id, session.upstream
     ):
         withdrawn_text = _withdraw_anchor_for_http_frame(request_state, surface="http_bridge")
         if withdrawn_text is None:

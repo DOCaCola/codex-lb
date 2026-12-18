@@ -4,8 +4,8 @@ The Codex backend states the largest message it accepts in a handshake
 response header, and the Codex client reads the same header to decide when a
 request is too large for WebSocket. A connected socket keeps the limit its own
 handshake announced. The proxy also decides the transport of a request before
-any socket exists, so it keeps the limit of the socket each account opened
-most recently and retains it across restarts.
+any socket exists, so it keeps the limit each account's upstream announced
+most recently and retains it on the account.
 
 A retained limit only decides whether a socket is dialed. The handshake of
 that socket replaces it before the request is sent.
@@ -13,14 +13,12 @@ that socket replaces it before the request is sent.
 
 from __future__ import annotations
 
-import json
 import logging
-from pathlib import Path
+from collections.abc import Mapping
+from typing import Protocol
 
 import anyio
-from anyio.to_thread import run_sync
-
-from app.core.metadata_store import write_metadata
+from sqlalchemy.exc import SQLAlchemyError
 
 logger = logging.getLogger(__name__)
 
@@ -46,58 +44,97 @@ def parse_max_message_bytes(header_value: str | None) -> int | None:
     return limit
 
 
+class MessageLimitStore(Protocol):
+    """Where the announced limits are retained across restarts and replicas."""
+
+    async def load(self) -> dict[str, int]:
+        """Return the retained limit of every account that has one."""
+        ...
+
+    async def save(self, limits: Mapping[str, int | None]) -> None:
+        """Retain each account's limit; ``None`` removes it."""
+        ...
+
+
 class UpstreamWebSocketMessageLimits:
-    """The message limit of the socket each account opened most recently."""
+    """The message limit each account's upstream announced most recently.
+
+    Readers use the copy in memory. With a store attached, every change is
+    written through, and ``refresh`` reads what other replicas wrote.
+    """
 
     def __init__(self) -> None:
         self._limits: dict[str, int] = {}
-        self._path: Path | None = None
-        self._write_lock = anyio.Lock()
+        # Accounts whose limit in memory the store does not hold yet.
+        self._unsaved: set[str] = set()
+        self._store: MessageLimitStore | None = None
+        # One writer or reader of the store at a time, so a reload cannot
+        # return a value older than a write that finished during it.
+        self._store_lock = anyio.Lock()
 
-    async def restore(self, path: Path) -> None:
-        """Load the limits a previous process retained at ``path`` and keep writing there."""
-        self._path = path
-        try:
-            retained = json.loads(await run_sync(path.read_text))
-        except (OSError, ValueError):
-            logger.debug("No retained upstream websocket message limits at %s", path)
+    async def restore(self, store: MessageLimitStore) -> None:
+        """Load the limits ``store`` retains and keep writing changes to it."""
+        self._store = store
+        await self.refresh()
+
+    async def refresh(self) -> None:
+        """Reload the retained limits.
+
+        A limit recorded here that the store does not hold yet outranks the
+        stored one. A failed read propagates, so the caller can retry it.
+        """
+        store = self._store
+        if store is None:
             return
-        if not isinstance(retained, dict):
-            return
-        for account_id, value in retained.items():
-            if type(value) is int and 0 < value <= _LIMIT_CEILING_BYTES:
-                # A handshake recorded since startup is newer than the file.
-                self._limits.setdefault(account_id, value)
+        async with self._store_lock:
+            await self._save_unsaved(store)
+            retained = await store.load()
+            for account_id in self._unsaved:
+                retained.pop(account_id, None)
+                if account_id in self._limits:
+                    retained[account_id] = self._limits[account_id]
+            self._limits = retained
 
     async def record_handshake(self, account_id: str, limit: int | None) -> None:
-        """Store the message limit of the socket one successful handshake opened.
+        """Record what one successful handshake of the account announced.
 
-        ``None`` is a handshake that announced no valid limit. It clears the
-        stored value, so the account returns to the default budget.
+        ``None`` is a handshake without a valid limit. It removes the recorded
+        value, so the account returns to the default budget.
         """
         previous = self._limits.get(account_id)
-        if limit == previous:
+        if limit != previous:
+            if limit is None:
+                del self._limits[account_id]
+            else:
+                self._limits[account_id] = limit
+            self._unsaved.add(account_id)
+            logger.info(
+                "upstream_websocket_message_limit account_id=%s max_message_bytes=%s previous=%s",
+                account_id,
+                limit,
+                previous,
+            )
+        store = self._store
+        # Every handshake also retries a write that failed earlier.
+        if store is not None and self._unsaved:
+            async with self._store_lock:
+                await self._save_unsaved(store)
+
+    async def _save_unsaved(self, store: MessageLimitStore) -> None:
+        if not self._unsaved:
             return
-        if limit is None:
-            del self._limits[account_id]
-        else:
-            self._limits[account_id] = limit
-        logger.info(
-            "upstream_websocket_message_limit account_id=%s max_message_bytes=%s previous=%s",
-            account_id,
-            limit,
-            previous,
-        )
-        if self._path is not None:
-            # Writers queue here and each one writes the limits as they are
-            # when its turn comes, so the file ends with the newest state.
-            async with self._write_lock:
-                try:
-                    await run_sync(write_metadata, self._path, json.dumps(self._limits, sort_keys=True))
-                except OSError:
-                    logger.warning(
-                        "Failed to retain upstream websocket message limits at %s", self._path, exc_info=True
-                    )
+        pending = {account_id: self._limits.get(account_id) for account_id in self._unsaved}
+        try:
+            await store.save(pending)
+        except (SQLAlchemyError, OSError):
+            logger.warning(
+                "Failed to retain upstream websocket message limits account_ids=%s",
+                sorted(pending),
+                exc_info=True,
+            )
+            return
+        # A handshake recorded during the write left a newer value unsaved.
+        self._unsaved -= {account_id for account_id, limit in pending.items() if self._limits.get(account_id) == limit}
 
     def announced_bytes(self, account_id: str) -> int | None:
         return self._limits.get(account_id)
@@ -115,7 +152,8 @@ class UpstreamWebSocketMessageLimits:
 
     def clear(self) -> None:
         self._limits.clear()
-        self._path = None
+        self._unsaved.clear()
+        self._store = None
 
 
 upstream_websocket_message_limits = UpstreamWebSocketMessageLimits()

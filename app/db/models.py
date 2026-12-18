@@ -111,6 +111,9 @@ class Account(Base):
         default=new_codex_installation_id,
         nullable=False,
     )
+    # Message limit the account's upstream Responses WebSocket announced at its
+    # most recent handshake; NULL while it announced none.
+    upstream_websocket_max_message_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     email: Mapped[str] = mapped_column(String, nullable=False)
     alias: Mapped[str | None] = mapped_column(String, nullable=True)
     # Palette index picked by the operator; NULL means automatic assignment.

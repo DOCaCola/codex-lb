@@ -9,7 +9,6 @@ import time
 from dataclasses import dataclass, field
 
 from app.core.clients.codex_version import get_codex_version_cache
-from app.core.clients.upstream_websocket_limits import upstream_websocket_message_limits
 from app.core.config.settings import get_settings
 from app.core.metadata_store import write_metadata
 from app.core.scheduling.leader_election_handle import get_leader_election
@@ -62,7 +61,6 @@ class MetadataRefreshScheduler:
             get_active_prices()
             get_active_model_names()
         await get_codex_version_cache().restore(get_settings().data_dir / "codex-version-cache.json")
-        await upstream_websocket_message_limits.restore(get_settings().data_dir / "upstream-websocket-limits.json")
         self._stop.clear()
         self._task = asyncio.create_task(self._run_loop())
 

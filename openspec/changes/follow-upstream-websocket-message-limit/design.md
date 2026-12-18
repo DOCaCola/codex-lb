@@ -22,23 +22,45 @@ transport compares the frame with the new socket's ceiling and sends it over
 HTTP when it does not fit. A recorded value that is no longer true therefore
 costs one handshake and is replaced by that handshake.
 
-### Recorded limits are retained in the data directory
+### Recorded limits are retained on the account row
 
-The registry is written to `upstream-websocket-limits.json` whenever an
-account's value changes and is loaded at startup. There is no expiry: the
-value is a property of the upstream service, changes rarely, and corrects
-itself at the next handshake as described above. A file was chosen over a
-database table because the content is a small cache that needs no migration,
-the same way the Codex version cache is kept. With several replicas each
-writes its own view, and the last writer wins.
+The limit is a fact about one account, so it is kept in the nullable column
+`accounts.upstream_websocket_max_message_bytes`. NULL means no limit is
+known. The registry reads every account's value at startup and serves
+requests from memory.
 
-### The recorded limit is what the socket carries
+- A changed value is written to the account's row with a narrow update of
+  that one column, before the handshake returns.
+- A write that fails is logged and kept as unsaved. Every later handshake of
+  any account retries it, and so does every reload. The value in memory keeps
+  deciding in the meantime.
+- After a write the replica bumps the `account_routing` invalidation
+  namespace. Every replica reloads the column when it observes the bump. A
+  value a replica has not been able to save yet outranks the stored one.
+- Deleting the account removes the value with its row.
+
+There is no expiry: the value is a property of the upstream service, changes
+rarely, and corrects itself at the next handshake as described above.
+
+An earlier revision of this change kept the registry in a JSON file in the
+data directory. Replicas with separate data directories did not share it,
+replicas with a shared one overwrote each other's view, a deleted account
+kept its entry, and a failed write was not retried when the next handshake
+announced the same value. The file was never deployed.
+
+### The account keeps the announcement and each socket applies its own cap
 
 The aiohttp transport used for routed connections without the native helper
-writes each message as one frame. A socket on that transport is capped at the
-default budget whatever the upstream announces, and the capped value is what
-the registry records, so the dial decision and the socket agree for every
-transport.
+writes each message as one frame. A socket on that transport carries at most
+the default budget whatever the upstream announces. That cap belongs to the
+socket, so `ResponsesTransport` applies it when it adopts the socket. The
+account keeps the value the upstream announced, which stays true for sockets
+of every transport and on every replica.
+
+A first frame between the default budget and the announced limit therefore
+dials the socket on the aiohttp transport and is then sent over HTTP, because
+the dialed socket carries less. That costs one handshake and leaves the
+connection with a socket for its smaller turns.
 
 The `websockets` transport treats a header the peer sent more than once as
 absent. The native and aiohttp transports expose one of the values.
@@ -64,10 +86,11 @@ teaches it.
 ### Scope is the persistent upstream WebSocket path
 
 The limit applies wherever `ResponsesTransport` carries the turn: downstream
-WebSocket sessions and HTTP bridge sessions. Both service-level checks that
-predict the transport choice (anchor withdrawal before an HTTP send, and the
-pre-dial oversized test) read the same registry, so they agree with the
-transport.
+WebSocket sessions and HTTP bridge sessions. Two service-level checks predict
+the transport choice. The anchor withdrawal before an HTTP send runs with a
+connection in hand and asks it for the limit it sends under, which is the
+limit of the socket it holds. The pre-dial oversized test has no connection
+yet and reads the account's recorded limit, as the transport does.
 
 Streaming HTTP requests that resolve a transport per request keep the 15 MiB
 budget. That path sizes its in-flight ledger from the fixed budget and opens
@@ -137,13 +160,6 @@ connection scope. Under a server that states no limit the header is absent.
 
 ## Scope and caveats
 
-- The service decides whether to keep a `previous_response_id` before the
-  transport picks a route, and it predicts from the account's recorded limit.
-  The two differ only when another socket of the same account opens with a
-  different limit while an older socket is still in use. An anchored frame
-  between the two limits then goes over HTTP with its anchor and the upstream
-  rejects that one turn. Closing this needs the service to ask the transport,
-  which changes the `UpstreamWebSocket` protocol.
 - Streaming HTTP requests that open one socket per request neither record nor
   use announced limits.
 - `MAX_SSE_EVENT_BYTES` (16 MiB) bounds received events and is unchanged.

@@ -16,7 +16,8 @@ and the Codex client follows that header. sub2api reports 128 MiB for it.
   announces at its handshake and use it as that account's `response.create`
   WebSocket budget. The 15 MiB constant remains the budget while no limit is
   known. A connected socket follows its own handshake. The recorded value
-  decides whether a socket is dialed and is retained across restarts.
+  decides whether a socket is dialed. It is retained on the account row, so
+  it survives restarts and is shared by every replica.
 - Send large WebSocket messages the way the Codex client does. The native
   worker writes a message above 1 MiB as 1 MiB frames and keeps reading the
   connection during the upload. Its tungstenite forks move to the revisions
@@ -47,7 +48,8 @@ upstream WebSocket once its account has announced a limit that admits it.
 
 - New response header on the downstream Responses WebSocket handshake:
   `x-codex-websocket-max-message-bytes`, equal to the listener's limit.
-- New file `upstream-websocket-limits.json` in the data directory.
-- No setting and no database migration.
+- New nullable column `accounts.upstream_websocket_max_message_bytes`, added
+  by a migration.
+- No setting.
 - The native worker and the Python adapter must be deployed together because
   of the new required capability.

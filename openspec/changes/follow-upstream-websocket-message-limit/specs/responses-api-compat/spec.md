@@ -76,7 +76,7 @@ For turns carried by a downstream WebSocket or an HTTP bridge session, an upstre
 
 ### Requirement: Announced WebSocket message limits are recorded per account
 
-Every successful handshake of a persistent upstream Responses WebSocket MUST replace the account's recorded message limit with the limit that socket carries, and a handshake without a valid limit MUST discard it. A valid limit is a positive decimal integer of at most 1 GiB. The recorded limit MUST be retained across restarts, MUST NOT apply to another account, and MUST be logged when it is first recorded and when it changes.
+Every successful handshake of a persistent upstream Responses WebSocket MUST replace the account's recorded message limit with the limit it announced, and a handshake without a valid limit MUST discard it. A valid limit is a positive decimal integer of at most 1 GiB. The recorded limit MUST be kept on the account's row, MUST NOT apply to another account, and MUST be logged when it is first recorded and when it changes.
 
 #### Scenario: Handshake records the limit
 
@@ -102,6 +102,24 @@ Every successful handshake of a persistent upstream Responses WebSocket MUST rep
 - **WHEN** the process starts again and the account's first create frame fits that limit
 - **THEN** the proxy dials the upstream WebSocket for it
 
+#### Scenario: Recorded limit reaches the other replicas
+
+- **GIVEN** two replicas that share the database
+- **WHEN** a handshake on one replica records a changed limit for an account
+- **THEN** the other replica uses that limit for the account's next dial decision once it observes the account routing invalidation
+
+#### Scenario: Failed write is retried
+
+- **GIVEN** a changed limit whose write to the account's row failed
+- **WHEN** a later handshake of any account succeeds, including one that announces the same value
+- **THEN** the write is attempted again
+- **AND** the replica keeps using the changed limit until then
+
+#### Scenario: Limit is removed with its account
+
+- **WHEN** an account with a recorded limit is deleted
+- **THEN** no recorded limit remains for it
+
 #### Scenario: Retained value that is no longer true corrects itself
 
 - **GIVEN** a retained limit that is higher than what the upstream now announces
@@ -116,14 +134,25 @@ Every successful handshake of a persistent upstream Responses WebSocket MUST rep
 
 ### Requirement: Whole-frame WebSocket transports keep the default create budget
 
-An upstream WebSocket transport that writes each message as a single frame MUST carry create frames only up to the default create budget, whatever limit the upstream announces. The limit recorded from such a socket's handshake MUST be that capped value.
+An upstream WebSocket transport that writes each message as a single frame MUST carry create frames only up to the default create budget, whatever limit the upstream announces. The cap MUST apply to that socket alone, and the account's recorded limit MUST remain the value the upstream announced.
 
 #### Scenario: Whole-frame transport ignores a larger announced limit
 
 - **GIVEN** an upstream WebSocket on a transport that cannot split a message into frames
 - **WHEN** its handshake announces a limit above the default create budget
 - **THEN** a create frame above the default budget uses HTTP
-- **AND** the account's recorded limit equals the default create budget
+- **AND** the account's recorded limit equals the announced limit
+
+### Requirement: Anchor withdrawal follows the connected socket
+
+When the proxy decides whether an anchored create frame will leave the upstream WebSocket for HTTP, and a connection for the turn exists, it MUST compare the frame with the limit that connection sends under. The account's recorded limit MUST decide only while no connection exists.
+
+#### Scenario: Another socket of the account announced a higher limit
+
+- **GIVEN** a connected upstream WebSocket that announced a message limit
+- **AND** a later handshake of the same account recorded a higher limit
+- **WHEN** an anchored create frame exceeds the connected socket's limit and fits the recorded one
+- **THEN** the proxy withdraws the anchor before sending the turn over HTTP
 
 ### Requirement: Downstream Responses WebSocket handshake announces the accepted message size
 

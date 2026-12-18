@@ -389,6 +389,7 @@ def _dashboard_rows_for_database_free_unit_tests(monkeypatch, request):
         return
     from app.core.openai.compaction_routes import CompactionRoute, get_model_compaction_routes_cache
     from app.core.openai.model_redirects import get_model_redirects_cache
+    from app.modules.accounts.websocket_message_limit_store import AccountWebSocketMessageLimitStore
 
     async def no_redirects() -> dict[str, str]:
         return {}
@@ -396,8 +397,12 @@ def _dashboard_rows_for_database_free_unit_tests(monkeypatch, request):
     async def no_compaction_routes() -> dict[str, CompactionRoute]:
         return {}
 
+    async def no_message_limits(self: AccountWebSocketMessageLimitStore) -> dict[str, int]:
+        return {}
+
     monkeypatch.setattr(get_model_redirects_cache(), "get", no_redirects)
     monkeypatch.setattr(get_model_compaction_routes_cache(), "get", no_compaction_routes)
+    monkeypatch.setattr(AccountWebSocketMessageLimitStore, "load", no_message_limits)
 
 
 @pytest_asyncio.fixture

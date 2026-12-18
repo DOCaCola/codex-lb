@@ -755,6 +755,7 @@ async def lifespan(app: FastAPI):
         get_cache_invalidation_poller,
         set_cache_invalidation_poller,
     )
+    from app.core.clients.upstream_websocket_limits import upstream_websocket_message_limits
     from app.core.config.context_window_overrides import get_model_context_window_overrides_cache
     from app.core.middleware.firewall_cache import get_firewall_ip_cache
     from app.core.openai.compaction_routes import get_model_compaction_routes_cache
@@ -762,6 +763,7 @@ async def lifespan(app: FastAPI):
     from app.core.openai.model_display_names import get_model_display_names_cache
     from app.core.openai.model_redirects import get_model_redirects_cache
     from app.core.upstream_proxy.cache import get_upstream_route_cache
+    from app.modules.accounts.websocket_message_limit_store import AccountWebSocketMessageLimitStore
     from app.modules.proxy.account_cache import get_account_selection_cache, get_routing_availability_cache
     from app.modules.rate_limit_reset_credits.store import get_rate_limit_reset_credits_store
 
@@ -777,6 +779,9 @@ async def lifespan(app: FastAPI):
     # Remote-bump callbacks must be non-propagating variants: a propagating callback
     # would re-bump on every observed bump and feedback-loop across replicas.
     cache_poller.on_invalidation(NAMESPACE_ACCOUNT_ROUTING, routing_availability_cache.refresh_from_db)
+    # A replica that records a changed upstream websocket message limit bumps
+    # this namespace after writing it to the account row.
+    cache_poller.on_invalidation(NAMESPACE_ACCOUNT_ROUTING, upstream_websocket_message_limits.refresh)
     cache_poller.on_invalidation(
         NAMESPACE_ACCOUNT_SELECTION,
         lambda: get_account_selection_cache().invalidate(propagate=False),
@@ -869,6 +874,8 @@ async def lifespan(app: FastAPI):
         # Unseeded snapshot degrades to local-mark semantics; the next
         # account_routing bump retries the refresh via the poller callback.
         logger.warning("initial routing availability snapshot refresh failed", exc_info=True)
+
+    await upstream_websocket_message_limits.restore(AccountWebSocketMessageLimitStore())
 
     # Warm the in-memory registry from the persisted snapshot before any
     # scheduler starts so a restarted replica serves the refreshed catalog

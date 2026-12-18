@@ -44,7 +44,7 @@ from app.core.clients.proxy_websocket import (
     LOCAL_WEBSOCKET_BACKPRESSURE_CODE,
     UpstreamWebSocketMessage,
 )
-from app.core.clients.responses_transport import utf8_size
+from app.core.clients.responses_transport import ResponsesTransport, utf8_size
 from app.core.clients.upstream_websocket_limits import upstream_websocket_message_limits
 from app.core.clock import Scheduler, clock_for
 from app.core.errors import (
@@ -581,17 +581,16 @@ def _websocket_anchor_connection_retired_error() -> ProxyResponseError:
     )
 
 
-def _response_create_frame_requires_http(frame: str, account_id: str) -> bool:
+def _response_create_frame_requires_http(frame: str, account_id: str, upstream: object = None) -> bool:
     """Whether ``ResponsesTransport`` is expected to carry this create frame over HTTP.
 
-    Frames beyond the message limit of the account's most recent upstream
-    websocket cannot cross the socket. The default budget applies until a
-    handshake has announced one.
-
-    This predicts the transport's choice from the account's limit. The
-    transport follows the limit of the socket it holds, which differs only
-    while another socket of the account has since opened with a different one.
+    A connected ``upstream`` answers with the limit of the socket it holds.
+    Before a connection exists, the limit the account's upstream announced
+    most recently decides, and the default budget applies until a handshake
+    has announced one.
     """
+    if isinstance(upstream, ResponsesTransport):
+        return utf8_size(frame) > upstream.max_frame_bytes()
     return utf8_size(frame) > upstream_websocket_message_limits.response_create_max_bytes(
         account_id,
         default=_facade()._UPSTREAM_RESPONSE_CREATE_MAX_BYTES,

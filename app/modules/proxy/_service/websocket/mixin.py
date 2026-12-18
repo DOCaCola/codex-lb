@@ -3153,7 +3153,7 @@ class _WebSocketMixin:
                         )
                         _facade()._enforce_response_create_size_limit(request_state)
                         if request_state.previous_response_id is not None and _response_create_frame_requires_http(
-                            text_data, account.id
+                            text_data, account.id, upstream
                         ):
                             withdrawn_text = _withdraw_anchor_for_http_frame(request_state, surface="websocket")
                             if withdrawn_text is None:

@@ -333,6 +333,101 @@ async def test_connected_socket_keeps_the_limit_its_own_handshake_announced(monk
 
 
 @pytest.mark.asyncio
+async def test_account_keeps_the_announced_limit_of_a_socket_that_carries_less(monkeypatch):
+    class WholeFrameSocket:
+        def __init__(self):
+            self.sent = []
+            self.closed = False
+
+        async def send_str(self, data):
+            self.sent.append(data)
+
+        async def close(self, *, code=1000, message=b""):
+            self.closed = True
+
+    raw = WholeFrameSocket()
+    # The aiohttp client writes each message as one frame.
+    socket = ws_client.CodexUpstreamWebSocket(
+        raw, response_headers={"x-codex-websocket-max-message-bytes": "134217728"}
+    )
+    connect = AsyncMock(return_value=socket)
+    settings = Settings()
+    monkeypatch.setattr(http_client, "UPSTREAM_RESPONSE_CREATE_MAX_BYTES", 1024)
+    monkeypatch.setattr(ws_client, "get_settings", lambda: settings)
+    monkeypatch.setattr(ws_client, "_connect_upstream_websocket", connect)
+    http_bodies = []
+
+    async def stream(payload, headers, access_token, account_id, **kwargs):
+        http_bodies.append(payload.to_payload())
+        yield format_sse_event({"type": "response.created", "response": {"id": "resp_http"}})
+        yield format_sse_event({"type": "response.completed", "response": {"id": "resp_http", "output": []}})
+
+    monkeypatch.setattr(http_client, "stream_responses", stream)
+    small, between = _create_frame(16), _create_frame(2048)
+
+    transport = await ws_client.connect_responses_websocket(
+        {"session_id": "session"},
+        "account-token",
+        "account-id",
+        initial_request_text=small,
+        allow_direct_egress=True,
+        codex_lb_account_id="acct_limit",
+    )
+    try:
+        # The account keeps what the upstream announced, for sockets of any
+        # client. This socket carries the whole-frame budget.
+        assert upstream_websocket_message_limits.announced_bytes("acct_limit") == 134217728
+        assert transport.max_frame_bytes() == 1024
+        await transport.send_text(small)
+        await transport.send_text(between)
+        assert (await receive_json(transport))["type"] == "response.created"
+        assert (await receive_json(transport))["type"] == "response.completed"
+        assert raw.sent == [small]
+        assert len(http_bodies) == 1
+    finally:
+        await transport.close()
+
+
+@pytest.mark.asyncio
+async def test_anchor_check_follows_the_limit_of_the_connected_socket(monkeypatch):
+    import app.modules.proxy.service as proxy_service
+
+    async def stream(text):
+        yield ""
+
+    monkeypatch.setattr(proxy_service, "_UPSTREAM_RESPONSE_CREATE_MAX_BYTES", 1024)
+    requires_http = proxy_service._response_create_frame_requires_http
+    between, over = _create_frame(2048), _create_frame(8192)
+    connected = ResponsesTransport(
+        Socket(),
+        connect=AsyncMock(),
+        stream_http=stream,
+        predial_max_frame_bytes=lambda: 1 << 20,
+        socket_max_frame_bytes=lambda _: 4096,
+    )
+    undialed = ResponsesTransport(
+        None,
+        connect=AsyncMock(),
+        stream_http=stream,
+        predial_max_frame_bytes=lambda: 1 << 20,
+        socket_max_frame_bytes=lambda _: 4096,
+    )
+    try:
+        # Another socket of the account announced a higher limit since.
+        await upstream_websocket_message_limits.record_handshake("acct_limit", 1 << 20)
+
+        assert not requires_http(between, "acct_limit", connected)
+        assert requires_http(over, "acct_limit", connected)
+        assert not requires_http(over, "acct_limit", undialed)
+        # Before a connection exists, the account's limit decides.
+        assert not requires_http(over, "acct_limit")
+        assert requires_http(between, "acct_other")
+    finally:
+        await connected.close()
+        await undialed.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("send", ["send_text", "send_bytes"])
 async def test_lazily_dialed_socket_is_read_while_its_first_send_is_in_progress(send):
     release = asyncio.Event()

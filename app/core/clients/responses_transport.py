@@ -93,7 +93,12 @@ class ResponsesTransport:
         self._websocket = websocket
         self._websocket_max_frame_bytes = self._socket_max_frame_bytes(websocket)
 
-    def _max_frame_bytes(self) -> int:
+    def max_frame_bytes(self) -> int:
+        """Largest ``response.create`` frame this connection sends over WebSocket.
+
+        The limit of the socket it holds, or the one that decides whether a
+        socket is dialed while it holds none.
+        """
         if self._websocket_max_frame_bytes is not None:
             return self._websocket_max_frame_bytes
         return self._predial_max_frame_bytes()
@@ -229,12 +234,12 @@ class ResponsesTransport:
         async with self._send_lock:
             await self._check_send_open()
             frame_bytes = utf8_size(text)
-            if frame_bytes <= self._max_frame_bytes():
+            if frame_bytes <= self.max_frame_bytes():
                 # A socket dialed here announces its own ceiling, which may
                 # differ from the one that justified dialing. Decide the route
                 # once the socket that would carry the frame is known.
                 websocket = await self._connected_websocket()
-                if frame_bytes <= self._max_frame_bytes():
+                if frame_bytes <= self.max_frame_bytes():
                     # Read before sending, so a close the peer sends during
                     # the upload reaches the owner.
                     if self._reader is None:
@@ -248,7 +253,7 @@ class ResponsesTransport:
             logger.info(
                 "responses_transport_selected transport=http reason=frame_size bytes=%s limit=%s",
                 frame_bytes,
-                self._max_frame_bytes(),
+                self.max_frame_bytes(),
             )
             self._http_idle.clear()
             self._http_task = self._spawn(self._read_http(text))
