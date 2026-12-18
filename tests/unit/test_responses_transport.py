@@ -70,6 +70,8 @@ async def test_oversized_turn_uses_same_account_http_and_next_small_turn_uses_ws
         yield format_sse_event({"type": "response.completed", "response": {"id": "resp_http", "output": []}})
 
     monkeypatch.setattr(http_client, "stream_responses", stream)
+    # The limit another account recorded decides before this one has its own.
+    await upstream_websocket_message_limits.record_handshake("acct_other", 1024)
     image = {"type": "input_image", "image_url": "data:image/png;base64," + "A" * 2048}
     frame = {
         "type": "response.create",
@@ -242,6 +244,130 @@ async def test_handshake_without_a_limit_returns_the_account_to_the_default_budg
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("announced", [None, "4096"])
+async def test_first_turn_with_no_recorded_limit_dials_and_follows_the_handshake(monkeypatch, announced):
+    socket = Socket(max_message_bytes=announced)
+    connect = AsyncMock(return_value=socket)
+    settings = Settings()
+    monkeypatch.setattr(http_client, "UPSTREAM_RESPONSE_CREATE_MAX_BYTES", 1024)
+    monkeypatch.setattr(ws_client, "get_settings", lambda: settings)
+    monkeypatch.setattr(ws_client, "_connect_upstream_websocket", connect)
+    http_bodies = []
+
+    async def stream(payload, headers, access_token, account_id, **kwargs):
+        http_bodies.append(payload.to_payload())
+        yield format_sse_event({"type": "response.created", "response": {"id": "resp_http"}})
+        yield format_sse_event({"type": "response.completed", "response": {"id": "resp_http", "output": []}})
+
+    monkeypatch.setattr(http_client, "stream_responses", stream)
+    # Larger than the default budget, and no account has recorded a limit.
+    between = _create_frame(2048)
+
+    transport = await ws_client.connect_responses_websocket(
+        {"session_id": "session"},
+        "account-token",
+        "account-id",
+        initial_request_text=between,
+        allow_direct_egress=True,
+        codex_lb_account_id="acct_limit",
+    )
+    try:
+        connect.assert_awaited_once()
+        await transport.send_text(between)
+        if announced is None:
+            assert (await receive_json(transport))["type"] == "response.created"
+            assert (await receive_json(transport))["type"] == "response.completed"
+            assert socket.sent == []
+            assert len(http_bodies) == 1
+        else:
+            assert socket.sent == [between]
+            assert http_bodies == []
+        assert upstream_websocket_message_limits.announced_bytes("acct_limit") == (
+            None if announced is None else int(announced)
+        )
+        connect.assert_awaited_once()
+    finally:
+        await transport.close()
+
+
+@pytest.mark.asyncio
+async def test_account_without_a_limit_dials_under_the_one_another_account_recorded(monkeypatch):
+    socket = Socket(max_message_bytes="1500")
+    connect = AsyncMock(return_value=socket)
+    settings = Settings()
+    monkeypatch.setattr(http_client, "UPSTREAM_RESPONSE_CREATE_MAX_BYTES", 1024)
+    monkeypatch.setattr(ws_client, "get_settings", lambda: settings)
+    monkeypatch.setattr(ws_client, "_connect_upstream_websocket", connect)
+    http_bodies = []
+
+    async def stream(payload, headers, access_token, account_id, **kwargs):
+        http_bodies.append(payload.to_payload())
+        yield format_sse_event({"type": "response.created", "response": {"id": "resp_http"}})
+        yield format_sse_event({"type": "response.completed", "response": {"id": "resp_http", "output": []}})
+
+    monkeypatch.setattr(http_client, "stream_responses", stream)
+    await upstream_websocket_message_limits.record_handshake("acct_other", 4096)
+    between, over = _create_frame(2048), _create_frame(8192)
+
+    async def open_for(frame):
+        return await ws_client.connect_responses_websocket(
+            {"session_id": "session"},
+            "account-token",
+            "account-id",
+            initial_request_text=frame,
+            allow_direct_egress=True,
+            codex_lb_account_id="acct_limit",
+        )
+
+    undialed = await open_for(over)
+    try:
+        connect.assert_not_awaited()
+    finally:
+        await undialed.close()
+
+    transport = await open_for(between)
+    try:
+        connect.assert_awaited_once()
+        # The account's own handshake announced less, and replaces the
+        # borrowed limit for this account alone.
+        assert upstream_websocket_message_limits.response_create_max_bytes("acct_limit") == 1500
+        assert upstream_websocket_message_limits.announced_bytes("acct_other") == 4096
+        await transport.send_text(between)
+        assert (await receive_json(transport))["type"] == "response.created"
+        assert (await receive_json(transport))["type"] == "response.completed"
+        assert socket.sent == []
+        assert len(http_bodies) == 1
+    finally:
+        await transport.close()
+
+
+@pytest.mark.asyncio
+async def test_undialed_connection_without_a_known_limit_dials_for_the_next_frame():
+    socket = Socket()
+    connect = AsyncMock(return_value=socket)
+
+    async def stream(text):
+        yield format_sse_event({"type": "response.completed", "response": {"id": "resp_http", "output": []}})
+
+    transport = ResponsesTransport(
+        None,
+        connect=connect,
+        stream_http=stream,
+        predial_max_frame_bytes=lambda: None,
+        socket_max_frame_bytes=lambda _: 1024,
+    )
+    try:
+        assert transport.max_frame_bytes() is None
+        await transport.send_text(_create_frame(2048))
+        connect.assert_awaited_once()
+        assert transport.max_frame_bytes() == 1024
+        assert (await receive_json(transport))["type"] == "response.completed"
+        assert socket.sent == []
+    finally:
+        await transport.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("announced", [None, "1500"])
 async def test_lazy_handshake_decides_the_route_of_the_frame_that_dialed_it(monkeypatch, announced):
     socket = Socket(max_message_bytes=announced)
@@ -395,7 +521,6 @@ async def test_anchor_check_follows_the_limit_of_the_connected_socket(monkeypatc
     async def stream(text):
         yield ""
 
-    monkeypatch.setattr(proxy_service, "_UPSTREAM_RESPONSE_CREATE_MAX_BYTES", 1024)
     requires_http = proxy_service._response_create_frame_requires_http
     between, over = _create_frame(2048), _create_frame(8192)
     connected = ResponsesTransport(
@@ -413,6 +538,9 @@ async def test_anchor_check_follows_the_limit_of_the_connected_socket(monkeypatc
         socket_max_frame_bytes=lambda _: 4096,
     )
     try:
+        # No limit is recorded, so a socket is dialed whatever the size.
+        assert not requires_http(over, "acct_limit")
+
         # Another socket of the account announced a higher limit since.
         await upstream_websocket_message_limits.record_handshake("acct_limit", 1 << 20)
 
@@ -421,7 +549,11 @@ async def test_anchor_check_follows_the_limit_of_the_connected_socket(monkeypatc
         assert not requires_http(over, "acct_limit", undialed)
         # Before a connection exists, the account's limit decides.
         assert not requires_http(over, "acct_limit")
-        assert requires_http(between, "acct_other")
+        # An account without one follows the limit another account recorded.
+        assert not requires_http(over, "acct_other")
+        await upstream_websocket_message_limits.record_handshake("acct_limit", 4096)
+        assert not requires_http(between, "acct_other")
+        assert requires_http(over, "acct_other")
     finally:
         await connected.close()
         await undialed.close()

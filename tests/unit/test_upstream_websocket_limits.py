@@ -11,8 +11,6 @@ from app.core.clients.upstream_websocket_limits import (
     parse_max_message_bytes,
 )
 
-_DEFAULT = 15 * 1024 * 1024
-
 
 class _Store:
     """Stands in for the accounts table."""
@@ -61,34 +59,60 @@ def test_parse_max_message_bytes(header_value: str | None, expected: int | None)
 
 
 @pytest.mark.asyncio
-async def test_announced_limit_applies_to_the_account_that_announced_it() -> None:
+async def test_no_recorded_limit_leaves_the_dial_decision_to_the_handshake() -> None:
+    limits = UpstreamWebSocketMessageLimits()
+
+    assert limits.response_create_max_bytes("acct_a") is None
+    assert limits.response_create_max_bytes(None) is None
+
+
+@pytest.mark.asyncio
+async def test_account_without_a_limit_uses_the_one_another_account_recorded() -> None:
     limits = UpstreamWebSocketMessageLimits()
 
     await limits.record_handshake("acct_a", 134217728)
 
-    assert limits.response_create_max_bytes("acct_a", default=_DEFAULT) == 134217728
-    assert limits.response_create_max_bytes("acct_b", default=_DEFAULT) == _DEFAULT
-    assert limits.response_create_max_bytes(None, default=_DEFAULT) == _DEFAULT
+    assert limits.response_create_max_bytes("acct_a") == 134217728
+    assert limits.response_create_max_bytes("acct_b") == 134217728
+    assert limits.response_create_max_bytes(None) == 134217728
+    assert limits.announced_bytes("acct_b") is None
 
 
 @pytest.mark.asyncio
-async def test_announced_limit_below_the_default_is_followed() -> None:
+async def test_account_without_a_limit_uses_the_largest_recorded_one() -> None:
     limits = UpstreamWebSocketMessageLimits()
 
+    await limits.record_handshake("acct_a", 134217728)
+    await limits.record_handshake("acct_b", 268435456)
+    await limits.record_handshake("acct_c", 1048576)
+
+    assert limits.response_create_max_bytes("acct_d") == 268435456
+
+
+@pytest.mark.asyncio
+async def test_own_limit_outranks_a_larger_one_of_another_account() -> None:
+    limits = UpstreamWebSocketMessageLimits()
+
+    await limits.record_handshake("acct_b", 134217728)
     await limits.record_handshake("acct_a", 1048576)
 
-    assert limits.response_create_max_bytes("acct_a", default=_DEFAULT) == 1048576
+    assert limits.response_create_max_bytes("acct_a") == 1048576
 
 
 @pytest.mark.asyncio
-async def test_handshake_without_a_limit_returns_the_account_to_the_default() -> None:
+async def test_handshake_without_a_limit_removes_the_recorded_one() -> None:
     limits = UpstreamWebSocketMessageLimits()
     await limits.record_handshake("acct_a", 134217728)
+    await limits.record_handshake("acct_b", 1048576)
 
     await limits.record_handshake("acct_a", None)
 
     assert limits.announced_bytes("acct_a") is None
-    assert limits.response_create_max_bytes("acct_a", default=_DEFAULT) == _DEFAULT
+    assert limits.response_create_max_bytes("acct_a") == 1048576
+
+    await limits.record_handshake("acct_b", None)
+
+    assert limits.response_create_max_bytes("acct_a") is None
 
 
 @pytest.mark.asyncio

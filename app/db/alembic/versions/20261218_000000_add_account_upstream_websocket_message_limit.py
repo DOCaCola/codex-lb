@@ -4,8 +4,8 @@ Revision ID: 20261218_000000_add_account_upstream_websocket_message_limit
 Revises: 20261215_000000_merge_upstream_model_source_heads
 Create Date: 2026-12-18
 
-NULL means no limit is known, which keeps the default create budget for the
-account until its next handshake announces one.
+NULL means the account has no recorded limit, until its next handshake
+announces one.
 """
 
 from __future__ import annotations

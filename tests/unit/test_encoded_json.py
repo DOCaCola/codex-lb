@@ -12,6 +12,7 @@ import zstandard
 import app.core.clients.proxy as proxy_module
 import app.core.clients.proxy_websocket as ws_client
 from app.core.clients.responses_transport import utf8_size
+from app.core.clients.upstream_websocket_limits import upstream_websocket_message_limits
 from app.core.config.settings import Settings
 from app.core.openai.requests import ResponsesRequest
 from app.core.types import JsonValue
@@ -262,6 +263,8 @@ async def test_http_handoff_sends_the_body_a_full_serialization_would_send(
     monkeypatch.setattr(proxy_module, "discover_native_egress_client", lambda: native_client)
     monkeypatch.setattr(proxy_module, "lease_http_session", _unused_session)
     monkeypatch.setattr(proxy_module, "encode_json_object", recording_encode)
+    # A recorded limit the frame exceeds, so the turn takes HTTP without a dial.
+    await upstream_websocket_message_limits.record_handshake("acct_other", 1024)
     text = _compact(frame)
 
     transport = await ws_client.connect_responses_websocket(

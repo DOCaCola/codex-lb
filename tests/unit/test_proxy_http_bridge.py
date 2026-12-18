@@ -47,6 +47,7 @@ from app.core.clients.proxy_websocket import (
     UpstreamWebSocketTransportError,
     WebsocketsUpstreamWebSocket,
 )
+from app.core.clients.upstream_websocket_limits import upstream_websocket_message_limits
 from app.core.clock import REAL_SCHEDULER, RealClock, RealScheduler, Scheduler
 from app.core.config.dashboard_overrides import dashboard_overrides_bound, with_dashboard_overrides
 from app.core.config.settings import Settings
@@ -3634,7 +3635,7 @@ async def test_http_bridge_send_withdraws_anchor_from_frame_bound_for_http(
     anchored_text = json.dumps(
         {"type": "response.create", "previous_response_id": "resp_anchor", "input": full_input[1:]}
     )
-    monkeypatch.setattr(proxy_service, "_UPSTREAM_RESPONSE_CREATE_MAX_BYTES", 256)
+    await upstream_websocket_message_limits.record_handshake(session.account.id, 256)
     monkeypatch.setattr(
         http_bridge_request_submit_module,
         "_enforce_http_bridge_response_create_text_size",

@@ -1473,11 +1473,8 @@ async def connect_responses_websocket(
             )
         return websocket
 
-    def predial_max_frame_bytes() -> int:
-        return upstream_websocket_message_limits.response_create_max_bytes(
-            codex_lb_account_id,
-            default=UPSTREAM_RESPONSE_CREATE_MAX_BYTES,
-        )
+    def predial_max_frame_bytes() -> int | None:
+        return upstream_websocket_message_limits.response_create_max_bytes(codex_lb_account_id)
 
     def socket_max_frame_bytes(websocket: UpstreamWebSocket) -> int:
         limit = _socket_message_limit(websocket, whole_frame_limit=UPSTREAM_RESPONSE_CREATE_MAX_BYTES)
@@ -1507,7 +1504,12 @@ async def connect_responses_websocket(
             async for event in events:
                 yield event
 
-    oversized = initial_request_text is not None and utf8_size(initial_request_text) > predial_max_frame_bytes()
+    predial_limit = predial_max_frame_bytes()
+    oversized = (
+        initial_request_text is not None
+        and predial_limit is not None
+        and utf8_size(initial_request_text) > predial_limit
+    )
     return ResponsesTransport(
         None if oversized else await connect(),
         connect=connect,

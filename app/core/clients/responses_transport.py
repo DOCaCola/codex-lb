@@ -56,6 +56,8 @@ class ResponsesTransport:
     connected socket keeps the ceiling ``socket_max_frame_bytes`` reads from
     it. ``predial_max_frame_bytes`` decides whether a socket is worth dialing
     for a frame, and the dialed socket's own ceiling then selects the route.
+    It returns ``None`` while no limit is known, and the socket is dialed to
+    read it.
     """
 
     def __init__(
@@ -64,7 +66,7 @@ class ResponsesTransport:
         *,
         connect: Callable[[], Awaitable[UpstreamWebSocket]],
         stream_http: Callable[[str], AsyncGenerator[str, None]],
-        predial_max_frame_bytes: Callable[[], int],
+        predial_max_frame_bytes: Callable[[], int | None],
         socket_max_frame_bytes: Callable[[UpstreamWebSocket], int],
     ) -> None:
         self._websocket: UpstreamWebSocket | None = None
@@ -93,15 +95,20 @@ class ResponsesTransport:
         self._websocket = websocket
         self._websocket_max_frame_bytes = self._socket_max_frame_bytes(websocket)
 
-    def max_frame_bytes(self) -> int:
+    def max_frame_bytes(self) -> int | None:
         """Largest ``response.create`` frame this connection sends over WebSocket.
 
         The limit of the socket it holds, or the one that decides whether a
-        socket is dialed while it holds none.
+        socket is dialed while it holds none. ``None`` means it holds no socket
+        and no limit is known, so the next frame dials one.
         """
         if self._websocket_max_frame_bytes is not None:
             return self._websocket_max_frame_bytes
         return self._predial_max_frame_bytes()
+
+    def _within_frame_limit(self, frame_bytes: int) -> bool:
+        limit = self.max_frame_bytes()
+        return limit is None or frame_bytes <= limit
 
     def _spawn(self, coroutine: Coroutine[None, None, None]) -> asyncio.Task[None]:
         task = asyncio.create_task(coroutine, name="responses-transport-relay")
@@ -234,12 +241,12 @@ class ResponsesTransport:
         async with self._send_lock:
             await self._check_send_open()
             frame_bytes = utf8_size(text)
-            if frame_bytes <= self.max_frame_bytes():
+            if self._within_frame_limit(frame_bytes):
                 # A socket dialed here announces its own ceiling, which may
                 # differ from the one that justified dialing. Decide the route
                 # once the socket that would carry the frame is known.
                 websocket = await self._connected_websocket()
-                if frame_bytes <= self.max_frame_bytes():
+                if self._within_frame_limit(frame_bytes):
                     # Read before sending, so a close the peer sends during
                     # the upload reaches the owner.
                     if self._reader is None:

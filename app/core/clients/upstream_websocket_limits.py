@@ -7,7 +7,11 @@ handshake announced. The proxy also decides the transport of a request before
 any socket exists, so it keeps the limit each account's upstream announced
 most recently and retains it on the account.
 
-A retained limit only decides whether a socket is dialed. The handshake of
+Every account dials the same backend, so an account that has not recorded a
+limit yet uses one another account recorded. While no account has recorded
+one, the socket is dialed and its handshake decides, as in the Codex client.
+
+A limit read here only decides whether a socket is dialed. The handshake of
 that socket replaces it before the request is sent.
 """
 
@@ -99,7 +103,7 @@ class UpstreamWebSocketMessageLimits:
         """Record what one successful handshake of the account announced.
 
         ``None`` is a handshake without a valid limit. It removes the recorded
-        value, so the account returns to the default budget.
+        value, so the account returns to the limit the other accounts recorded.
         """
         previous = self._limits.get(account_id)
         if limit != previous:
@@ -139,16 +143,22 @@ class UpstreamWebSocketMessageLimits:
     def announced_bytes(self, account_id: str) -> int | None:
         return self._limits.get(account_id)
 
-    def response_create_max_bytes(self, account_id: str | None, *, default: int) -> int:
+    def response_create_max_bytes(self, account_id: str | None) -> int | None:
         """Largest ``response.create`` frame worth dialing the account's WebSocket for.
 
         The announced limit applies as stated: callers measure the exact frame
-        that crosses the socket. ``default`` applies while no limit is known.
+        that crosses the socket. An account without a recorded limit uses the
+        largest one any account recorded. A limit that proves too high costs
+        one handshake, which records the account's own. One that is too low
+        would keep the account from dialing the socket that corrects it.
+
+        ``None`` means no account has recorded a limit, so no frame is too
+        large to dial for.
         """
-        if account_id is None:
-            return default
-        announced = self.announced_bytes(account_id)
-        return default if announced is None else announced
+        announced = None if account_id is None else self._limits.get(account_id)
+        if announced is not None:
+            return announced
+        return max(self._limits.values(), default=None)
 
     def clear(self) -> None:
         self._limits.clear()

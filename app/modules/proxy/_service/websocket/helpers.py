@@ -585,16 +585,15 @@ def _response_create_frame_requires_http(frame: str, account_id: str, upstream: 
     """Whether ``ResponsesTransport`` is expected to carry this create frame over HTTP.
 
     A connected ``upstream`` answers with the limit of the socket it holds.
-    Before a connection exists, the limit the account's upstream announced
-    most recently decides, and the default budget applies until a handshake
-    has announced one.
+    Before a connection exists, the limit recorded for the account decides,
+    or the one another account recorded. While none is recorded the socket is
+    dialed, so the frame is not expected on HTTP.
     """
     if isinstance(upstream, ResponsesTransport):
-        return utf8_size(frame) > upstream.max_frame_bytes()
-    return utf8_size(frame) > upstream_websocket_message_limits.response_create_max_bytes(
-        account_id,
-        default=_facade()._UPSTREAM_RESPONSE_CREATE_MAX_BYTES,
-    )
+        limit = upstream.max_frame_bytes()
+    else:
+        limit = upstream_websocket_message_limits.response_create_max_bytes(account_id)
+    return limit is not None and utf8_size(frame) > limit
 
 
 def _withdraw_anchor_for_http_frame(request_state: "_WebSocketRequestState", *, surface: str) -> str | None:
