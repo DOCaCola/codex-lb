@@ -5079,3 +5079,13 @@ expiry countdown rule shared with the dashboard, rounding down, so every view sh
 #### Scenario: Invite expiring within a day
 - **WHEN** a pending invite expires in 23 hours 59 minutes
 - **THEN** its expiry reads `in 23h 59m`, not `in 1d`
+
+### Requirement: Accounts list sorts by subscription end
+
+The providers table SHALL offer sort modes for subscription end soonest-first and latest-first. They SHALL order each provider group by the account's upcoming subscription end. Accounts without an end date, or whose end has passed, SHALL sort after dated accounts in both directions.
+
+#### Scenario: Soonest subscription end sorts first
+
+- **WHEN** the user selects the subscription end soonest-first sort
+- **THEN** the account whose subscription ends first leads its provider group
+- **AND** accounts without an upcoming end sort after it

@@ -737,17 +737,19 @@ The system MUST recognize `gpt-5.4-mini` pricing when computing request costs. S
 
 ### Requirement: API keys can read their own `/v1/usage`
 
-The system SHALL expose `GET /v1/usage` for self-service usage lookup by API-key clients. The route MUST require a valid API key in the `Authorization` header using the Bearer authentication scheme even when `api_key_auth_enabled` is false globally. The response MUST include only data for the authenticated key and explicitly visible aggregate upstream quota sections, and MUST return:
+The system SHALL require a valid Bearer API key for `GET /v1/usage`, including when global API-key authentication is disabled. It SHALL return the authenticated key's usage and limits and only those aggregate upstream sections visible to the key. Validation failures MUST use the existing OpenAI error envelope for `/v1/*`.
 
-- `request_count`
-- `total_tokens`
-- `cached_input_tokens`
-- `total_cost_usd`
-- `limits[]` containing limits configured on the authenticated API key, with `limit_type`, `limit_window`, `max_value`, `current_value`, `remaining_value`, `model_filter`, `reset_at`, and `source`. When no API-key limits are configured and aggregate upstream quota details are visible to the caller, `limits[]` MAY mirror those aggregate upstream credit windows for legacy client compatibility.
-- `upstream_limits[]` containing aggregate upstream Codex credit windows when available, with the same fields and `source: "aggregate"`, subject to the key's `usage_sections` containing `upstream_limits`
-- `account_pool_usage` containing `primary` and `secondary` float remaining percentages, subject to the key's `usage_sections` containing `account_pool_usage`
+#### Scenario: Read usage totals and configured limits
 
-Validation failures MUST use the existing OpenAI error envelope used by `/v1/*` routes.
+- **WHEN** an authenticated client reads its usage
+- **THEN** it receives `request_count`, `total_tokens`, `cached_input_tokens`, `total_cost_usd` and `limits[]`
+- **AND** each limit includes `limit_type`, `limit_window`, `max_value`, `current_value`, `remaining_value`, `model_filter`, `reset_at` and `source`
+
+#### Scenario: Read optional upstream usage sections
+
+- **WHEN** the key's `usage_sections` includes `upstream_limits` and aggregate upstream windows are available
+- **THEN** `upstream_limits[]` reports those windows with the same limit fields and `source: "aggregate"`
+- **AND** when `usage_sections` includes `account_pool_usage`, the pool section reports `primary` and `secondary` remaining percentages as floats
 
 #### Scenario: Missing API key is rejected
 
@@ -787,6 +789,22 @@ Validation failures MUST use the existing OpenAI error envelope used by `/v1/*` 
 
 - **WHEN** `api_key_auth_enabled` is false and a client calls `GET /v1/usage` with a valid Bearer key
 - **THEN** the system still authenticates that key and returns the self-usage payload
+
+#### Scenario: Elapsed samples do not pin the aggregate reset
+
+- **GIVEN** account A reports a live 5h sample resetting in four hours
+- **AND** account B stopped reporting the 5h window and its last sample reset nineteen days ago at 99% used
+- **WHEN** an API key with visible upstream limits calls `GET /v1/usage`
+- **THEN** the aggregate 5h `reset_at` is account A's reset
+- **AND** an elapsed sample counts as 0% used with no reset time, including for weekly and monthly windows
+
+#### Scenario: A Free account switches between monthly and weekly usage windows
+
+- **GIVEN** the latest monthly-only observation supersedes an older weekly observation for the same account, or a later weekly observation supersedes the monthly one
+- **WHEN** a client reads the aggregate upstream limits before either recorded reset has elapsed
+- **THEN** only the current observation contributes to its corresponding aggregate
+- **AND** weekly observations use the same rule in either storage slot
+- **AND** observations from the same fetch may contribute to both aggregates
 
 ### Requirement: API key cost accounting uses the billable service tier
 API key cost accounting MUST use the settled billable `service_tier` recorded for the request log. An upstream-reported actual tier MUST affect pricing only when it is a proven cheaper tier; a `default` or `auto` echo on a higher requested tier MUST NOT lower the rate.
@@ -986,7 +1004,9 @@ The API key create and edit dialogs SHALL display assigned-account quota badges 
 
 The dashboard API key CRUD surface MUST allow callers to persist optional
 enforced reasoning efforts advertised by the model catalog, including extended
-GPT-5.6 efforts `max` and `ultra`.
+GPT-5.6 efforts `max` and `ultra`. It MUST reject `persistent` as an enforced
+effort: forcing the mode onto every request would send it without the Codex client's
+Persistent instructions and turn budget.
 
 #### Scenario: API key accepts extended enforced reasoning effort on create
 
@@ -999,6 +1019,12 @@ GPT-5.6 efforts `max` and `ultra`.
 - **WHEN** a dashboard client updates an API key with `enforcedReasoningEffort: "max"`
 - **THEN** the request is accepted
 - **AND** the response returns `enforcedReasoningEffort: "max"`
+
+#### Scenario: API key rejects Persistent as enforced effort
+
+- **WHEN** a dashboard client creates or updates an API key with `enforcedReasoningEffort: "persistent"`
+- **THEN** the dashboard API returns 400
+- **AND** the API key is not changed
 
 ### Requirement: Per-key transport policy override
 
@@ -1755,25 +1781,12 @@ When API-key admission finds no applicable limit for a request (the key has no c
 
 ### Requirement: API keys can restrict client-selected reasoning efforts
 
-The dashboard API-key create, update, list, and response surfaces SHALL expose
-an optional `allowedReasoningEfforts` list. When absent or `null`, the API key
-MUST retain unrestricted reasoning-effort behavior. When present, the list
-MUST be non-empty and consist only of the supported client-plane efforts
-`minimal`, `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`. The service
-MUST trim, case-normalize, de-duplicate, and return entries in canonical
-catalog order.
-
-`allowedReasoningEfforts` MUST be mutually exclusive with
-`enforcedReasoningEffort`. Create and PATCH requests MUST validate the
-effective persisted state, including an unchanged counterpart field. Existing
-API keys whose persisted allowlist is null MUST remain unrestricted.
-The persistence layer MUST reject a row that contains both an allowlist and a
-fixed reasoning effort.
-If legacy or manually edited storage contains a malformed non-null allowlist,
-the service MUST remain fail-closed for explicit efforts and the dashboard MUST
-NOT clear that sentinel during an unrelated edit. A concurrent update that
-loses the mutual-exclusion constraint race MUST return the normal dashboard
-validation error instead of an internal server error.
+API-key surfaces SHALL expose an optional `allowedReasoningEfforts` list; `null`
+means unrestricted. A list MUST be non-empty, contain only `minimal`, `low`,
+`medium`, `high`, `xhigh`, `max`, `ultra` and `persistent`, and be returned
+trimmed, lowercased, de-duplicated and in that order. It MUST be mutually exclusive
+with `enforcedReasoningEffort`, checked against the effective persisted state and in
+the database. A malformed stored list MUST stay fail-closed.
 
 #### Scenario: Create an effort-selectable key
 
@@ -1782,6 +1795,12 @@ validation error instead of an internal server error.
 - **THEN** the response returns `allowedReasoningEfforts` as
   `["low", "high", "xhigh"]`
 - **AND** `enforcedReasoningEffort` is null
+
+#### Scenario: Persistent is ordered after the other efforts
+
+- **WHEN** an administrator creates an API key with
+  `allowedReasoningEfforts: ["persistent", "high"]`
+- **THEN** the response returns `allowedReasoningEfforts` as `["high", "persistent"]`
 
 #### Scenario: Reject an empty allowlist
 
