@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 
 import pytest
 from aiohttp import web
@@ -227,7 +228,8 @@ async def test_redirect_settings_offer_client_and_disabled_requested_models(asyn
     assert TEXT_MODEL in [target["slug"] for group in settings["targets"] for target in group["models"]]
 
 
-async def test_image_redirect_serves_codex_image_backend(async_client, platform):
+async def test_image_redirect_serves_codex_image_backend(async_client, platform, caplog):
+    caplog.set_level(logging.INFO, logger="app.modules.proxy.api")
     calls = []
     png = base64.b64encode(b"png").decode()
 
@@ -285,6 +287,9 @@ async def test_image_redirect_serves_codex_image_backend(async_client, platform)
             logs = list(await session.scalars(select(RequestLog).where(RequestLog.model_source_id == account_id)))
         assert [(log.model, log.requested_model) for log in logs] == [(IMAGE_MODEL, "gpt-image-2"), (IMAGE_MODEL, None)]
         assert logs[0].cost_usd == pytest.approx(10 / 1e6 * 5 + 1000 / 1e6 * 30)
+        for route in ("generations", "edits"):
+            message = f"images_route_complete route={route} model={IMAGE_MODEL} stream=false status=200 outcome=success"
+            assert caplog.text.count(message) == 1
 
 
 async def test_image_response_arriving_in_chunks_is_relayed_whole(async_client, platform):

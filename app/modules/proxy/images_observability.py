@@ -10,6 +10,7 @@ from app.core.metrics.prometheus import (
     image_request_duration_seconds,
     image_requests_total,
 )
+from app.modules.openai_api.schemas import OPENAI_API_MODEL_PREFIX
 
 logger = logging.getLogger("app.modules.proxy.api")
 
@@ -19,8 +20,11 @@ IMAGE_ROUTE_MODEL_STATE = "_codex_lb_image_route_model"
 IMAGE_ROUTE_STREAM_STATE = "_codex_lb_image_route_stream"
 # OpenAI image model IDs: family, optional variant and optional dated
 # snapshot (for example ``gpt-image-2.6-flare-2026-11-04``). The shape keeps
-# the metric label bounded while new releases need no code change.
-_IMAGE_MODEL_LABEL = re.compile(r"gpt-image-\d{1,2}(\.\d{1,2})?(-[a-z]{1,16})?(-\d{4}-\d{2}-\d{2})?")
+# the metric label bounded while new releases need no code change. A model
+# served by an OpenAI API account keeps its source prefix in the label.
+_IMAGE_MODEL_LABEL = re.compile(
+    rf"({re.escape(OPENAI_API_MODEL_PREFIX)})?gpt-image-\d{{1,2}}(\.\d{{1,2}})?(-[a-z]{{1,16}})?(-\d{{4}}-\d{{2}}-\d{{2}})?"
+)
 
 
 def _bounded_model_label(model: str | None) -> str:
