@@ -8247,7 +8247,7 @@ async def test_http_bridge_image_capacity_evidence_does_not_authorize_a_later_am
     handle_stream_error, retry_precreated = _install_accepted_replay_harness(service, monkeypatch, retry_result=False)
     request_state = _accepted_bridge_request_state(
         request_id="req-image-capacity-then-ambiguous",
-        response_create_max_bytes_override=64 * 1024 * 1024,
+        inline_image_request=True,
         response_create_attempt_count=1,
     )
     session = _make_bridge_session(
@@ -11781,7 +11781,7 @@ async def test_http_bridge_post_submit_cooldown_race_detaches_request(
         target_session.pending_requests.append(request_state)
         request_state.response_create_attempt_count = 1
         if is_image:
-            request_state.response_create_max_bytes_override = 64 * 1024 * 1024
+            request_state.inline_image_request = True
 
     cooldown = AsyncMock(side_effect=[0.0, 30.0])
     detach = AsyncMock()
@@ -12343,7 +12343,7 @@ async def test_http_bridge_idle_cooldown_reports_duplicate_image_risk(
         target_session.pending_requests.append(request_state)
         request_state.response_create_attempt_count = 1
         if is_image:
-            request_state.response_create_max_bytes_override = 64 * 1024 * 1024
+            request_state.inline_image_request = True
 
     cooldown = AsyncMock(side_effect=[0.0, 0.0, 120.0] if continuity_bound else [0.0, 120.0])
     reconnect = AsyncMock()
@@ -39032,7 +39032,7 @@ async def test_http_bridge_send_receive_race_settles_pending_requests_once(
         sibling_state.response_event_count = 1
         request_state.operation_id = "send-race-current"
         request_state.operation_registered = True
-        request_state.response_create_max_bytes_override = 1_000_000
+        request_state.inline_image_request = True
         service._durable_bridge = cast(
             Any,
             SimpleNamespace(
@@ -44302,7 +44302,7 @@ async def test_http_bridge_reader_fences_eventless_peer_rejection(
 
 def test_model_replacement_evidence_only_exempts_the_rejected_image_attempt() -> None:
     request = _make_eventless_http_bridge_owner()
-    request.response_create_max_bytes_override = 64 * 1024 * 1024
+    request.inline_image_request = True
     request.response_create_attempt_count = 1
     request.precreated_replay_reason = "account_model_unsupported"
     request.precreated_replay_reason_attempt = 1
@@ -44310,7 +44310,7 @@ def test_model_replacement_evidence_only_exempts_the_rejected_image_attempt() ->
     assert not http_bridge_helpers_module._http_bridge_image_send_is_ambiguous(request)
     request.response_create_attempt_count = 2
     assert http_bridge_helpers_module._http_bridge_image_send_is_ambiguous(request)
-    request.response_create_max_bytes_override = None
+    request.inline_image_request = False
     assert not http_bridge_helpers_module._http_bridge_image_send_is_ambiguous(request)
 
 
@@ -44415,8 +44415,8 @@ async def test_http_bridge_reader_failure_keeps_waiter_count_when_draining_reque
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service = proxy_service.ProxyService(cast(Any, nullcontext()))
-    normal = cast(Any, SimpleNamespace(draining_until_terminal=False))
-    draining = cast(Any, SimpleNamespace(draining_until_terminal=True))
+    normal = cast(Any, SimpleNamespace(draining_until_terminal=False, inline_image_request=False))
+    draining = cast(Any, SimpleNamespace(draining_until_terminal=True, inline_image_request=False))
     session = _make_bridge_session(
         key_value="bridge-draining-accounting",
         pending_requests=deque([normal, draining]),
@@ -45778,7 +45778,7 @@ async def test_http_bridge_reader_unexpected_processing_error_fails_pending_requ
         transport="http",
     )
     if image_sent:
-        request_state.response_create_max_bytes_override = 64 * 1024 * 1024
+        request_state.inline_image_request = True
         request_state.response_create_attempt_count = 1
     text_sibling = _make_eventless_http_bridge_owner()
     text_sibling.event_queue = asyncio.Queue()
@@ -65095,7 +65095,7 @@ async def test_http_bridge_owner_pinned_inline_image_precreated_quota_clears_amb
         proxy_injected_previous_response_id=True,
         fresh_upstream_request_is_retry_safe=True,
         fresh_upstream_request_text=fresh_text,
-        response_create_max_bytes_override=67_108_864,
+        inline_image_request=True,
         response_create_attempt_count=1,
         request_text=fresh_text,
     )

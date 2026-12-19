@@ -1,17 +1,4 @@
-"""Bounded inline-image bridge contract + WS close 1009 (allow-bounded-inline-images-on-bridge).
-
-Real `/v1/responses` routes drive the existing HTTP responses bridge with NO
-inline-image flag set (the production default is on): admissible inline
-images ride the bridge session verbatim (connection reuse, ``prompt_cache_key``
-continuity), a 5,000,001-byte decoded image and an over-budget complete frame
-are rejected with the explicit 400 ``payload_too_large`` before any upstream
-send (lane settled, same account serves the next request), the explicit-false
-rollback restores the blanket bypass, and an upstream websocket close 1009 is
-terminal (400 for a lone unacknowledged send, SSE ``response.failed`` with
-``stream_incomplete`` after acknowledgement) — while a generic disconnect keeps the
-legacy ``stream_incomplete`` semantics. Upstream frames are synthetic:
-compact single-line JSON only, no production image bytes.
-"""
+"""HTTP screenshot routing, negotiated upload limits and ambiguous WS sends."""
 
 from __future__ import annotations
 
@@ -218,7 +205,7 @@ def _raw_stream_recorder(monkeypatch: pytest.MonkeyPatch, raw_transports: list[s
 
 @pytest_asyncio.fixture
 async def inline_bridge_transport(async_client, app_instance, monkeypatch):
-    """Real routes + bridge with the inline-image switch on (this fork ships it off).
+    """Real routes and bridge with the inline-image switch on.
 
     Only upstream I/O is faked. ``core_stream_responses`` starts as a hard
     guard: the enabled contract must serve image requests on the bridge,
@@ -326,67 +313,48 @@ async def test_default_on_text_image_text_reuses_one_bridge_connection_verbatim(
 
 
 @pytest.mark.asyncio
-async def test_five_legal_images_and_long_history_fit_the_retained_budget(async_client, inline_bridge_transport):
-    # Multiple individually legal images plus long history: the serialized
-    # frame crosses the stock 16 MiB websocket budget but stays under the
-    # 64 MiB image frame cap, so it is locally admitted without slimming.
+async def test_legal_images_and_long_history_can_exceed_the_old_64_mib_cap(async_client, inline_bridge_transport):
+    # The assembled frame exceeds the legacy upload budget. Preserve every image.
     state = inline_bridge_transport
     history = "long context " * 250_000
     events = await _collect_sse_events(
         async_client,
         "/v1/responses",
-        json_body=_body(_text_turn(history), _image_turn(*([_UNDER_BUDGET_IMAGE_URL] * 5))),
+        json_body=_body(_text_turn(history), _image_turn(*([_UNDER_BUDGET_IMAGE_URL] * 11))),
     )
     _assert_created_text_delta_completed(events)
     assert state.connects == 1
     frame = state.upstreams[0].sent_text[0]
-    assert 16 * 1024 * 1024 < len(frame.encode("utf-8")) < 64 * 1024 * 1024
-    assert _collect_input_image_urls(frame) == [_UNDER_BUDGET_IMAGE_URL] * 5
+    assert 64 * 1024 * 1024 < len(frame.encode("utf-8"))
+    assert _collect_input_image_urls(frame) == [_UNDER_BUDGET_IMAGE_URL] * 11
     sent = json.loads(frame)
     assert sent["input"][0]["content"] == history
     assert sent["prompt_cache_key"] == _THREAD_KEY
 
 
 @pytest.mark.asyncio
-async def test_over_budget_image_is_explicit_400_and_never_dispatched(async_client, inline_bridge_transport):
+async def test_over_budget_image_uses_http_once(async_client, inline_bridge_transport, monkeypatch):
     state = inline_bridge_transport
-    response = await async_client.post("/v1/responses", json=_body(_image_turn(_OVER_BUDGET_IMAGE_URL)))
-    assert response.status_code == 400, response.text
-    error = response.json()["error"]
-    assert error["code"] == "payload_too_large"
-    assert error["type"] == "invalid_request_error"
-    assert error["param"] == "input"
-    assert "5000001" in error["message"]
-    # Nothing was dispatched upstream and no bridge connection was opened.
+    sent = []
+
+    async def raw(payload, *args, upstream_stream_transport_override=None, **kwargs):
+        sent.append((upstream_stream_transport_override, payload.input))
+        yield 'data: {"type":"response.completed","response":{"id":"resp_raw","status":"completed"}}\n\n'
+
+    monkeypatch.setattr(proxy_module, "core_stream_responses", raw)
+    body = _body(_image_turn(_OVER_BUDGET_IMAGE_URL))
+    response = await async_client.post("/v1/responses", json=body)
+    assert response.status_code == 200, response.text
+    assert sent == [("http", body["input"])]
     assert state.connects == 0
     assert state.upstreams[0].sent_text == []
 
-    # Settlement: the very next request on the same thread and account
-    # proceeds normally (no exclusion, no health penalty, no no_accounts
-    # mask).
-    follow_up = await _collect_sse_events(async_client, "/v1/responses", json_body=_body(_text_turn("after reject")))
+    anchored = await async_client.post("/v1/responses", json={**body, "previous_response_id": "resp_ws"})
+    assert anchored.json()["error"]["code"] == "bridge_previous_response_not_found"
+    assert len(sent) == 1
+    follow_up = await _collect_sse_events(async_client, "/v1/responses", json_body=_body(_text_turn("after HTTP")))
     _assert_created_text_delta_completed(follow_up)
     assert state.connects == 1
-    assert state.stream_error_codes == []
-    assert all(state.account.id not in excluded for excluded in state.selection_exclusions)
-    runtime = get_proxy_service_for_app(state.app_instance)._load_balancer._runtime.get(state.account.id)
-    assert runtime is None or runtime.error_count == 0
-
-
-@pytest.mark.asyncio
-async def test_multiple_legal_images_cannot_exceed_the_frame_cap(async_client, inline_bridge_transport, monkeypatch):
-    state = inline_bridge_transport
-    monkeypatch.setattr(http_bridge_helpers_module, "_HTTP_BRIDGE_IMAGE_REQUEST_MAX_FRAME_BYTES", 512)
-    # Two individually legal images; the serialized frame is far over the
-    # shrunk cap — the explicit frame-budget 400, not a bypass.
-    response = await async_client.post(
-        "/v1/responses", json=_body(_image_turn(_SMALL_LEGAL_IMAGE_URL, _SMALL_LEGAL_IMAGE_URL))
-    )
-    assert response.status_code == 400, response.text
-    error = response.json()["error"]
-    assert error["code"] == "payload_too_large"
-    assert error["param"] == "input"
-    assert state.connects == 0
 
 
 @pytest.mark.asyncio
@@ -871,50 +839,14 @@ async def test_client_cancellation_while_image_pending_settles(app_instance, asy
 
 
 @pytest.mark.asyncio
-async def test_final_metadata_crossing_the_cap_fails_before_send(async_client, inline_bridge_transport, monkeypatch):
-    # A request whose ESTIMATE fits the image-frame budget but whose FINAL
-    # frame - after the account installation stamp - crosses it must fail
-    # with the terminal 400 before any send, and release the bridge slot so
-    # the next request proceeds. (allow-bounded-inline-images-on-bridge
-    # delta, "Metadata crosses the frame limit".)
-    state = inline_bridge_transport
-    # A non-empty installation id makes the final stamp change the frame.
-    state.account.codex_installation_id = "installation-stamp-0123456789abcdef"
-
-    # Control run under the production budget: capture the final frame.
-    control = await _collect_sse_events(
-        async_client, "/v1/responses", json_body=_body(_image_turn(_SMALL_LEGAL_IMAGE_URL))
-    )
-    _assert_created_text_delta_completed(control)
-    final_frame = state.upstreams[0].sent_text[0]
-    final_len = len(final_frame.encode("utf-8"))
-    sent_before = [len(upstream.sent_text) for upstream in state.upstreams]
-
-    # Pin the cap one byte below the final frame: the pre-stamp estimate
-    # still fits, so admission passes and the stamped frame is what crosses.
-    monkeypatch.setattr(http_bridge_helpers_module, "_HTTP_BRIDGE_IMAGE_REQUEST_MAX_FRAME_BYTES", final_len - 1)
-    response = await async_client.post("/v1/responses", json=_body(_image_turn(_SMALL_LEGAL_IMAGE_URL)))
-    assert response.status_code == 400, response.text
-    error = response.json()["error"]
-    assert error["code"] == "payload_too_large"
-    assert error["type"] == "invalid_request_error"
-    assert error["param"] == "input"
-    # The rejection reports the FINAL (stamped) size, which proves the
-    # estimate passed admission and the metadata-inclusive frame crossed.
-    assert f"{final_len} bytes >" in error["message"]
-    # Nothing was dispatched on any connection.
-    assert [len(upstream.sent_text) for upstream in state.upstreams] == sent_before
-
-    # Settlement: the next request on the same thread proceeds normally.
-    follow_up = await _collect_sse_events(async_client, "/v1/responses", json_body=_body(_text_turn("after cap")))
-    _assert_created_text_delta_completed(follow_up)
-
-
-@pytest.mark.asyncio
-async def test_final_cache_identity_crosses_cap_and_releases_key_reservation(
-    async_client, inline_bridge_transport, monkeypatch
+@pytest.mark.parametrize("path", ["/v1/responses", "/backend-api/codex/responses"])
+async def test_final_image_metadata_uses_socket_limit_before_send(
+    async_client, inline_bridge_transport, monkeypatch, path
 ):
+    from app.core.clients.responses_transport import ResponsesTransport
+
     state = inline_bridge_transport
+    state.account.codex_installation_id = "installation-stamp-0123456789abcdef"
     settings = await proxy_module.get_settings_cache().get()
     settings.thread_cache_identity_mode = "isolated"
     await _enable_api_key_auth(async_client)
@@ -925,31 +857,55 @@ async def test_final_cache_identity_crosses_cap_and_releases_key_reservation(
             "limits": [{"limitType": "total_tokens", "limitWindow": "weekly", "maxValue": 100000}],
         },
     )
-    assert created.status_code == 200, created.text
     key = created.json()
     headers = {"Authorization": f"Bearer {key['key']}"}
     body = _body(_image_turn(_SMALL_LEGAL_IMAGE_URL))
-    control = await _collect_sse_events(async_client, "/v1/responses", headers=headers, json_body=body)
+    http_frames = []
+    socket = state.upstreams[0]
+
+    async def relay(text):
+        http_frames.append(json.loads(text))
+        yield 'data: {"type":"response.created","response":{"id":"resp_http"}}\n\n'
+        yield (
+            'data: {"type":"response.completed","response":{"id":"resp_http","status":"completed",'
+            '"usage":{"input_tokens":10,"output_tokens":2}}}\n\n'
+        )
+
+    async def dial():
+        return candidate
+
+    # A cached 256 MiB budget allows the dial. The new socket announces a
+    # smaller ceiling. Choose it just below the stamped frame on this account.
+    control = await _collect_sse_events(async_client, path, headers=headers, json_body=body)
     _assert_created_text_delta_completed(control)
-    frame = state.upstreams[0].sent_text[-1]
-    frame_bytes = len(frame.encode("utf-8"))
+    frame = socket.sent_text[-1]
     scoped_key = json.loads(frame)["prompt_cache_key"]
-    assert scoped_key.startswith(_THREAD_KEY) and len(scoped_key) > len(_THREAD_KEY)
-    # Only the per-account suffix is added at the last send boundary. Even the
-    # frame with all other metadata fits until the cache identity is applied.
-    cap = frame_bytes - 1
-    assert frame_bytes - len(scoped_key.encode("utf-8")) + len(_THREAD_KEY.encode("utf-8")) <= cap
+    assert scoped_key.startswith(_THREAD_KEY)
     before = {row.id for row in await _reservations(key["id"])}
-    assert before
-    monkeypatch.setattr(http_bridge_helpers_module, "_HTTP_BRIDGE_IMAGE_REQUEST_MAX_FRAME_BYTES", cap)
-    sent_before = sum(len(ws.sent_text) for ws in state.upstreams)
-    response = await async_client.post("/v1/responses", headers=headers, json=body)
-    assert response.status_code == 400, response.text
-    assert response.json()["error"]["code"] == "payload_too_large"
-    assert f"{frame_bytes} bytes >" in response.json()["error"]["message"]
-    assert sum(len(ws.sent_text) for ws in state.upstreams) == sent_before
+    await get_proxy_service_for_app(state.app_instance).drain_persistence_tasks(timeout_seconds=5)
+    limit = len(frame.encode()) - 1
+    # Use a distinct, equal-length key to open a new session.
+    body["prompt_cache_key"] = _THREAD_KEY[:-1] + ("x" if _THREAD_KEY[-1] != "x" else "y")
+    candidate = _PromotionUpstreamWebSocket(response_id_prefix="resp_new")
+    state.upstreams.append(
+        ResponsesTransport(
+            None,
+            connect=dial,
+            stream_http=relay,
+            predial_max_frame_bytes=lambda: 256 * 1024 * 1024,
+            socket_max_frame_bytes=lambda ws: limit,
+        )
+    )
+    response = await async_client.post(path, headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    assert "response.completed" in response.text
+    assert len(http_frames) == 1
+    assert http_frames[0]["input"] == body["input"]
+    assert candidate.sent_text == []
+    assert len(socket.sent_text) == 1
+    await get_proxy_service_for_app(state.app_instance).drain_persistence_tasks(timeout_seconds=5)
     reserved = [row for row in await _reservations(key["id"]) if row.id not in before]
-    assert [row.status for row in reserved] == ["released"]
+    assert [row.status for row in reserved] == ["finalized"]
 
 
 @pytest.mark.asyncio

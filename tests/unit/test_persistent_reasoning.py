@@ -131,6 +131,76 @@ def test_api_key_allowlist_names_persistent_and_keeps_the_wire_value() -> None:
     assert payload._codex_lb_client_reasoning_effort == "disabled"
 
 
+@pytest.mark.parametrize(
+    ("baseline", "updates", "expected_model"),
+    [
+        ("high", ["disabled"], "gpt-6-astra"),
+        ("high", ["disabled", "high"], "gpt-5.6-luna"),
+        ("disabled", ["high"], "gpt-5.6-luna"),
+    ],
+)
+def test_persistent_update_controls_routing_without_rewriting_history(
+    baseline: str, updates: list[str], expected_model: str
+) -> None:
+    route = CompactionRoute("gpt-6-astra", "gpt-5.6-luna", None)
+    items = [{"type": "configuration_update", "reasoning": {"effort": effort}} for effort in updates]
+    payload = ResponsesRequest.model_validate(
+        {
+            "model": route.slug,
+            "instructions": "",
+            "reasoning": {"effort": baseline},
+            "input": [*items, {"type": "compaction_trigger"}],
+        }
+    )
+    apply_api_key_enforcement(
+        payload,
+        _api_key(allowed_reasoning_efforts=["high", "persistent"]),
+        registry=_registry(),
+        compaction_routes={route.slug: route},
+    )
+    assert payload.model == expected_model
+    assert payload.routing_reasoning_effort == updates[-1]
+    assert payload.reasoning is not None and payload.reasoning.effort == baseline
+    assert payload.input == [*items, {"type": "compaction_trigger"}]
+
+
+def test_persistent_update_survives_route_baseline_override() -> None:
+    route = CompactionRoute("gpt-6-astra", "gpt-5.6-luna", "low")
+    payload = ResponsesRequest.model_validate(
+        {
+            "model": route.slug,
+            "instructions": "",
+            "reasoning": {"effort": "high"},
+            "input": [
+                {"type": "configuration_update", "reasoning": {"effort": "disabled"}},
+                {"type": "compaction_trigger"},
+            ],
+        }
+    )
+    apply_api_key_enforcement(payload, None, registry=_registry(), compaction_routes={route.slug: route})
+    assert payload.model == route.slug
+    assert payload.routing_reasoning_effort == "disabled"
+
+
+@pytest.mark.parametrize(
+    ("model", "allowed", "denied"),
+    [("gpt-6-astra", ["high"], "persistent"), ("gpt-5.6-luna", ["high", "persistent"], "disabled")],
+)
+def test_later_allowed_update_cannot_hide_a_forbidden_update(model: str, allowed: list[str], denied: str) -> None:
+    payload = ResponsesRequest.model_validate(
+        {
+            "model": model,
+            "instructions": "",
+            "input": [
+                {"type": "configuration_update", "reasoning": {"effort": "disabled"}},
+                {"type": "configuration_update", "reasoning": {"effort": "high"}},
+            ],
+        }
+    )
+    with pytest.raises(ProxyReasoningEffortNotAllowed, match=f"'{denied}'"):
+        apply_api_key_enforcement(payload, _api_key(allowed_reasoning_efforts=allowed), registry=_registry())
+
+
 def test_api_key_allowlist_without_persistent_rejects_it() -> None:
     with pytest.raises(ProxyReasoningEffortNotAllowed, match="'persistent'"):
         apply_api_key_enforcement(_request(), _api_key(allowed_reasoning_efforts=["high"]), registry=_registry())

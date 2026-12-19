@@ -6,7 +6,7 @@ from typing import TypeVar
 from app.core.openai.additional_tools import ADDITIONAL_TOOLS
 from app.core.openai.compaction import COMPACTION_PROMPT, lower_opaque_compaction_items_for_model_source
 from app.core.openai.exceptions import ClientPayloadError
-from app.core.openai.requests import ResponsesCompactRequest, ResponsesRequest
+from app.core.openai.requests import ResponsesCompactRequest, ResponsesRequest, extract_input_file_ids
 from app.core.types import JsonValue
 from app.core.utils.json_guards import is_json_list, is_json_mapping
 
@@ -97,6 +97,14 @@ def build_source_compaction_request(
                 param=handle,
                 code="compaction_history_unavailable",
             )
+    # Expanding retained history can reveal account-bound files that were
+    # absent when the caller's original input was routed.
+    if extract_input_file_ids(payload.input):
+        raise ClientPayloadError(
+            "Source compaction cannot read files uploaded to another account. Resend the file content inline.",
+            param="input",
+            code="compaction_history_unavailable",
+        )
     # Validate checkpoints before removing control items so errors identify
     # their original index in the materialized input.
     lower_opaque_compaction_items_for_model_source(compact_payload)

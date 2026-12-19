@@ -12,7 +12,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.requests import ClientDisconnect
 
-from app.core.clients.proxy import NativeImageStream, ProxyResponseError
+from app.core.clients.proxy import NativeImageReadError, NativeImageStream, ProxyResponseError, native_image_diagnostics
 from app.core.errors import OpenAIErrorEnvelope, openai_error
 from app.core.exceptions import ProxyModelNotAllowed, ProxyModelRedirectUnavailable, ProxyRateLimitError
 from app.core.openai.model_redirects import set_request_model_redirect
@@ -30,7 +30,6 @@ from app.modules.proxy.request_policy import (
 )
 
 ImageOperation = Literal["generations", "edits"]
-_PASSTHROUGH_RESPONSE_HEADERS = frozenset({"x-codex-imagegen-request-id", "retry-after"})
 _INTEGER_FORM_FIELDS = frozenset({"n", "output_compression", "partial_images"})
 
 
@@ -280,7 +279,10 @@ async def forward_native_image(
         raise
     except ProxyResponseError as exc:
         status = exc.status_code
-        return api._logged_error_json_response(request, status, exc.payload, headers=dict(rate_limit_headers))
+        diagnostics = exc.diagnostics if isinstance(exc, NativeImageReadError) else {}
+        return api._logged_error_json_response(
+            request, status, exc.payload, headers={**rate_limit_headers, **diagnostics}
+        )
     finally:
         if not stream_owns_observability:
             record_images_route_observability(
@@ -319,11 +321,7 @@ def _rejected(
 def _downstream_headers(headers: Mapping[str, str]) -> dict[str, str]:
     from app.modules.proxy import api
 
-    safe_headers = api._codex_control_downstream_headers(headers)
-    for name, value in headers.items():
-        if name.lower() in _PASSTHROUGH_RESPONSE_HEADERS:
-            safe_headers[name] = value
-    return safe_headers
+    return {**api._codex_control_downstream_headers(headers), **native_image_diagnostics(headers)}
 
 
 async def _settle_image_usage(

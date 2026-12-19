@@ -1235,7 +1235,7 @@ def _http_bridge_unclaimed_recovery_checkpoint(request_state: _WebSocketRequestS
 
 def _http_bridge_image_send_is_ambiguous(request_state: _WebSocketRequestState) -> bool:
     return (
-        request_state.response_create_max_bytes_override is not None
+        request_state.inline_image_request
         and request_state.response_create_attempt_count > 0
         and request_state.response_id is None
         and request_state.replay_downstream_response_id is None
@@ -1296,20 +1296,8 @@ _HTTP_BRIDGE_INLINE_IMAGE_DATA_PREFIXES: Final = (
 _HTTP_BRIDGE_INLINE_IMAGE_DATA_PREFIX_MAX_BYTES: Final = max(
     len(prefix) for prefix in _HTTP_BRIDGE_INLINE_IMAGE_DATA_PREFIXES
 )
-# Complete-frame budget for image-bearing bridge requests: the COMPLETE
-# serialized ``response.create`` frame sent on the bridge upstream websocket —
-# envelope, ``type``, ``client_metadata``, bridge operation id, thread-cache
-# identity and account installation metadata included — must stay at or below
-# this many bytes, exactly enforced at the final send. This is a local bound
-# permitting several legal images plus history, not an upstream acceptance
-# guarantee: an upstream close 1009 is terminal ``payload_too_large`` without
-# retry.
-_HTTP_BRIDGE_IMAGE_REQUEST_MAX_FRAME_BYTES: Final = 64 * 1024 * 1024
-# Admission verdicts for the routing gate. ``unsupported`` keeps the blanket
-# image bypass (fail-closed shapes and the explicit rollback);
-# ``image_too_large`` is shape-valid but over the per-image decoded budget
-# and MUST surface the explicit client error instead of any bypass;
-# ``admitted`` rides the bridge subject to the complete-frame budget.
+# The receive envelope is independent of the upload limit negotiated per socket.
+_HTTP_BRIDGE_IMAGE_RECEIVE_BYTES: Final = 64 * 1024 * 1024
 _HTTP_BRIDGE_INLINE_IMAGE_UNSUPPORTED: Final = "unsupported"
 _HTTP_BRIDGE_INLINE_IMAGE_IMAGE_TOO_LARGE: Final = "image_too_large"
 _HTTP_BRIDGE_INLINE_IMAGE_ADMITTED: Final = "admitted"
@@ -1325,20 +1313,11 @@ class _HTTPBridgeInlineImageAdmission:
     max_decoded_image_bytes: int = 0
 
 
-def _http_bridge_image_request_max_frame_bytes() -> int:
-    """Complete-frame budget for image-bearing bridge requests (call time).
-
-    Read through the module attribute so tests can exercise exact boundary
-    behavior (at-cap / cap+1) without building 64 MiB payloads.
-    """
-    return int(_HTTP_BRIDGE_IMAGE_REQUEST_MAX_FRAME_BYTES)
-
-
 def _http_bridge_upstream_max_message_bytes() -> int | None:
     # Text-opened bridge sockets must also support a later admitted image turn.
-    if not getattr(_service_get_settings(), "http_responses_session_bridge_inline_images_enabled", True):
+    if not _service_get_settings().http_responses_session_bridge_inline_images_enabled:
         return None
-    return _http_bridge_image_request_max_frame_bytes()
+    return _HTTP_BRIDGE_IMAGE_RECEIVE_BYTES
 
 
 async def _open_http_bridge_upstream_with_budget(
@@ -1359,22 +1338,6 @@ async def _open_http_bridge_upstream_with_budget(
             "max_message_bytes": _http_bridge_upstream_max_message_bytes(),
         },
     )
-
-
-def _inline_image_too_large_error_envelope(max_decoded_image_bytes: int) -> OpenAIErrorEnvelope:
-    """Explicit per-image oversize rejection (HTTP 400, non-retryable)."""
-    payload = openai_error(
-        "payload_too_large",
-        (
-            "inline input_image is too large for the upstream websocket "
-            f"({max_decoded_image_bytes} decoded bytes > "
-            f"{_HTTP_BRIDGE_INLINE_IMAGE_MAX_DECODED_BYTES} bytes). "
-            "Reduce the image size below the per-image budget."
-        ),
-        error_type="invalid_request_error",
-    )
-    payload["error"]["param"] = "input"
-    return payload
 
 
 def _inline_data_image_url_verdict(image_url: object) -> tuple[str, int]:
@@ -1432,9 +1395,7 @@ def _json_value_inline_image_verdict(
     ``input_image`` hidden in a sibling field of a valid image part cannot
     ride in behind it. Aggregation precedence: any unsupported shape anywhere
     wins (the whole request keeps the blanket image bypass — external URLs
-    genuinely need the raw path); otherwise any over-budget image makes the
-    request ``image_too_large`` (the explicit 400, never a size-driven
-    bypass).
+    genuinely need the raw path). Oversized images use HTTP.
     """
     unsupported = any_unsupported
     largest = max_decoded_image_bytes
@@ -1482,15 +1443,8 @@ def _inline_input_image_request_admission(payload: ResponsesRequest) -> _HTTPBri
 
     The input must be a list carrying at least one ``input_image`` part;
     every part anywhere in the input is then classified by
-    ``_json_value_inline_image_verdict``. The frame budget is deliberately
-    NOT consulted here: the routing gate needs the shape/size verdict alone so
-    an over-budget image request can fail with the explicit
-    ``payload_too_large`` error instead of silently bypassing to raw HTTP,
-    while an unsupported shape keeps the bypass regardless of size. The walk
-    is one pass over the input plus a strict decode of every at-bound segment
-    (a transient allocation bounded by the largest segment, ~5 MB at a time);
-    the payload itself is bounded by the 128 MiB HTTP ingress, so the walk is
-    O(payload) CPU once per bridged image request.
+    ``_json_value_inline_image_verdict``. The upload budget is checked on
+    the final frame by the transport.
     """
     input_value = payload.input
     if not isinstance(input_value, list):

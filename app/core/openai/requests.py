@@ -645,7 +645,11 @@ class ResponsesRequest(BaseModel):
 
     @property
     def routing_reasoning_effort(self) -> str | None:
-        return self._codex_lb_pre_normalization_reasoning_effort or (self.reasoning.effort if self.reasoning else None)
+        return (
+            self._codex_lb_configuration_update_effort
+            or self._codex_lb_pre_normalization_reasoning_effort
+            or (self.reasoning.effort if self.reasoning else None)
+        )
 
     @model_validator(mode="wrap")
     @classmethod
@@ -859,7 +863,11 @@ class ResponsesCompactRequest(BaseModel):
 
     @property
     def routing_reasoning_effort(self) -> str | None:
-        return self._codex_lb_pre_normalization_reasoning_effort or (self.reasoning.effort if self.reasoning else None)
+        return (
+            self._codex_lb_configuration_update_effort
+            or self._codex_lb_pre_normalization_reasoning_effort
+            or (self.reasoning.effort if self.reasoning else None)
+        )
 
     @model_validator(mode="before")
     @classmethod

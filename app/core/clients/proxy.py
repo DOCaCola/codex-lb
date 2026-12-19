@@ -6209,6 +6209,30 @@ async def thread_goal_request(
 
 
 _NATIVE_IMAGE_RESPONSE_MAX_BYTES = 100 * 1024 * 1024
+_IMAGE_REQUEST_ID = "x-codex-imagegen-request-id"
+
+
+def native_image_diagnostics(headers: Mapping[str, str]) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for name, value in headers.items():
+        if name.lower() == _IMAGE_REQUEST_ID and re.fullmatch(r"[!-~]{1,256}", value):
+            result[_IMAGE_REQUEST_ID] = value
+    if retry_after := _safe_retry_after_header(headers):
+        result["retry-after"] = retry_after
+    return result
+
+
+class NativeImageReadError(ProxyResponseError):
+    def __init__(self, response: Any, code: str, message: str) -> None:
+        status = _codex_response_status(response)
+        self.diagnostics = native_image_diagnostics(_codex_response_headers(response))
+        super().__init__(
+            status if status >= 400 else 502,
+            openai_error(code, message),
+            failure_phase="body_read",
+            upstream_status_code=status,
+            retry_after_header=self.diagnostics.get("retry-after"),
+        )
 
 
 async def _native_image_response_body(response: Any) -> bytes:
@@ -6218,11 +6242,7 @@ async def _native_image_response_body(response: Any) -> bytes:
     """
 
     def reject_oversize() -> NoReturn:
-        raise ProxyResponseError(
-            502,
-            openai_error("upstream_response_too_large", "Native image response exceeds 100 MiB"),
-            failure_phase="body_read",
-        )
+        raise NativeImageReadError(response, "upstream_response_too_large", "Native image response exceeds 100 MiB")
 
     if isinstance(response.content, bytes):
         if len(response.content) > _NATIVE_IMAGE_RESPONSE_MAX_BYTES:
@@ -6234,12 +6254,8 @@ async def _native_image_response_body(response: Any) -> bytes:
             if len(body) + len(chunk) > _NATIVE_IMAGE_RESPONSE_MAX_BYTES:
                 reject_oversize()
             body.extend(chunk)
-    except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-        raise ProxyResponseError(
-            502,
-            openai_error("upstream_unavailable", str(exc) or "Native image response read failed"),
-            failure_phase="body_read",
-        ) from exc
+    except (aiohttp.ClientError, asyncio.TimeoutError, NativeEgressError, CodexTransportError) as exc:
+        raise NativeImageReadError(response, "upstream_unavailable", "Native image response read failed") from exc
     return bytes(body)
 
 
@@ -6305,7 +6321,10 @@ async def native_image_request(
     upstream_base = (base_url or settings.upstream_base_url).rstrip("/")
     url = f"{upstream_base}/codex/images/{operation}"
     kind = f"codex_control_images_{operation}"
-    upstream_headers = _build_upstream_headers(headers, access_token, account_id, accept=headers.get("accept", "*/*"))
+    request_headers = {name: value for name, value in headers.items() if name.lower() != _IMAGE_REQUEST_ID}
+    upstream_headers = _build_upstream_headers(
+        request_headers, access_token, account_id, accept=headers.get("accept", "*/*")
+    )
     _replace_header_preserving_position(
         upstream_headers, "content-type", "application/json", fallback_name="Content-Type"
     )

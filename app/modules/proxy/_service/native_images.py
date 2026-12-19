@@ -30,12 +30,8 @@ from app.modules.proxy._service.support import _request_log_client_fields, _Requ
 from app.modules.proxy.affinity import _sticky_key_for_codex_control_request
 from app.modules.proxy.helpers import _header_account_id, _normalize_error_code, _parse_openai_error
 from app.modules.proxy.load_balancer import (
-    AccountConcurrencyCaps,
     AccountLease,
     AccountSelection,
-    RoutingTunables,
-    effective_account_concurrency_caps,
-    effective_routing_tunables,
 )
 from app.modules.proxy.native_image_usage import NativeImageAccounting, NativeImageStreamObserver
 from app.modules.proxy.selection_errors import selection_failure_response
@@ -52,15 +48,6 @@ class _NativeImageServiceProtocol(Protocol):
     def _remaining_budget_seconds(self, deadline: float) -> float: ...
     async def _select_account_with_budget_compatible(self, deadline: float, **kwargs: object) -> AccountSelection: ...
     async def _ensure_fresh_with_budget_or_auth_error(self, account: Account, *, timeout_seconds: float) -> Account: ...
-    async def _acquire_account_response_create_lease_or_overload(
-        self,
-        *,
-        account_id: str,
-        request_id: str,
-        surface: str,
-        concurrency_caps: AccountConcurrencyCaps,
-        routing_tunables: RoutingTunables | None = None,
-    ) -> AccountLease: ...
     async def _resolve_upstream_route_for_account(
         self, account: Account, *, operation: str
     ) -> ResolvedUpstreamRoute | None: ...
@@ -158,6 +145,8 @@ class _NativeImageAttempt:
 
     def record_failure(self, exc: ProxyResponseError) -> None:
         self.status = "error"
+        if exc.upstream_status_code is not None:
+            self.upstream_status = exc.upstream_status_code
         self.failure = _request_log_failure_metadata(exc)
         error = _parse_openai_error(exc.payload)
         self.error_code = self.error_code or _normalize_error_code(
@@ -228,8 +217,10 @@ class _NativeImageMixin:
                 # Image entitlement is decided by the native endpoint, not the
                 # Responses catalog or a conversation's model source.
                 model=None,
+                lease_kind="stream",
                 redact_sensitive_details=False,
             )
+            attempt.lease = selection.lease
             if selection.account is None:
                 status_code, error_payload = selection_failure_response(selection)
                 raise ProxyResponseError(status_code, error_payload)
@@ -238,13 +229,6 @@ class _NativeImageMixin:
             attempt.account = await proxy._ensure_fresh_with_budget_or_auth_error(
                 selection.account,
                 timeout_seconds=proxy._remaining_budget_seconds(deadline),
-            )
-            attempt.lease = await proxy._acquire_account_response_create_lease_or_overload(
-                account_id=attempt.account.id,
-                request_id=attempt.request_id,
-                surface="images",
-                concurrency_caps=effective_account_concurrency_caps(settings),
-                routing_tunables=effective_routing_tunables(settings),
             )
             route = await proxy._resolve_upstream_route_for_account(attempt.account, operation=request_kind)
             remaining_budget = proxy._remaining_budget_seconds(deadline)

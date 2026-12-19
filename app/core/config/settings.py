@@ -377,19 +377,10 @@ class Settings(BaseSettings):
     # T3 → dashboard (deprecated env alias, remove next minor)
     rate_limit_reset_credits_refresh_enabled: bool = True
     http_responses_session_bridge_enabled: bool = True
-    # T4 (fork default OFF; upstream ships ON, see the
-    # allow-bounded-inline-images-on-bridge openspec change). Its fixed
-    # budgets contradict the fork's upstream sends, which follow the
-    # announced WebSocket message limit and fragment large frames, so image
-    # requests keep the blanket image bypass unless this is enabled. When
-    # ON: admit inline data-image Responses requests onto the HTTP
-    # responses bridge under two explicit budgets — each image's DECODED
-    # payload at most 5,000,000 bytes (inclusive), and the complete
-    # serialized response.create frame at most 64 MiB, exactly enforced at
-    # the final send. Oversize is the explicit 400 payload_too_large before
-    # any upstream send; historical slimming never runs for image-bearing
-    # requests; unsupported shapes keep the blanket image bypass.
-    http_responses_session_bridge_inline_images_enabled: bool = False
+    # T4. Allow inline JPEG/PNG/WebP images up to 5,000,000 decoded bytes each.
+    # The negotiated upload limit applies to the complete serialized request.
+    # Larger portable requests use HTTP before dispatch.
+    http_responses_session_bridge_inline_images_enabled: bool = True
     # T3 → dashboard (deprecated env alias, remove next minor)
     http_responses_session_bridge_request_budget_seconds: float = Field(default=7200.0, gt=0)
     # T3 → dashboard (deprecated env alias, remove next minor): the same-name

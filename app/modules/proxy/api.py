@@ -208,6 +208,7 @@ from app.core.openai.persistent_reasoning import (
 from app.core.openai.requests import (
     ResponsesCompactRequest,
     ResponsesRequest,
+    extract_input_file_ids,
     normalize_tool_type,
     responses_request_has_explicit_prompt_cache_controls,
     strip_replayed_tool_call_namespaces_from_payload,
@@ -8643,6 +8644,70 @@ async def v1_responses_compact(
     )
 
 
+async def _compact_model_source(
+    request: Request,
+    payload: ResponsesCompactRequest,
+    context: ProxyContext,
+    api_key: ApiKeyData | None,
+    raw_model: str | None,
+) -> ModelSource | None:
+    if _source_probe_is_guaranteed_miss(api_key, payload.model, raw_model=raw_model):
+        return None
+    # Match ordinary Responses. Inspect the original history before any native
+    # compaction trimming, even when the file's pin has expired.
+    if extract_input_file_ids(payload.input):
+        return None
+    selection = await select_responses_model_source(
+        payload.model,
+        api_key,
+        raw_model=raw_model,
+        require_streaming=True,
+        reasoning_effort=payload.routing_reasoning_effort,
+    )
+    if selection is None:
+        disabled = await select_responses_model_source(
+            payload.model,
+            api_key,
+            raw_model=raw_model,
+            require_streaming=True,
+            only_disabled=True,
+        )
+        if disabled is None:
+            return None
+    elif selection[0].kind in _STATELESS_ADAPTER_KINDS:
+        # The explicit provider switch materializes portable history in
+        # _source_compaction_response before any provider dispatch.
+        return selection[0]
+
+    # The native compact service reconciles all pins and conflicts. Even a
+    # disabled generic source must yield to a registered subscription owner.
+    previous_id = getattr(payload, "previous_response_id", None)
+    if isinstance(previous_id, str) and previous_id.strip():
+        owner = await context.service._resolve_websocket_previous_response_owner(
+            previous_response_id=previous_id.strip(),
+            api_key=api_key,
+            session_id=proxy_affinity_module._owner_lookup_session_id_from_headers(request.headers),
+            surface="compact_source_route",
+        )
+        if owner is not None:
+            return None
+    turn_state = proxy_affinity_module._sticky_key_from_turn_state_header(request.headers)
+    if turn_state is not None:
+        owner = await context.service._resolve_compact_turn_state_owner(
+            turn_state=turn_state,
+            api_key=api_key,
+            fail_on_missing=not proxy_affinity_module._is_synthesized_turn_state(turn_state),
+        )
+        if owner is not None:
+            return None
+    if selection is None:
+        raise ProxyResponseError(
+            400,
+            openai_error("model_source_disabled", "The model source is disabled.", error_type="invalid_request_error"),
+        )
+    return selection[0]
+
+
 async def _compact_responses(
     request: Request,
     payload: ResponsesCompactRequest,
@@ -8668,36 +8733,19 @@ async def _compact_responses(
         service_tier_was_enforced=tier_enforced,
     )
     try:
-        source_selection = await select_responses_model_source(
-            payload.model,
-            api_key,
-            raw_model=raw_source_model,
-            require_streaming=True,
-            reasoning_effort=payload.routing_reasoning_effort,
-        )
+        source = await _compact_model_source(request, payload, context, api_key, raw_source_model)
     except ProxyResponseError as exc:
         return _logged_error_json_response(request, exc.status_code, exc.payload)
-    if source_selection is not None:
+    if source is not None:
         return await _source_compaction_response(
             request,
             payload,
-            source=source_selection[0],
+            source=source,
             api_key=api_key,
             rate_limit_headers={},
             pre_normalization_effort=pre_normalization_effort,
             context=context,
             keepalive_frame=None,
-        )
-    disabled = await select_responses_model_source(payload.model, api_key, require_streaming=True, only_disabled=True)
-    if disabled is not None:
-        return _logged_error_json_response(
-            request,
-            400,
-            openai_error(
-                "model_source_disabled",
-                "The model source is disabled.",
-                error_type="invalid_request_error",
-            ),
         )
     try:
         request_usage_budget = estimate_api_key_request_usage(payload)

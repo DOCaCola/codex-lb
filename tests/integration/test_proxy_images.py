@@ -15,7 +15,9 @@ import logging
 from collections.abc import AsyncIterator
 from typing import Any, cast
 
+import aiohttp
 import pytest
+from aiohttp import web
 from httpx import AsyncByteStream
 from sqlalchemy import select
 from starlette.datastructures import UploadFile
@@ -24,6 +26,7 @@ from starlette.responses import JSONResponse
 import app.modules.proxy.api as proxy_api_module
 import app.modules.proxy.service as proxy_module
 from app.core.auth import generate_unique_account_id
+from app.core.clients import proxy as proxy_client
 from app.core.clients.proxy import NativeImageStream
 from app.core.config.settings import Settings
 from app.core.exceptions import ProxyModelNotAllowed, ProxyRateLimitError
@@ -689,6 +692,59 @@ async def test_backend_codex_images_edits_invalid_utf8_returns_400(async_client,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("prefix", ["/v1", "/backend-api/codex"])
+@pytest.mark.parametrize(("status", "oversize"), [(401, False), (429, False), (429, True), (200, False)])
+async def test_native_image_body_failure_keeps_upstream_evidence(
+    async_client, monkeypatch, unused_tcp_port, prefix, status, oversize
+):
+    await _import_account(async_client, "native-cut", "native-cut@example.com")
+    sent = []
+
+    async def upstream(request):
+        sent.append(request.headers.get("x-codex-imagegen-request-id"))
+        await request.read()
+        headers = {"x-codex-imagegen-request-id": "provider-id", "retry-after": "13"}
+        if oversize:
+            return web.Response(status=status, headers=headers, body=b"123456789")
+        response = web.StreamResponse(status=status, headers=headers)
+        response.content_length = 40
+        response.force_close()
+        await response.prepare(request)
+        await response.write(b"cut")
+        return response
+
+    async def fresh(self, account, **kwargs):
+        return account
+
+    async def native(operation, **kwargs):
+        async with aiohttp.ClientSession() as session:
+            return await proxy_client.native_image_request(
+                operation, **kwargs, base_url=f"http://127.0.0.1:{unused_tcp_port}", session=session
+            )
+
+    monkeypatch.setattr(proxy_module, "core_native_image_request", native)
+    monkeypatch.setattr(proxy_module.ProxyService, "_ensure_fresh_with_budget", fresh)
+    monkeypatch.setattr(proxy_client, "_NATIVE_IMAGE_RESPONSE_MAX_BYTES", 8)
+    app = web.Application()
+    app.router.add_post("/codex/images/generations", upstream)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, "127.0.0.1", unused_tcp_port).start()
+        result = await async_client.post(
+            f"{prefix}/images/generations",
+            headers={"X-Codex-ImageGen-Request-Id": "client-id"},
+            json={"model": "gpt-image-2", "prompt": "hello"},
+        )
+    finally:
+        await runner.cleanup()
+    assert result.status_code == (status if status >= 400 else 502), result.text
+    assert result.headers["x-codex-imagegen-request-id"] == "provider-id"
+    assert result.headers["retry-after"] == "13"
+    assert sent == [None]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["generations", "edits"])
 @pytest.mark.parametrize("upstream_status", [200, 400, 401, 429, 502, 307])
 async def test_native_images_preserve_status_body_and_do_not_replay(
@@ -774,6 +830,8 @@ async def test_native_images_release_capacity_and_settle_scoped_key(
 
     async def native(operation, **kwargs):
         calls.append(kwargs["account_id"])
+        pressure = await services[0]._load_balancer.account_pressure_snapshot(assigned_id)
+        assert pressure[:2] == (0, 1)
         if result == "cancel":
             raise asyncio.CancelledError()
         if result == "transport":

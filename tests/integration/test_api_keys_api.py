@@ -941,7 +941,18 @@ async def test_api_key_rejects_configuration_update_conflicting_with_enforced_ef
 
 
 @pytest.mark.asyncio
-async def test_api_key_allows_and_forwards_configuration_update_effort(async_client, monkeypatch):
+@pytest.mark.parametrize(("wire", "label"), [("high", "high"), ("disabled", "persistent")])
+async def test_api_key_allows_and_forwards_configuration_update_effort(async_client, monkeypatch, wire, label):
+    if label == "persistent":
+        model = _make_upstream_model("gpt-5.1")
+        model = replace(
+            model,
+            supported_reasoning_levels=(
+                *model.supported_reasoning_levels,
+                ReasoningLevel(effort="persistent", description="Persistent"),
+            ),
+        )
+        await get_model_registry().update({"plus": [model], "pro": [model]})
     enable = await async_client.put(
         "/api/settings",
         json={
@@ -955,7 +966,7 @@ async def test_api_key_allows_and_forwards_configuration_update_effort(async_cli
 
     created = await async_client.post(
         "/api/api-keys/",
-        json={"name": "allowlist-forward-update-effort", "allowedReasoningEfforts": ["low", "high"]},
+        json={"name": "allowlist-forward-update-effort", "allowedReasoningEfforts": ["low", label]},
     )
     assert created.status_code == 200
     key = created.json()["key"]
@@ -966,13 +977,15 @@ async def test_api_key_allows_and_forwards_configuration_update_effort(async_cli
 
     async def fake_stream(payload, headers, access_token, account_id, base_url=None, raise_for_status=False, **_kw):
         seen["input"] = payload.input
+        seen["baseline"] = payload.reasoning.effort
+        seen["active"] = payload.routing_reasoning_effort
         yield 'data: {"type":"response.completed","response":{"id":"resp_forward_update"}}\n\n'
 
     monkeypatch.setattr(proxy_module, "core_stream_responses", fake_stream)
 
     request_input = [
         {"role": "user", "content": [{"type": "input_text", "text": "start"}]},
-        {"type": "configuration_update", "reasoning": {"effort": "high"}},
+        {"type": "configuration_update", "reasoning": {"effort": wire}},
     ]
     async with async_client.stream(
         "POST",
@@ -990,12 +1003,14 @@ async def test_api_key_allows_and_forwards_configuration_update_effort(async_cli
         _ = [line async for line in response.aiter_lines() if line]
 
     assert seen["input"] == request_input
+    assert seen["baseline"] == "low"
+    assert seen["active"] == wire
 
     async with SessionLocal() as session:
         result = await session.execute(select(RequestLog).order_by(RequestLog.requested_at.desc()))
         latest_log = result.scalars().first()
     assert latest_log is not None
-    assert latest_log.reasoning_effort == "high"
+    assert latest_log.reasoning_effort == label
 
 
 @pytest.mark.asyncio

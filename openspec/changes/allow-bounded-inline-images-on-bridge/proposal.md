@@ -1,5 +1,7 @@
 # Change: allow-bounded-inline-images-on-bridge
 
+> Fork update. [Negotiated upload limits](../reconcile-native-routing-after-merge/design.md) supersede the original 64 MiB upload cap and oversized image rejection below. The per-image budget controls bridge admission. See the [updated requirements](specs/responses-api-compat/spec.md).
+
 ## Why
 
 Every `/v1/responses` request carrying an `input_image` part bypasses the

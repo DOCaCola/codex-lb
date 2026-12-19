@@ -2185,9 +2185,7 @@ class _HTTPBridgeUpstreamEventsMixin:
                     error_code = "stream_incomplete"
             if error_code != "payload_too_large":
                 for request_state in pending_request_states:
-                    if getattr(request_state, "response_create_max_bytes_override", None) is not None and (
-                        _http_bridge_image_send_is_ambiguous(request_state)
-                    ):
+                    if _http_bridge_image_send_is_ambiguous(request_state):
                         request_state.error_message_override = (
                             _http_bridge_eventless_timeout_message(0, ambiguous_image_send=True)
                             if retire_detail == _HTTP_BRIDGE_MISSING_RESPONSE_CREATED_TIMEOUT_DETAIL

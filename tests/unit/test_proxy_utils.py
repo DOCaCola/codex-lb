@@ -7427,6 +7427,7 @@ def _make_proxy_settings(*, trace_channels: frozenset[str] = frozenset()) -> Sim
         compact_request_budget_seconds=75.0,
         transcription_request_budget_seconds=120.0,
         http_responses_session_bridge_gateway_safe_mode=False,
+        http_responses_session_bridge_inline_images_enabled=True,
         trace_channels=trace_channels,
         proxy_account_response_create_limit=4,
         proxy_account_stream_limit=8,
@@ -11286,8 +11287,11 @@ async def test_stream_responses_oversized_create_uses_http_before_ws_connect(mon
     assert session.ws_calls == []
 
 
-def test_request_text_hosted_screenshot_count_parses_only_named_screenshots():
-    from app.modules.proxy._service.response_create import _request_text_hosted_screenshot_count
+def test_request_text_hosted_screenshot_count_parses_only_named_screenshots(monkeypatch):
+    from app.modules.proxy._service.response_create import (
+        _enforce_response_create_size_limit,
+        _request_text_hosted_screenshot_count,
+    )
 
     screenshot_item = {
         "type": "computer_call_output",
@@ -11299,6 +11303,11 @@ def test_request_text_hosted_screenshot_count_parses_only_named_screenshots():
     assert _request_text_hosted_screenshot_count(json.dumps({"input": [{"role": "user", "content": "hi"}]})) == 0
     assert _request_text_hosted_screenshot_count('{"input": ["computer_screenshot" truncated') == 0
     assert _request_text_hosted_screenshot_count(json.dumps(["computer_screenshot"])) == 0
+    monkeypatch.setattr("app.modules.proxy._service.response_create.responses_body_limit_bytes", lambda: 100)
+    state = SimpleNamespace(request_text=json.dumps({"input": [screenshot_item, screenshot_item]}))
+    with pytest.raises(proxy_service.ProxyResponseError) as exc:
+        _enforce_response_create_size_limit(cast(Any, state))
+    assert "2 hosted computer screenshots" in exc.value.payload["error"]["message"]
 
 
 @pytest.mark.asyncio
@@ -59708,7 +59717,7 @@ async def test_submit_http_bridge_ambiguous_image_keeps_duplicate_warning_when_m
         request_text='{"type":"response.create","model":"gpt-5.5"}',
         operation_id="operation-ambiguous-image-durable",
         operation_registered=True,
-        response_create_max_bytes_override=64 * 1024 * 1024,
+        inline_image_request=True,
         response_create_attempt_count=1,
     )
     send_error = UpstreamWebSocketTransportError(

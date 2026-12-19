@@ -142,6 +142,11 @@ async def test_native_image_event_stream_error_status_is_buffered(unused_tcp_por
         await runner.cleanup()
 
 
+@pytest.mark.parametrize("invalid", ["", "a b", "a\nb", "a" * 257, "é"])
+def test_native_image_diagnostics_never_relay_malformed_headers(invalid):
+    assert proxy.native_image_diagnostics({"X-Codex-ImageGen-Request-ID": invalid, "Retry-After": "invalid"}) == {}
+
+
 @pytest.mark.asyncio
 async def test_native_image_body_limit_stops_reading(monkeypatch):
     monkeypatch.setattr(proxy, "_NATIVE_IMAGE_RESPONSE_MAX_BYTES", 8)

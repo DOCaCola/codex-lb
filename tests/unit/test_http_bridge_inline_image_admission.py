@@ -26,7 +26,6 @@ import app.core.clients.proxy_websocket as proxy_websocket_module
 import app.modules.proxy._service.support as proxy_support
 import app.modules.proxy.service as proxy_service
 from app.core.clients.native_egress import NativeWebSocketRequest
-from app.core.clients.proxy import ProxyResponseError
 from app.core.clients.proxy_websocket import connect_responses_websocket
 from app.core.config.settings import Settings
 from app.core.openai.requests import ResponsesRequest
@@ -164,25 +163,25 @@ def test_request_admission_requires_images() -> None:
     assert http_bridge_helpers._inline_input_image_request_admission(text_only).verdict == "unsupported"
 
 
-def test_runtime_config_maps_the_flag_with_fork_default_off(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_runtime_config_maps_the_inline_image_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CODEX_LB_HTTP_RESPONSES_SESSION_BRIDGE_INLINE_IMAGES_ENABLED", raising=False)
     dashboard_settings = DashboardSettings(
         http_responses_session_bridge_prompt_cache_idle_ttl_seconds=3600,
         http_responses_session_bridge_gateway_safe_mode=False,
     )
     default_config = http_bridge_helpers._http_bridge_runtime_config(dashboard_settings, Settings(_env_file=None))
-    assert default_config.inline_images_enabled is False
-    enabled_config = http_bridge_helpers._http_bridge_runtime_config(
+    assert default_config.inline_images_enabled is True
+    disabled_config = http_bridge_helpers._http_bridge_runtime_config(
         dashboard_settings,
-        Settings(_env_file=None, http_responses_session_bridge_inline_images_enabled=True),
+        Settings(_env_file=None, http_responses_session_bridge_inline_images_enabled=False),
     )
-    assert enabled_config.inline_images_enabled is True
+    assert disabled_config.inline_images_enabled is False
 
 
 @pytest.mark.parametrize(
     ("env_value", "expected"),
     [
-        pytest.param(None, False, id="unset_defaults_off"),
+        pytest.param(None, True, id="unset_defaults_on"),
         pytest.param("true", True, id="true"),
         pytest.param("1", True, id="one"),
         pytest.param("false", False, id="false_rollback"),
@@ -284,7 +283,7 @@ async def _run_bridge_or_retry(service: Any, payload: ResponsesRequest) -> list[
                     "output": [{"type": "input_image", "image_url": _OVER_BUDGET_IMAGE_URL}],
                 }
             ],
-            ("reject", None),
+            ("retry", "http"),
             id="oversize_nested_in_tool_output",
         ),
     ],
@@ -295,18 +294,6 @@ async def test_gate_routing_verdicts(monkeypatch, image_urls, extra_input, expec
         monkeypatch, runtime_config=_runtime_config(enabled=True, inline_images_enabled=True)
     )
     payload = _image_payload(*image_urls, extra_input=extra_input)
-    if expected[0] == "reject":
-        with pytest.raises(ProxyResponseError) as exc_info:
-            await _run_bridge_or_retry(service, payload)
-        assert exc_info.value.status_code == 400
-        error = exc_info.value.payload["error"]
-        assert error["code"] == "payload_too_large"
-        assert error["type"] == "invalid_request_error"
-        assert error["param"] == "input"
-        assert "5000001" in error["message"]
-        # Neither the raw path nor the bridge served the request.
-        assert calls == []
-        return
     output = await _run_bridge_or_retry(service, payload)
     assert output == ["data: retry\n\n"]
     assert calls == [expected]
@@ -351,23 +338,6 @@ async def test_gate_still_bypasses_for_image_generation(monkeypatch):
     output = await _run_bridge_or_retry(service, payload)
     assert output == ["data: retry\n\n"]
     assert calls == [("retry", None)]
-
-
-@pytest.mark.asyncio
-async def test_gate_over_frame_budget_is_explicitly_rejected(monkeypatch):
-    proxy_support.clear_upstream_websocket_transport_failure()
-    service, _calls = _make_service(
-        monkeypatch, runtime_config=_runtime_config(enabled=True, inline_images_enabled=True)
-    )
-    # Shrink the frame budget so an admitted-shape payload crosses it: the
-    # explicit frame-budget 400, never a size-driven bypass.
-    monkeypatch.setattr(http_bridge_helpers, "_HTTP_BRIDGE_IMAGE_REQUEST_MAX_FRAME_BYTES", 512)
-    with pytest.raises(ProxyResponseError) as exc_info:
-        await _run_bridge_or_retry(service, _image_payload(_SMALL_LEGAL_IMAGE_URL, _SMALL_LEGAL_IMAGE_URL))
-    assert exc_info.value.status_code == 400
-    error = exc_info.value.payload["error"]
-    assert error["code"] == "payload_too_large"
-    assert error["param"] == "input"
 
 
 # --- 64 MiB bridge receive envelope ---------------------------------------

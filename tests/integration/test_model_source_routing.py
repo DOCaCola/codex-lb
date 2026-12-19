@@ -15,12 +15,14 @@ from sqlalchemy import select
 
 from app.core.clients import http as http_module
 from app.core.clients.http import get_http_client
+from app.core.openai.models import CompactResponsePayload
 from app.core.utils.sse import parse_sse_data_json
 from app.core.utils.time import utcnow
 from app.db.models import ApiKeyUsageReservation, RequestLog
 from app.db.session import SessionLocal
 from app.modules.api_keys.repository import ApiKeysRepository
 from app.modules.api_keys.service import ApiKeyData, ApiKeysService, ApiKeyUsageReservationData
+from app.modules.proxy.service import ProxyService
 from tests.integration.model_source_helpers import (
     _AsgiStream,
     _create_model_source,
@@ -3585,6 +3587,46 @@ async def test_source_responses_preserves_effortless_provider_thinking_object(
         assert captured["reasoning"] == reasoning
     if enable_thinking:
         assert "enable_thinking" not in captured
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/backend-api/codex/responses/compact", "/v1/responses/compact"])
+@pytest.mark.parametrize("anchor", ["turn", "disabled", "file", "previous"])
+async def test_compact_source_cannot_claim_native_history(async_client, source_upstream, monkeypatch, path, anchor):
+    calls = []
+
+    async def foreign(request):
+        calls.append("foreign")
+        return web.json_response({})
+
+    model = "compact-source-collision"
+    source_id = await _create_model_source(
+        async_client, name=model, model=model, base_url=await source_upstream(foreign), supports_responses=True
+    )
+    if anchor == "disabled":
+        await _set_source_enabled(async_client, source_id, False)
+
+    async def native(self, payload, headers, **kwargs):
+        calls.append("native")
+        return CompactResponsePayload.model_validate({"object": "response.compaction", "output": []})
+
+    async def owner(self, **kwargs):
+        return "native-account"
+
+    monkeypatch.setattr(ProxyService, "compact_responses", native)
+    monkeypatch.setattr(ProxyService, "_resolve_compact_turn_state_owner", owner)
+    monkeypatch.setattr(ProxyService, "_resolve_websocket_previous_response_owner", owner)
+    headers = {}
+    body = {"model": model, "instructions": "summarize", "input": [{"role": "user", "content": "hello"}]}
+    if anchor == "file":
+        body["input"] = [{"role": "user", "content": [{"type": "input_file", "file_id": "file-native"}]}]
+    elif anchor == "previous":
+        body["previous_response_id"] = "resp_native"
+    else:
+        headers["x-codex-turn-state"] = "native-turn"
+    response = await async_client.post(path, headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    assert calls == ["native"]
 
 
 @pytest.mark.asyncio

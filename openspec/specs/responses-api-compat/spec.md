@@ -3263,8 +3263,9 @@ stream path. A request carries such an image when any of the following holds:
    message content, or tool-output content at any depth, in the current turn
    or in replayed history — has an `image_url` that is an external `http://`
    or `https://` URL, with the scheme matched case-insensitively;
-2. an `input_image` part of any form appears in the current turn;
-3. `tools` contains a built-in `image_generation` tool.
+2. inline image admission is disabled and the current turn contains an `input_image`;
+3. inline image admission is enabled and an image has an unsupported shape or exceeds the decoded bridge budget;
+4. `tools` contains a built-in `image_generation` tool.
 
 The current turn is the sequence of `input` items after the last model-output
 item. A model-output item is a message with `role = "assistant"` or an item
@@ -3278,8 +3279,8 @@ is the current turn.
 An `input_image` part whose `image_url` is an inline `data:` URL and which sits
 before the last model-output item — including one nested in a replayed
 `function_call_output`, `custom_tool_call_output`, or `apply_patch_call_output`
-— MUST NOT by itself cause the bypass. Such a request MUST remain eligible for
-the HTTP responses bridge under the ordinary bridge admission and the other
+— MUST NOT cause the bypass solely because it appears in history. A supported
+image within the budget MUST remain eligible for the bridge under ordinary admission and the other
 bypass gates (oversized payload, explicit HTTP upstream transport, recent
 upstream WebSocket failure), and the bridge MUST forward those historical
 inline images without stripping or rewriting them.
@@ -3296,9 +3297,10 @@ error semantics of current-turn images. The bridge MUST NOT hold a request
 whose current turn carries an image waiting for `response.created` when
 upstream rejects an invalid inline image payload.
 
-This bridge bypass MUST NOT by itself pin the upstream stream transport. The
-upstream transport for a bypassed image request MUST be resolved by the ordinary
-upstream-transport precedence.
+The image bypass alone MUST NOT pin the upstream stream transport. Requests
+over the decoded bridge budget with inline image admission enabled MUST use
+HTTP when portable and fail before sending if they depend on a WS-only
+anchor. Other bypassed requests follow ordinary transport precedence.
 
 #### Scenario: Replayed inline image in a historical tool output stays on the bridge
 
@@ -3320,7 +3322,7 @@ upstream-transport precedence.
 
 #### Scenario: Nested input_image bypasses bridge
 
-- **GIVEN** the HTTP responses bridge is enabled
+- **GIVEN** the HTTP responses bridge is enabled and inline image admission is disabled
 - **WHEN** a Responses request's current turn contains a nested content part
   with `type = "input_image"` — a user message with an inline `data:` image, or
   a `function_call_output` after the last `function_call` whose output holds an
@@ -3358,7 +3360,7 @@ upstream-transport precedence.
 
 #### Scenario: Image bypass does not pin the upstream transport
 
-- **GIVEN** the HTTP responses bridge is enabled
+- **GIVEN** the HTTP responses bridge is enabled and inline image admission is disabled
 - **AND** `upstream_stream_transport` is `"auto"`
 - **WHEN** a Responses request carrying an inline `data:` image below the
   WebSocket frame budget bypasses the bridge
@@ -11296,8 +11298,10 @@ When a Responses stream has observed and delivered a terminal event (`response.c
 
 When an authenticated API key has a non-null
 `allowedReasoningEfforts` policy, the proxy MUST derive the client-selected
-effort from an explicit `reasoning.effort` or a supported model alias before
-performing wire-level normalization. Policy values remain exact client-plane
+effort from an explicit `reasoning.effort` or a supported model alias and check
+each explicit effort in configuration updates before wire-level normalization.
+The model's advertised Persistent capability determines whether `disabled`
+denotes Persistent for policy checks. Policy values remain exact client-plane
 choices: `xhigh` does not authorize `high`, and `ultra` does not authorize
 `max`, even where their downstream wire forms coincide. If the client-selected
 effort is not in the policy, the
@@ -14016,3 +14020,19 @@ Before a socket exists, the dial limit that decides whether an account's upstrea
 - **WHEN** the socket dialed for a first create frame above the default budget announces no limit
 - **THEN** the proxy sends that turn over upstream HTTP
 - **AND** later frames on the connection are measured against the default create budget
+
+### Requirement: Policy and routing distinguish effort history from active effort
+
+The proxy SHALL authorize every explicit effort update using the operator name for the requested model. Only models offering Persistent map wire `disabled` to Persistent. Account selection and compaction compatibility SHALL consider the last nonblank update before the baseline. Native history SHALL remain unchanged.
+
+#### Scenario: Switching back to high
+- **WHEN** a key allowing high and Persistent replays disabled then high on a Persistent model
+- **THEN** both updates pass and the active effort is high
+
+### Requirement: Screenshot transport selection precedes dispatch
+
+The HTTP Responses bridge SHALL send eligible screenshots within the final serialized socket budget. Valid requests over the image admission or upload budget MUST use HTTP before dispatch if portable. WS-only state MUST fail explicitly when no safe transport exists. Ambiguous sends MUST NOT be retried on HTTP.
+
+#### Scenario: New screenshot exceeds the bridge budget
+- **WHEN** an unanchored portable request exceeds the bridge budget within the ingress limit
+- **THEN** one HTTP send preserves the full history and images

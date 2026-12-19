@@ -1538,7 +1538,6 @@ class _HTTPBridgeRequestSubmitMixin:
         client_ip: str | None = None,
         enforce_openai_sdk_contract: bool = True,
         preserve_responses_lite_client_metadata: bool = False,
-        response_create_max_bytes: int | None = None,
     ) -> tuple[_WebSocketRequestState, str]:
         # One dump feeds client-metadata derivation, the frame and the usage
         # budget; ``to_payload`` is deterministic so sharing it is exact.
@@ -1561,7 +1560,6 @@ class _HTTPBridgeRequestSubmitMixin:
             request_log_id=request_id or get_request_id() or ensure_request_id(None),
             enforce_openai_sdk_contract=enforce_openai_sdk_contract,
             upstream_payload_base=base_payload,
-            response_create_max_bytes=response_create_max_bytes,
         )
         (
             request_state.useragent,
@@ -1589,7 +1587,6 @@ class _HTTPBridgeRequestSubmitMixin:
         upstream_payload_base: JsonObject | None = None,
         input_fingerprints: _InputFingerprints | None = None,
         serialize_by_item: bool = False,
-        response_create_max_bytes: int | None = None,
     ) -> tuple[_WebSocketRequestState, str]:
         """Build the request state and its upstream body.
 
@@ -1672,7 +1669,9 @@ class _HTTPBridgeRequestSubmitMixin:
             ),
             service_tier=forwarded_service_tier,
             reasoning_effort=client_reasoning_effort_for_log(payload),
-            pre_normalization_reasoning_effort=payload._codex_lb_pre_normalization_reasoning_effort,
+            pre_normalization_reasoning_effort=(
+                payload._codex_lb_configuration_update_effort or payload._codex_lb_pre_normalization_reasoning_effort
+            ),
             api_key_reservation=api_key_reservation,
             started_at=clock_for(self).monotonic(),
             thread_affinity_last_touch_at=clock_for(self).monotonic(),
@@ -1713,7 +1712,6 @@ class _HTTPBridgeRequestSubmitMixin:
             request_kind=request_kind,
             connection_request_kind=connection_request_kind,
             generate_false_prewarm=generate_false_prewarm,
-            response_create_max_bytes_override=response_create_max_bytes,
         )
         if deduped_replayed_input_count is not None:
             request_state.input_item_count = deduped_replayed_input_count

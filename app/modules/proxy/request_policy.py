@@ -511,9 +511,9 @@ def apply_api_key_enforcement(
     reasoning_registry = registry or get_model_registry()
     # Policy names the effort as operators do (wire ``disabled`` is Persistent);
     # the payload and the recorded client effort keep the wire value.
-    operator_effort = operator_reasoning_effort(
-        reasoning_registry.get_models_with_fallback().get(payload.model), client_reasoning_effort
-    )
+    policy_model = reasoning_registry.get_models_with_fallback().get(payload.model)
+    operator_effort = operator_reasoning_effort(policy_model, client_reasoning_effort)
+    operator_updates = [operator_reasoning_effort(policy_model, effort) for effort in update_efforts]
     _apply_compaction_route(payload, api_key, compaction_routes, registry=reasoning_registry)
 
     if api_key is None:
@@ -526,7 +526,7 @@ def apply_api_key_enforcement(
         enforced_effort = api_key.enforced_reasoning_effort.strip().lower()
         # Update items stay verbatim on the wire, so an item that selects a
         # different effort would still apply upstream after enforcement.
-        conflicting_effort = next((effort for effort in update_efforts if effort != enforced_effort), None)
+        conflicting_effort = next((effort for effort in operator_updates if effort != enforced_effort), None)
         if conflicting_effort is not None:
             logger.info(
                 "api_key_reasoning_conflicts_with_update request_id=%s key_id=%s update_effort=%s enforced_effort=%s",
@@ -560,7 +560,7 @@ def apply_api_key_enforcement(
             )
 
     _materialize_provider_reasoning_effort(payload, provider_reasoning_effort)
-    for effort in update_efforts:
+    for effort in operator_updates:
         validate_reasoning_effort_access(api_key, effort)
     if client_reasoning_effort is not None:
         validate_reasoning_effort_access(api_key, operator_effort)
@@ -628,10 +628,11 @@ def _apply_compaction_route(
     effort = route.reasoning_effort if api_key is None or api_key.enforced_reasoning_effort is None else None
     models = registry.get_models_with_fallback()
     if (
-        effort is None
-        and (api_key is None or api_key.enforced_reasoning_effort is None)
-        and payload.reasoning is not None
-        and operator_reasoning_effort(models.get(route.slug), payload.reasoning.effort) == PERSISTENT_EFFORT
+        (
+            payload._codex_lb_configuration_update_effort is not None
+            or (effort is None and (api_key is None or api_key.enforced_reasoning_effort is None))
+        )
+        and operator_reasoning_effort(models.get(route.slug), payload.routing_reasoning_effort) == PERSISTENT_EFFORT
         and not model_offers_persistent(models.get(route.compaction_model))
     ):
         # The compaction model would receive Persistent's wire effort without offering the mode.

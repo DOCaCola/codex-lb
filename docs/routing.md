@@ -91,41 +91,31 @@ results, or an assistant response followed by new user input. A first request
 containing only a user message remains HTTP. Native Codex HTTP callers follow
 this policy too; their User-Agent alone does not indicate a WebSocket failure.
 
-Real recent upstream WS failures temporarily keep requests on HTTP (the existing
-60-second cooldown). Explicit HTTP policy also bypasses the bridge. This fork
-ships `CODEX_LB_HTTP_RESPONSES_SESSION_BRIDGE_INLINE_IMAGES_ENABLED=false`, so
-image requests take the blanket image bypass described below unless an operator
-enables the switch. With it enabled, bounded
-inline images do not bypass: an all-inline JPEG/PNG/WebP `input_image` within the
-decoded budget rides the bridge together with its history, preserving image
-bytes and prompt-cache identity. External `http(s)` image URLs anywhere in the
-input (at any depth, with case-insensitive schemes), unsupported inline image
-media/shapes, oversized non-inline payloads, and `image_generation` tools still
-bypass the bridge. When
-`CODEX_LB_HTTP_RESPONSES_SESSION_BRIDGE_INLINE_IMAGES_ENABLED=false` disables
-inline-image admission, current-turn images bypass the bridge while replayed
-inline `data:` images from earlier turns (before the last assistant-role message
-or model-output item: `reasoning`, `function_call`, `file_search_call`,
-`custom_tool_call`, `apply_patch_call`, `tool_search_call`, `web_search_call`,
-`mcp_call`, `local_shell_call`, `image_generation_call`, `computer_call`, or
-`code_interpreter_call`) remain bridge-eligible and are forwarded unchanged
-below the size budget. Bypassing the bridge does not force upstream
-HTTP: an `input_image` request keeps upstream HTTP only when its payload exceeds
-the WebSocket frame budget or still carries an external image URL, and otherwise
-follows the ordinary transport precedence. Oversize is not a bypass but a
-terminal failure: a shape-valid image over the decoded budget (5,000,000 bytes
-inclusive; 5,000,001 is rejected, as is an encoded segment longer than 6,666,668
-characters) fails before the send with HTTP400 `payload_too_large`
-(`param=input`). When upstream closes an active connection with 1009, the
-outcome depends on dispatch state: for a single pending, unacknowledged
-attributable dispatch, the bridge ends the request the same way (`payload_too_large`,
-HTTP400); after acknowledgement or with multiple pending requests, it ends with
-`stream_incomplete` instead. In both 1009 outcomes, automatic replay and
-account rotation are suppressed. The complete serialized frame, installation
-metadata included, is measured against 67,108,864 bytes (64 MiB). Setting
-`CODEX_LB_HTTP_RESPONSES_SESSION_BRIDGE_INLINE_IMAGES_ENABLED=false` restores
-the previous blanket image bypass. Source-routed Chat requests keep their
-source.
+Recent upstream WebSocket failures keep requests on HTTP for 60 seconds.
+An explicit HTTP policy also bypasses the bridge. Source-routed Chat requests
+keep their source.
+
+By default, the bridge accepts inline JPEG, PNG and WebP screenshots up to
+5,000,000 decoded bytes each, preserving their bytes and history. A larger
+image goes directly to HTTP when the full request is portable. A continuation
+requiring a WebSocket-only response ID must resend full history. External
+image URLs, unsupported image shapes and `image_generation` tools still
+bypass the bridge. Uploaded image references remain subject to validation.
+Setting `CODEX_LB_HTTP_RESPONSES_SESSION_BRIDGE_INLINE_IMAGES_ENABLED=false`
+bypasses the bridge for current-turn images. Earlier inline images before the
+last assistant message or model output can still travel with replayed history.
+
+For admitted screenshots the transport checks the serialized `response.create`
+including final metadata against the WebSocket upload limit, with a 15 MiB
+default when unknown. It rechecks the connected socket before sending. If the
+request exceeds that limit, the proxy can send it once over HTTP when history
+is portable. Ingress and expanded HTTP body limits still apply. The 64 MiB
+Python bridge receive limit is independent of upload size.
+
+A peer close with code 1009 after dispatch never causes automatic replay or
+account rotation. One attributable request without acknowledgement gets
+`payload_too_large` (HTTP 400 before commitment). An acknowledged or ambiguous
+request ends with `stream_incomplete`.
 
 Clients resending full history need not retain response headers to reuse a
 connection. Inferred locality uses complete initial user input and instructions,

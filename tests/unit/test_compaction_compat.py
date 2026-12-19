@@ -297,6 +297,20 @@ def test_source_compaction_overrides_cannot_replace_history_or_enable_truncation
     assert wire["reasoning"] == {"effort": "high"}
 
 
+def test_source_compaction_rejects_file_handles_in_materialized_history() -> None:
+    compact = ResponsesCompactRequest.model_validate(
+        {
+            "model": "source",
+            "instructions": "summarize",
+            "input": [{"role": "user", "content": [{"type": "input_file", "file_id": "file-owner"}]}],
+        }
+    )
+    with pytest.raises(ClientPayloadError) as error:
+        build_source_compaction_request(compact, keep_tool_declarations=True)
+    assert error.value.code == "compaction_history_unavailable"
+    assert error.value.param == "input"
+
+
 @pytest.mark.parametrize("handle", ["previous_response_id", "conversation"])
 def test_source_compaction_requires_materialized_history(handle: str) -> None:
     compact = ResponsesCompactRequest.model_validate(
