@@ -76,6 +76,7 @@ const EXPECTED_ENDPOINTS = [
 	"GET /api/quota-reset-announcements",
 	"PUT /api/quota-reset-announcements/current",
 	"DELETE /api/quota-reset-announcements/current",
+	"GET /api/quota-reset-events",
 	// oauth
 	"POST /api/oauth/start",
 	"GET /api/oauth/status",
@@ -149,6 +150,8 @@ const EXPECTED_ENDPOINTS = [
 	"DELETE /api/settings/model-display-names/:slug*",
 	"GET /api/settings/quota-reset-webhook",
 	"GET /api/settings/quota-reset-webhook/destination",
+	"GET /api/settings/quota-reset-feeds",
+	"PUT /api/settings/quota-reset-feeds/:provider",
 	"GET /api/sticky-sessions",
 	"POST /api/sticky-sessions/delete",
 	"POST /api/sticky-sessions/delete-filtered",

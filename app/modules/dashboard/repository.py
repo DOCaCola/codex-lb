@@ -33,7 +33,7 @@ from app.modules.claude.repository import ClaudeRepository
 from app.modules.claude.schemas import CLAUDE_KIND, QuotaProvenance
 from app.modules.dashboard.weekly_pace import PendingAnnouncedReset
 from app.modules.limit_warmup.repository import LimitWarmupRepository
-from app.modules.quota_reset_announcements.repository import open_announcement
+from app.modules.quota_reset_announcements.repository import open_announcements
 from app.modules.request_logs.repository import RequestLogsRepository
 from app.modules.settings.repository import SettingsRepository
 from app.modules.usage.repository import (
@@ -112,11 +112,15 @@ class DashboardRepository:
         return await self._accounts_repo.list_accounts()
 
     async def pending_announced_reset(self, now: datetime) -> PendingAnnouncedReset | None:
-        """The announced Codex reset while its time lies ahead. Once it passes, projections use live data."""
-        status = await open_announcement(self._session, now=now)
-        if status is None or status.announcement.resets_at <= now:
-            return None
-        return PendingAnnouncedReset(at=status.announcement.resets_at, reset_account_ids=status.reset_account_ids)
+        """The next announced Codex reset whose time lies ahead.
+
+        Without a time, or once it passes, projections use live data.
+        """
+        for status in await open_announcements(self._session, now=now):
+            resets_at = status.announcement.resets_at
+            if resets_at is not None and resets_at > now:
+                return PendingAnnouncedReset(at=resets_at, reset_account_ids=status.reset_account_ids)
+        return None
 
     async def list_claude_accounts(self) -> list[ClaudeAccount]:
         return await self._claude_repo.list_accounts()

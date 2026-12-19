@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { ProviderLogo } from "@/components/brand/provider-account-name";
 import { ChartToggle } from "@/components/chart-toggle";
 import type { ProviderSummary } from "@/features/accounts/provider-summary";
+import type { QuotaResetAnnouncement } from "@/features/accounts/quota-reset-announcements";
 import type { AntigravityAccount } from "@/features/antigravity/api";
 import { FAMILY_LABELS } from "@/features/antigravity/display-values";
 import type { KeyColors } from "@/features/apis/key-summary";
@@ -41,6 +42,8 @@ export type QuotaSectionProps = {
   /** Chart colours by model-source account ID (Claude and Antigravity). */
   modelSourceColors: ReadonlyMap<string, string>;
   keyColors: KeyColors;
+  /** The announced Codex reset still waiting for accounts. */
+  announcement: QuotaResetAnnouncement | null;
 };
 
 type Translate = ReturnType<typeof useTranslation>["t"];
@@ -94,6 +97,7 @@ export function QuotaSection({
   summaries,
   modelSourceColors,
   keyColors,
+  announcement,
 }: QuotaSectionProps) {
   const { t } = useTranslation();
   const preferredProvider = useDashboardPreferencesStore((s) => s.quotaProvider);
@@ -204,7 +208,11 @@ export function QuotaSection({
                 rows={codexRows}
                 notes={[]}
               />
-              <WeeklyCreditsPaceCard pace={view.weeklyCreditPace} subtitle={t("dashboard.weeklyPace.subtitleCodex")} />
+              <WeeklyCreditsPaceCard
+                pace={view.weeklyCreditPace}
+                subtitle={t("dashboard.weeklyPace.subtitleCodex")}
+                announcement={announcement}
+              />
               <TopConsumersCard provider="codex" consumers={view.topConsumers.codex} keyColors={keyColors} />
             </>
           ) : provider === "claude" ? (

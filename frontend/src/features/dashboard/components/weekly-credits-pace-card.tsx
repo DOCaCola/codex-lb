@@ -1,7 +1,8 @@
-import { Gauge } from "lucide-react";
-import { Fragment } from "react";
+import { Check, Gauge, Megaphone } from "lucide-react";
+import { Fragment, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { announcementPhase, type QuotaResetAnnouncement } from "@/features/accounts/quota-reset-announcements";
 import {
   formatUnitAmount,
   formatUnitValue,
@@ -10,7 +11,7 @@ import {
 } from "@/features/dashboard/utils";
 import { useDateDisplayFormatStore } from "@/hooks/use-date-format";
 import { cn } from "@/lib/utils";
-import { formatCompactNumber, formatDateTimeInline } from "@/utils/formatters";
+import { formatCompactNumber, formatDateTimeInline, formatWeekdayTime } from "@/utils/formatters";
 
 /** One independently limited pool shown under the main pace, e.g. an Antigravity model family. */
 export type PaceBreakdownRow = {
@@ -25,6 +26,8 @@ export type WeeklyCreditsPaceCardProps = {
   pace: WeeklyCreditPace | null;
   subtitle: string;
   breakdown?: PaceBreakdownRow[];
+  /** The announced reset the pool's accounts are waiting for. */
+  announcement?: QuotaResetAnnouncement | null;
 };
 
 function formatPercent(value: number): string {
@@ -137,6 +140,46 @@ const VERDICT_MARKER_CLASSES: Record<WeeklyCreditRunwayStatus, string> = {
 const TIMELINE_MIN_HORIZON_HOURS = 48;
 /** An account's own reset this close before the announced one does not count as an earlier relief. */
 const ANNOUNCED_RELIEF_SLACK_HOURS = 5 / 60;
+
+/** The announced reset beside the verdict: its time, or how far its rollout is. */
+function AnnouncementChip({ announcement }: { announcement: QuotaResetAnnouncement }) {
+  const { t } = useTranslation();
+  const dateDisplayFormat = useDateDisplayFormatStore((state) => state.dateDisplayFormat);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  const phase = announcementPhase(announcement, now);
+  const progress = { reset: announcement.accountsReset, total: announcement.accountsTotal };
+  const label =
+    phase === "upcoming" && announcement.resetsAt !== null
+      ? "~" + formatWeekdayTime(Date.parse(announcement.resetsAt), dateDisplayFormat)
+      : phase === "rolling"
+        ? t("dashboard.weeklyPace.announced.rolling", progress)
+        : phase === "confirmed"
+          ? t("dashboard.weeklyPace.announced.confirmed", progress)
+          : t(phase === "overdue" ? "dashboard.weeklyPace.announced.overdue" : "dashboard.weeklyPace.announced.open");
+  const Icon = phase === "confirmed" ? Check : Megaphone;
+  return (
+    <span
+      data-testid="weekly-pace-announcement"
+      data-announced={phase}
+      title={[t("dashboard.announcedReset.title"), announcement.comment].filter(Boolean).join(" · ")}
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums",
+        phase === "overdue"
+          ? "bg-amber-500/15 text-amber-700 dark:text-amber-400"
+          : phase === "confirmed"
+            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+            : "bg-primary/10 text-primary",
+      )}
+    >
+      <Icon aria-hidden="true" className="size-3" />
+      {label}
+    </span>
+  );
+}
 
 type RunwayTick = {
   leftPercent: number;
@@ -329,6 +372,7 @@ function RunwayWeeklyCreditsPaceCard({
   pace,
   subtitle,
   breakdown,
+  announcement,
   runwayStatus,
   headroomPercent,
   headroomCredits,
@@ -336,6 +380,7 @@ function RunwayWeeklyCreditsPaceCard({
   pace: WeeklyCreditPace;
   subtitle: string;
   breakdown: PaceBreakdownRow[] | undefined;
+  announcement: QuotaResetAnnouncement | null;
   runwayStatus: WeeklyCreditRunwayStatus;
   headroomPercent: number;
   headroomCredits: number;
@@ -389,15 +434,18 @@ function RunwayWeeklyCreditsPaceCard({
           <h3 className="text-sm font-semibold">{t("dashboard.weeklyPace.title")}</h3>
           <p className="mt-0.5 text-xs text-muted-foreground">{subtitle}</p>
         </div>
-        <span
-          data-testid="weekly-runway-verdict"
-          className={cn(
-            "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[11px] font-medium",
-            VERDICT_BADGE_CLASSES[runwayStatus],
-          )}
-        >
-          {t(VERDICT_LABEL_KEYS[runwayStatus])}
-        </span>
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+          {announcement ? <AnnouncementChip announcement={announcement} /> : null}
+          <span
+            data-testid="weekly-runway-verdict"
+            className={cn(
+              "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[11px] font-medium",
+              VERDICT_BADGE_CLASSES[runwayStatus],
+            )}
+          >
+            {t(VERDICT_LABEL_KEYS[runwayStatus])}
+          </span>
+        </div>
       </div>
 
       <div className="space-y-4">
@@ -622,7 +670,7 @@ function LegacyWeeklyCreditsPaceCard({
   );
 }
 
-export function WeeklyCreditsPaceCard({ pace, subtitle, breakdown }: WeeklyCreditsPaceCardProps) {
+export function WeeklyCreditsPaceCard({ pace, subtitle, breakdown, announcement = null }: WeeklyCreditsPaceCardProps) {
   if (!pace) {
     return null;
   }
@@ -635,6 +683,7 @@ export function WeeklyCreditsPaceCard({ pace, subtitle, breakdown }: WeeklyCredi
         pace={pace}
         subtitle={subtitle}
         breakdown={breakdown}
+        announcement={announcement}
         runwayStatus={pace.runwayStatus}
         headroomPercent={pace.headroomPercent}
         headroomCredits={pace.headroomCredits}

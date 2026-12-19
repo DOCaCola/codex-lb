@@ -18,6 +18,7 @@ import {
   noticeClass,
   toneDotClass,
   noticeHeadline,
+  type AnnouncedLimitReset,
   type LimitSummary,
   type ProviderNotice,
   type ProviderSummary,
@@ -139,29 +140,47 @@ function LimitMeta({ limit }: { limit: LimitSummary }) {
   const dateDisplayFormat = useDateDisplayFormatStore((s) => s.dateDisplayFormat);
   const announced = limit.announced;
   // While the announced reset is ahead it is the limit's next reset, marked as an estimate.
-  const ahead = announced !== null && !announced.passed;
-  const countdown = formatResetCountdown(ahead ? announced.at : limit.resetAt);
+  const ahead = announced?.state === "ahead";
+  // Once the reset is rolling out or confirmed, the account's own countdown no longer says when it resets.
+  const imminent = announced?.state === "rolling" || announced?.state === "confirmed";
+  const countdown = imminent
+    ? t("dashboard.accounts.announcedReset.anyMoment")
+    : formatResetCountdown(ahead ? announced.at : limit.resetAt);
   const text = [countdown ?? limit.caption, limit.stale ? t("dashboard.accounts.stale") : null].filter(Boolean).join(" · ");
+  const own = limit.resetAt ? formatQuotaResetLabel(limit.resetAt) : null;
+  const announcedTitle = (reset: AnnouncedLimitReset): string => {
+    switch (reset.state) {
+      case "ahead":
+        return own ? t("dashboard.accounts.announcedReset.ahead", { own }) : t("dashboard.accounts.announcedReset.aheadOnly");
+      case "open":
+        return own ? t("dashboard.accounts.announcedReset.open", { own }) : t("dashboard.accounts.announcedReset.openOnly");
+      case "passed":
+        return t("dashboard.accounts.announcedReset.passed", { time: formatShortTime(Date.parse(reset.at), dateDisplayFormat) });
+      case "rolling":
+        return own ? t("dashboard.accounts.announcedReset.rolling", { own }) : t("dashboard.accounts.announcedReset.rollingOnly");
+      case "confirmed":
+        return t("dashboard.accounts.announcedReset.confirmed", { time: formatShortTime(Date.parse(reset.at), dateDisplayFormat) });
+    }
+  };
   const title =
     announced === null
       ? limit.resetAt
         ? t("dashboard.remaining.resetsAt", { time: formatDateTimeInline(limit.resetAt, dateDisplayFormat) })
         : undefined
-      : announced.passed
-        ? t("dashboard.accounts.announcedReset.passed", { time: formatShortTime(Date.parse(announced.at), dateDisplayFormat) })
-        : limit.resetAt
-          ? t("dashboard.accounts.announcedReset.ahead", { own: formatQuotaResetLabel(limit.resetAt) })
-          : t("dashboard.accounts.announcedReset.aheadOnly");
+      : announcedTitle(announced);
   return (
     <span
       className="truncate text-right text-[11.5px] whitespace-nowrap text-muted-foreground tabular-nums"
       title={title}
-      data-announced={announced === null ? undefined : announced.passed ? "passed" : "ahead"}
+      data-announced={announced?.state}
     >
       {announced !== null ? (
         <Megaphone
           aria-hidden="true"
-          className={cn("mr-1 inline size-3 -translate-y-px", announced.passed ? "text-amber-600 dark:text-amber-400" : "text-primary")}
+          className={cn(
+            "mr-1 inline size-3 -translate-y-px",
+            announced.state === "passed" ? "text-amber-600 dark:text-amber-400" : "text-primary",
+          )}
         />
       ) : null}
       {ahead ? "~" : null}

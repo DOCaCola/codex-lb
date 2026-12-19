@@ -101,17 +101,19 @@ function CustomTooltip({ active, payload, label, series, percentage }: ChartTool
 
 const CHART_MARGIN = { top: 4, right: 8, bottom: 0, left: 0 } as const;
 
+/** A moment marked with a vertical line, for example a quota reset. */
+export type ChartMarker = { time: number; color: string };
+
 export type AccountTrendChartProps = {
   primary: UsageTrendPoint[];
   secondary: UsageTrendPoint[];
   secondaryScheduled?: UsageTrendPoint[];
   monthly?: boolean;
-  /** Times (epoch milliseconds) marked with a vertical line, for example an observed announced reset. */
-  markers?: number[];
+  markers?: ChartMarker[];
 };
 
 const EMPTY_TREND_POINTS: UsageTrendPoint[] = [];
-const NO_MARKERS: number[] = [];
+const NO_MARKERS: ChartMarker[] = [];
 
 /** Plot merged account quota observations and any scheduled quota values. */
 export function AccountTrendChart({
@@ -132,7 +134,7 @@ export function AccountTrendChart({
 export function AccountSeriesChart({ series, percentage = true, markers = NO_MARKERS }: {
   series: AccountChartSeries[];
   percentage?: boolean;
-  markers?: number[];
+  markers?: ChartMarker[];
 }) {
   const { t } = useTranslation();
   const chartColors = useChartColors();
@@ -184,8 +186,8 @@ export function AccountSeriesChart({ series, percentage = true, markers = NO_MAR
           content={<CustomTooltip series={series} percentage={percentage} />}
           cursor={{ stroke: "hsl(var(--border))", strokeWidth: 1 }}
         />
-        {markers.map((time) => (
-          <ReferenceLine key={time} x={time} stroke="var(--primary)" strokeWidth={1.25} strokeDasharray="4 3" />
+        {markers.map((marker) => (
+          <ReferenceLine key={marker.time} x={marker.time} stroke={marker.color} strokeWidth={1.25} strokeDasharray="4 3" />
         ))}
         {series.filter((s) => s.points.length > 0).map((s, i) => s.dashed ? (
           <Line key={s.key} type="linear" dataKey={s.key}

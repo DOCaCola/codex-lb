@@ -12,7 +12,7 @@ import {
   type UpcomingSources,
 } from "@/features/dashboard/upcoming-events";
 import type { WeeklyCreditPace } from "@/features/dashboard/utils";
-import { createAccountSummary } from "@/test/mocks/factories";
+import { createAccountSummary, createQuotaResetAnnouncement } from "@/test/mocks/factories";
 
 const NOW = Date.parse("2026-11-07T12:15:00Z");
 const inHours = (hours: number) => new Date(NOW + hours * 3_600_000).toISOString();
@@ -73,12 +73,11 @@ function build(sources: Partial<UpcomingSources>) {
 const codexPool = (overrides: Partial<WeeklyCreditPace>): UpcomingPool => ({ provider: "codex", family: null, pace: pace(overrides) });
 
 /** An announced reset; the listed accounts have already reset. */
-function announced(resetsAt: string, resetAccountIds: string[] = []): QuotaResetAnnouncement {
-  return {
-    id: "announcement-1",
+function announced(resetsAt: string | null, resetAccountIds: string[] = []): QuotaResetAnnouncement {
+  return createQuotaResetAnnouncement({
     resetsAt,
+    announcedAt: inHours(-40),
     comment: "Limits reset for everyone",
-    url: null,
     state: resetAccountIds.length > 0 ? "rolling" : "upcoming",
     accountsTotal: 4,
     accountsReset: resetAccountIds.length,
@@ -88,7 +87,7 @@ function announced(resetsAt: string, resetAccountIds: string[] = []): QuotaReset
       windowMinutes: 10_080,
       observedAt: inHours(-0.5),
     })),
-  };
+  });
 }
 
 /** An active Codex account whose 5h window is nearly used up and refills after the given hours. */
@@ -144,6 +143,39 @@ describe("buildUpcomingEvents", () => {
 
   it("leaves out an announced reset beyond the horizon", () => {
     expect(build({ announcement: announced(inHours(30)) })).toEqual([]);
+  });
+
+  it("keeps a reset announced without a time at the time of its post, with every account's own rows", () => {
+    const late = lowFiveHour("late", 9);
+
+    const events = build({ summaries: [late], announcement: announced(null) });
+
+    expect(events.map((row) => row.kind)).toEqual(["announcedReset", "refill"]);
+    expect(events[0]).toMatchObject({ at: Date.parse(inHours(-40)), amount: null });
+    expect(isEstimate(events[0], NOW)).toBe(false);
+  });
+
+  it("moves a confirmed reset to its confirmation and counts what the waiting accounts still get back", () => {
+    const waiting = codex("waiting", { resetAtSecondary: inHours(50) });
+    const done = codex("done", { resetAtSecondary: inHours(167) });
+    const announcement = { ...announced(inHours(-3), ["done"]), confirmedAt: inHours(-2) };
+
+    const events = build({
+      summaries: [waiting, done],
+      announcement,
+      pools: [
+        codexPool({
+          resetEvents: [
+            { at: inHours(50), creditsReturned: 12_000 },
+            { at: inHours(167), creditsReturned: 900 },
+          ],
+        }),
+      ],
+      horizonMs: UPCOMING_HORIZON_MS["7d"],
+    });
+
+    const row = events.find((event) => event.kind === "announcedReset");
+    expect(row).toMatchObject({ at: Date.parse(inHours(-2)), amount: { value: 12_000, unit: "credits" }, poolPercent: null });
   });
 
   it("gives a limited account's return the credits its weekly reset returns", () => {

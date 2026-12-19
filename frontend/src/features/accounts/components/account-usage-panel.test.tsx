@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AccountUsagePanel } from "@/features/accounts/components/account-usage-panel";
 import { useDateDisplayFormatStore } from "@/hooks/use-date-format";
-import { createAccountSummary, createAccountTrends } from "@/test/mocks/factories";
+import { createAccountSummary, createAccountTrends, createQuotaResetEvent } from "@/test/mocks/factories";
 import { formatDateTimeInline } from "@/utils/formatters";
 
 describe("AccountUsagePanel", () => {
@@ -263,7 +263,7 @@ describe("AccountUsagePanel", () => {
     expect(screen.queryByText("Announced reset")).not.toBeInTheDocument();
   });
 
-  it("marks an announced reset observed within the trend's range", () => {
+  it("marks the resets within the trend's range by kind, without regular 5h refills", () => {
     const account = createAccountSummary();
     const trends = createAccountTrends(account.accountId, {
       secondary: [
@@ -272,32 +272,20 @@ describe("AccountUsagePanel", () => {
       ],
       primary: [],
     });
-    const announcement = {
-      id: "inside",
-      resetsAt: "2026-01-02T18:00:00Z",
-      comment: "Limits reset for everyone",
-      url: "https://example.com/status/1",
-      state: "closed" as const,
-      accountsTotal: 1,
-      accountsReset: 1,
-      observations: [],
-    };
 
     render(
       <AccountUsagePanel
         account={account}
         trends={trends}
-        announcedResets={[
-          { announcement, observedAt: "2026-01-02T18:20:00Z" },
-          { announcement: { ...announcement, id: "before", comment: "Older reset" }, observedAt: "2025-12-20T18:20:00Z" },
+        resetEvents={[
+          createQuotaResetEvent({ id: "announced", kind: "announced", announcementId: "a", observedAt: "2026-01-02T18:20:00Z" }),
+          createQuotaResetEvent({ id: "refill", window: "primary", windowMinutes: 300, observedAt: "2026-01-02T10:00:00Z" }),
+          createQuotaResetEvent({ id: "before", kind: "unexpected", observedAt: "2025-12-20T18:20:00Z" }),
         ]}
       />,
     );
 
-    expect(screen.getByText("Announced reset")).toBeInTheDocument();
-    const marker = screen.getByTestId("announced-reset-marker");
-    expect(marker).toHaveTextContent(/^Announced reset observed .+ · Limits reset for everyone · example\.com$/);
-    expect(screen.queryByText("Older reset")).not.toBeInTheDocument();
+    expect(screen.getAllByTestId("reset-marker-legend").map((legend) => legend.textContent)).toEqual(["Announced reset"]);
   });
   it("omits the 5h legend for a monthly-only trend", () => {
     const account = createAccountSummary({

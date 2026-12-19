@@ -1,4 +1,4 @@
-import { Megaphone, Pencil } from "lucide-react";
+import { Check, Megaphone, Pencil } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
@@ -15,7 +15,13 @@ import {
   type ProviderSummary,
   type SummaryTone,
 } from "@/features/accounts/provider-summary";
-import type { QuotaResetAnnouncement } from "@/features/accounts/quota-reset-announcements";
+import {
+  announcementFeeds,
+  announcementPhase,
+  FEED_LABELS,
+  type AnnouncementPhase,
+  type QuotaResetAnnouncement,
+} from "@/features/accounts/quota-reset-announcements";
 import { FAMILY_LABELS } from "@/features/antigravity/display-values";
 import { usePermission } from "@/features/auth/hooks/use-auth";
 import { AnnouncedResetDialog } from "@/features/dashboard/components/announced-reset-dialog";
@@ -33,7 +39,14 @@ import { UPCOMING_HORIZONS, useDashboardPreferencesStore } from "@/hooks/use-das
 import { useDateDisplayFormatStore } from "@/hooks/use-date-format";
 import { usePrivacyStore } from "@/hooks/use-privacy";
 import { cn } from "@/lib/utils";
-import { formatDateTimeInline, formatDuration, formatQuotaResetLabel, formatShortTime, formatWeekdayDate } from "@/utils/formatters";
+import {
+  formatDateTimeInline,
+  formatDuration,
+  formatQuotaResetLabel,
+  formatShortTime,
+  formatWeekdayDate,
+  formatWeekdayTime,
+} from "@/utils/formatters";
 
 /** Rows shown before "Show all". */
 const COLLAPSED_ROWS = 8;
@@ -41,8 +54,11 @@ const COLLAPSED_ROWS = 8;
 const NAMED_ACCOUNTS = 3;
 const DAY_MS = 86_400_000;
 
-/** Rows under one day heading; the 24h horizon has a single group without a heading. */
-type DayGroup = { day: number | null; events: UpcomingEvent[] };
+/**
+ * Rows under one heading: a day, or "Announced" for a reset announced without a time. The 24h horizon has a single
+ * group without a heading.
+ */
+type RowGroup = { day: number | "announced" | null; events: UpcomingEvent[] };
 
 /** The dot of a row. An announced reset has a chip in its place. */
 const KIND_TONE: Record<Exclude<UpcomingKind, "announcedReset">, SummaryTone> = {
@@ -107,21 +123,67 @@ function predicate(event: UpcomingEvent, t: ReturnType<typeof useTranslation>["t
   }
 }
 
-/** What an announced reset row says: waiting, rolling out with the first observed reset, or not observed yet. */
+/** What an announced reset row says in each phase. */
 function announcedPredicate(
   announcement: QuotaResetAnnouncement,
-  overdue: boolean,
+  phase: AnnouncementPhase,
   firstObserved: string | null,
   t: ReturnType<typeof useTranslation>["t"],
 ): string {
-  if (firstObserved !== null) {
-    return t("dashboard.upcoming.event.announcedRolling", {
-      reset: announcement.accountsReset,
-      total: announcement.accountsTotal,
-      time: firstObserved,
-    });
+  const progress = { reset: announcement.accountsReset, total: announcement.accountsTotal };
+  switch (phase) {
+    case "confirmed":
+      return t("dashboard.upcoming.event.announcedConfirmed", progress);
+    case "rolling":
+      return t("dashboard.upcoming.event.announcedRolling", { ...progress, time: firstObserved });
+    case "open":
+      // A tracker that only sighted the post knows its link and nothing else.
+      return announcement.comment === null &&
+        announcement.sources.length > 0 &&
+        announcement.sources.every((source) => source.role === "sighting")
+        ? t("dashboard.upcoming.event.announcedSighted")
+        : t("dashboard.upcoming.event.announcedOpen");
+    case "overdue":
+      return t("dashboard.upcoming.event.announcedOverdue");
+    case "upcoming":
+      return t("dashboard.upcoming.event.announcedReset");
   }
-  return t(overdue ? "dashboard.upcoming.event.announcedOverdue" : "dashboard.upcoming.event.announcedReset");
+}
+
+/** The right column of an announced reset row: what returns, and what the phase leaves open. */
+function AnnouncedImpact({ event, announcement, phase }: { event: UpcomingEvent; announcement: QuotaResetAnnouncement; phase: AnnouncementPhase }) {
+  const { t } = useTranslation();
+  const dateDisplayFormat = useDateDisplayFormatStore((s) => s.dateDisplayFormat);
+  const amount = event.amount ? formatUnitAmount(event.amount.value, event.amount.unit) : null;
+  const underway = phase === "rolling" || phase === "confirmed";
+  const status =
+    phase === "open"
+      ? t("dashboard.upcoming.impact.timeOpen")
+      : phase === "overdue"
+        ? t("dashboard.upcoming.impact.notConfirmed")
+        : amount === null
+          ? null
+          : underway
+            ? t("dashboard.upcoming.impact.stillToCome")
+            : event.poolPercent === null
+              ? null
+              : t("dashboard.upcoming.impact.poolShare", { percent: formatShare(event.poolPercent) });
+  return (
+    <span className="text-right text-xs tabular-nums">
+      {amount !== null ? <span className="block font-medium">{t("dashboard.upcoming.impact.gain", { amount })}</span> : null}
+      {status ? <span className="block text-muted-foreground">{status}</span> : null}
+      {event.unused && event.unused.value > 0 ? (
+        <span className="block text-amber-700 dark:text-amber-400">
+          {t("dashboard.upcoming.impact.unusedBefore", { amount: formatUnitAmount(event.unused.value, event.unused.unit) })}
+        </span>
+      ) : null}
+      {phase === "confirmed" ? (
+        <span className="block text-muted-foreground" title={formatDateTimeInline(announcement.openUntil, dateDisplayFormat)}>
+          {t("dashboard.upcoming.impact.openUntil", { time: formatWeekdayTime(Date.parse(announcement.openUntil), dateDisplayFormat) })}
+        </span>
+      ) : null}
+    </span>
+  );
 }
 
 function Impact({ event }: { event: UpcomingEvent }) {
@@ -145,11 +207,6 @@ function Impact({ event }: { event: UpcomingEvent }) {
     <span className="text-right text-xs tabular-nums">
       <span className="block font-medium">{primary}</span>
       {secondary ? <span className="block text-muted-foreground">{secondary}</span> : null}
-      {event.unused && event.unused.value > 0 ? (
-        <span className="block text-amber-700 dark:text-amber-400">
-          {t("dashboard.upcoming.impact.unusedBefore", { amount: formatUnitAmount(event.unused.value, event.unused.unit) })}
-        </span>
-      ) : null}
     </span>
   );
 }
@@ -168,52 +225,78 @@ function AnnouncedRow({
   const { t } = useTranslation();
   const dateDisplayFormat = useDateDisplayFormatStore((s) => s.dateDisplayFormat);
   const iso = new Date(event.at).toISOString();
-  const passed = event.at <= now;
+  const phase = announcementPhase(announcement, now);
+  const untimed = announcement.resetsAt === null && phase !== "confirmed";
   const observed = announcement.observations.map((observation) => Date.parse(observation.observedAt));
-  const rolling = observed.length > 0;
-  const overdue = passed && !rolling;
-  const firstObserved = rolling ? formatShortTime(Math.min(...observed), dateDisplayFormat) : null;
-  const relative = !passed
-    ? formatQuotaResetLabel(iso, now)
-    : rolling
-      ? t("dashboard.announcedReset.rollingOut")
-      : t("dashboard.announcedReset.ago", { duration: formatDuration(now - event.at, "cooldown") });
+  const firstObserved = observed.length > 0 ? formatShortTime(Math.min(...observed), dateDisplayFormat) : null;
+  const ago = formatDuration(now - event.at, "cooldown");
+  const relative: Record<AnnouncementPhase, string> = {
+    upcoming: formatQuotaResetLabel(iso, now),
+    open: t("dashboard.announcedReset.postAgo", { duration: ago }),
+    overdue: t("dashboard.announcedReset.ago", { duration: ago }),
+    rolling: t("dashboard.announcedReset.rollingOut"),
+    confirmed: t("dashboard.announcedReset.confirmed"),
+  };
+  const feeds = announcementFeeds(announcement);
+  const hasNote = announcement.comment !== null || announcement.url !== null;
+  const Chip = phase === "confirmed" ? Check : Megaphone;
   return (
     <li
       className="grid grid-cols-[4.75rem_minmax(0,1fr)_auto] items-center gap-3 bg-primary/5 px-4 py-2"
       data-testid="upcoming-event"
-      data-announced={overdue ? "overdue" : rolling ? "rolling" : "upcoming"}
+      data-announced={phase}
     >
-      <span className="tabular-nums" title={formatDateTimeInline(iso, dateDisplayFormat)}>
-        <span className="block text-sm font-medium">
-          {isEstimate(event, now) ? <span title={t("dashboard.upcoming.announcedEstimate")}>~</span> : null}
-          {formatShortTime(event.at, dateDisplayFormat)}
+      <span
+        className="tabular-nums"
+        title={
+          untimed
+            ? t("dashboard.announcedReset.postedAt", { time: formatDateTimeInline(announcement.announcedAt, dateDisplayFormat) })
+            : formatDateTimeInline(iso, dateDisplayFormat)
+        }
+      >
+        {untimed ? (
+          <span className="block text-sm font-medium text-primary">{t("dashboard.announcedReset.timeOpen")}</span>
+        ) : (
+          <span className="block text-sm font-medium">
+            {isEstimate(event, now) ? <span title={t("dashboard.upcoming.announcedEstimate")}>~</span> : null}
+            {formatShortTime(event.at, dateDisplayFormat)}
+          </span>
+        )}
+        <span className={cn("block text-[11px]", phase === "overdue" ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground")}>
+          {relative[phase]}
         </span>
-        <span className={cn("block text-[11px]", overdue ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground")}>{relative}</span>
       </span>
       <span className="flex min-w-0 items-center gap-2 text-sm">
         <span
           className={cn(
             "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium",
-            overdue ? "bg-amber-500/15 text-amber-700 dark:text-amber-400" : "bg-primary/10 text-primary",
+            phase === "overdue"
+              ? "bg-amber-500/15 text-amber-700 dark:text-amber-400"
+              : phase === "confirmed"
+                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+                : "bg-primary/10 text-primary",
           )}
         >
-          <Megaphone aria-hidden="true" className="size-3" />
-          {t("dashboard.announcedReset.chip")}
+          <Chip aria-hidden="true" className="size-3" />
+          {t(phase === "confirmed" ? "dashboard.announcedReset.confirmedChip" : "dashboard.announcedReset.chip")}
         </span>
         <ProviderLogo provider="codex" />
         <span className="min-w-0">
           <span className="font-medium">{t("dashboard.announcedReset.allAccounts")}</span>{" "}
-          <span className="text-muted-foreground">
-            {announcedPredicate(announcement, overdue, firstObserved, t)}
-          </span>
+          <span className="text-muted-foreground">{announcedPredicate(announcement, phase, firstObserved, t)}</span>
           <span className="block truncate text-xs text-muted-foreground">
             <AnnouncedResetNote announcement={announcement} />
+            {feeds.length > 0 ? (
+              <span data-testid="announced-reset-feeds">
+                {hasNote ? " · " : null}
+                {t("dashboard.announcedReset.via", { providers: feeds.map((provider) => FEED_LABELS[provider]).join(", ") })}
+              </span>
+            ) : null}
           </span>
         </span>
       </span>
       <span className="flex items-center gap-2">
-        <Impact event={event} />
+        <AnnouncedImpact event={event} announcement={announcement} phase={phase} />
         {onEdit ? (
           <Button
             type="button"
@@ -298,10 +381,12 @@ export function UpcomingEventsSection({ summaries, subscriptionEnds, announcemen
     [summaries, subscriptionEnds, announcement, pools, now, horizon],
   );
   const visible = expanded ? events : events.slice(0, COLLAPSED_ROWS);
-  const days: DayGroup[] =
+  const groups: RowGroup[] =
     horizon === "7d"
-      ? visible.reduce<DayGroup[]>((groups, event) => {
-          const day = startOfDay(event.at);
+      ? visible.reduce<RowGroup[]>((groups, event) => {
+          // A reset announced without a time belongs to no day until it is confirmed.
+          const untimed = event.announcement !== null && event.announcement.resetsAt === null && event.announcement.confirmedAt === null;
+          const day = untimed ? "announced" : startOfDay(event.at);
           const last = groups.at(-1);
           if (last?.day === day) last.events.push(event);
           else groups.push({ day, events: [event] });
@@ -309,7 +394,8 @@ export function UpcomingEventsSection({ summaries, subscriptionEnds, announcemen
         }, [])
       : [{ day: null, events: visible }];
   const today = startOfDay(now);
-  const dayLabel = (day: number) => {
+  const groupLabel = (day: number | "announced") => {
+    if (day === "announced") return t("dashboard.upcoming.announcedGroup");
     const offset = Math.round((day - today) / DAY_MS);
     if (offset === 0) return t("dashboard.upcoming.today");
     if (offset === 1) return t("dashboard.upcoming.tomorrow");
@@ -339,11 +425,11 @@ export function UpcomingEventsSection({ summaries, subscriptionEnds, announcemen
         {events.length === 0 ? (
           <p className="px-4 py-2.5 text-sm text-muted-foreground">{t(`dashboard.upcoming.empty.${horizon}`)}</p>
         ) : (
-          days.map((group) => (
+          groups.map((group) => (
             <Fragment key={group.day ?? "all"}>
               {group.day !== null ? (
                 <h3 className="px-4 pt-2.5 pb-1 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
-                  {dayLabel(group.day)}
+                  {groupLabel(group.day)}
                 </h3>
               ) : null}
               <ol className="divide-y divide-border/60">

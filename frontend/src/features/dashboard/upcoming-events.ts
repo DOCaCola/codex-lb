@@ -44,7 +44,7 @@ export type UpcomingEvent = {
   percentLeft: number | null;
   /** The announcement of an announced reset. */
   announcement: QuotaResetAnnouncement | null;
-  /** Credits the recent burn leaves unused before an announced reset. */
+  /** Credits the recent burn leaves unused before an announced reset whose time is ahead. */
   unused: UpcomingAmount | null;
 };
 
@@ -60,9 +60,9 @@ export type UpcomingSources = {
 
 const ESTIMATED_KINDS: ReadonlySet<UpcomingKind> = new Set(["runsDry", "lapse"]);
 
-/** Run-outs and lapses are forecasts from the recent burn rate; an announced reset has no exact time until it arrives. */
+/** Run-outs and lapses are forecasts from the recent burn rate; an announced time is an estimate until it arrives. */
 export function isEstimate(event: UpcomingEvent, now: number): boolean {
-  return ESTIMATED_KINDS.has(event.kind) || (event.kind === "announcedReset" && event.at > now);
+  return ESTIMATED_KINDS.has(event.kind) || (event.kind === "announcedReset" && event.announcement?.resetsAt != null && event.at > now);
 }
 
 /** The weekly pools of the dashboard view. */
@@ -151,19 +151,20 @@ function mergeSimultaneous(events: UpcomingEvent[]): UpcomingEvent[] {
  * accounts coming back, weekly pool resets, low windows refilling, projected run-outs, credits lapsing unspent and
  * subscription ends. Pace hours count from `now`, the moment the dashboard renders them.
  *
- * An announced Codex reset is one row. While its time is ahead it replaces the later events of the accounts waiting
- * for it. Once the time has passed, the row stays whatever the horizon until every account has reset.
+ * An announced Codex reset is one row, placed at its confirmation, else at its announced time, else at the time of
+ * the post. While the announced time is ahead it replaces the later events of the accounts waiting for it. Without
+ * a time, or once the time has passed, the row stays whatever the horizon until the announcement closes.
  */
 export function buildUpcomingEvents({ summaries, subscriptionEnds, announcement, pools, now, horizonMs }: UpcomingSources): UpcomingEvent[] {
   const inHorizon = (at: number) => at > now && at <= now + horizonMs;
   const timed = summaries.filter(isTimed);
   const covered = new Set<string>();
-  const announcedAt = announcement ? Date.parse(announcement.resetsAt) : null;
+  const announcedTime = announcement?.resetsAt ? Date.parse(announcement.resetsAt) : null;
   const superseded = (summary: ProviderSummary, at: number) =>
     announcement !== null &&
-    announcedAt !== null &&
-    announcedAt > now &&
-    at > announcedAt &&
+    announcedTime !== null &&
+    announcedTime > now &&
+    at > announcedTime &&
     summary.kind === "codex" &&
     !hasAnnouncedReset(announcement, summary.id);
 
@@ -226,13 +227,31 @@ export function buildUpcomingEvents({ summaries, subscriptionEnds, announcement,
   );
 
   const announced: UpcomingEvent[] = [];
-  if (announcement !== null && announcedAt !== null && (announcedAt <= now || inHorizon(announcedAt))) {
+  const announcedRowAt = announcement ? Date.parse(announcement.confirmedAt ?? announcement.resetsAt ?? announcement.announcedAt) : null;
+  if (announcement !== null && announcedRowAt !== null && (announcedRowAt <= now || inHorizon(announcedRowAt))) {
     const pace = pools.find((pool) => pool.provider === "codex")?.pace;
     const reset = pace?.announcedReset ?? null;
+    // Once the reset is under way, the accounts still waiting get back what their own weekly reset would return.
+    const underway = announcement.confirmedAt !== null || announcement.accountsReset > 0;
+    const waiting = timed
+      .filter((summary) => summary.kind === "codex" && !hasAnnouncedReset(announcement, summary.id))
+      .flatMap((summary) => summary.limits)
+      .flatMap((limit) => (limit.key === "weekly" && limit.resetAt !== null ? [Date.parse(limit.resetAt)] : []));
+    const stillToCome =
+      pace && reset === null && underway
+        ? (pace.resetEvents ?? [])
+            .filter((own) => waiting.some((at) => sameMoment(at, Date.parse(own.at))))
+            .reduce((sum, own) => sum + own.creditsReturned, 0)
+        : 0;
     announced.push(
-      event("announcedReset", announcedAt, "codex", {
+      event("announcedReset", announcedRowAt, "codex", {
         announcement,
-        amount: pace && reset ? { value: reset.creditsReturned, unit: pace.unit } : null,
+        amount:
+          pace && reset
+            ? { value: reset.creditsReturned, unit: pace.unit }
+            : pace && stillToCome > 0
+              ? { value: stillToCome, unit: pace.unit }
+              : null,
         poolPercent: pace && reset ? (reset.creditsReturned / pace.totalFullCredits) * 100 : null,
         unused: pace && reset && reset.unusedCredits !== null ? { value: reset.unusedCredits, unit: pace.unit } : null,
       }),

@@ -1,14 +1,14 @@
 import { lazy, Suspense } from "react";
-import { Flame, Megaphone, RotateCcw } from "lucide-react";
+import { Flame, RotateCcw } from "lucide-react";
 import { QuotaRow } from "./quota-display";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
 import { formatCoveredCostShort } from "@/features/dashboard/cost-coverage";
 import { cn } from "@/lib/utils";
-import { AnnouncedResetNote } from "@/features/accounts/components/announced-reset-note";
 import type { AccountTrendChartProps } from "@/features/accounts/components/account-trend-chart";
-import type { AnnouncedResetMarker } from "@/features/accounts/quota-reset-announcements";
+import type { QuotaResetEvent } from "@/features/accounts/quota-reset-announcements";
+import { groupResetEvents, isRoutineRefill, RESET_KIND_COLORS } from "@/features/accounts/reset-events";
 import type {
   AccountSummary,
   AccountTrendsResponse,
@@ -33,8 +33,8 @@ const AccountTrendChart = lazy(() =>
 export type AccountUsagePanelProps = {
   account: AccountSummary;
   trends?: AccountTrendsResponse | null;
-  /** Announced resets observed on the account; those within the trend's range are marked on the chart. */
-  announcedResets?: AnnouncedResetMarker[];
+  /** Resets detected on the account; those within the trend's range are marked on the chart by kind. */
+  resetEvents?: QuotaResetEvent[];
   resetCredits?: AccountUsageResetCredits | null;
   resetCreditsLoading?: boolean;
   resetCreditsUnavailable?: boolean;
@@ -193,7 +193,7 @@ export function AccountUsagePanel(props: AccountUsagePanelProps) {
 function AccountUsagePanelContent({
   account,
   trends,
-  announcedResets,
+  resetEvents,
   resetCredits,
   resetCreditsLoading,
   resetCreditsUnavailable,
@@ -201,7 +201,6 @@ function AccountUsagePanelContent({
   onReset,
 }: AccountUsagePanelProps) {
   const { t } = useTranslation();
-  const dateDisplayFormat = useDateDisplayFormatStore((state) => state.dateDisplayFormat);
   const primaryState = useSmoothPercent(account.usage?.primaryRemainingPercent ?? null);
   const secondaryState = useSmoothPercent(account.usage?.secondaryRemainingPercent ?? null);
   const monthlyState = useSmoothPercent(account.usage?.monthlyRemainingPercent ?? null);
@@ -223,10 +222,12 @@ function AccountUsagePanelContent({
   const trendTimes = [...primaryTrendPoints, ...secondaryTrendPoints, ...secondaryScheduledTrendPoints].map((point) => Date.parse(point.t));
   const trendStart = Math.min(...trendTimes);
   const trendEnd = Math.max(...trendTimes);
-  const markers = (announcedResets ?? []).filter((marker) => {
-    const observed = Date.parse(marker.observedAt);
+  // Regular 5h refills happen several times a day and would crowd the chart.
+  const markers = groupResetEvents((resetEvents ?? []).filter((event) => !isRoutineRefill(event))).filter((row) => {
+    const observed = Date.parse(row.observedAt);
     return observed >= trendStart && observed <= trendEnd;
   });
+  const markedKinds = [...new Set(markers.map((row) => row.kind))];
 
   return (
     <div className="min-w-0 space-y-4">
@@ -338,12 +339,12 @@ function AccountUsagePanelContent({
                   {monthlyOnly ? t("accounts.usage.monthlyPlan") : t("accounts.usage.weeklyPlan")}
                 </span>
               ) : null}
-              {markers.length > 0 ? (
-                <span className="flex items-center gap-1.5">
-                  <span className="inline-block h-3 w-0 border-l border-dashed border-primary" />
-                  {t("accounts.usage.announcedReset.legend")}
+              {markedKinds.map((kind) => (
+                <span key={kind} className="flex items-center gap-1.5" data-testid="reset-marker-legend">
+                  <span className="inline-block h-3 w-0 border-l border-dashed" style={{ borderColor: RESET_KIND_COLORS[kind] }} />
+                  {t(`accounts.resets.legend.${kind}`)}
                 </span>
-              ) : null}
+              ))}
             </div>
           </div>
           <Suspense fallback={<div className="h-[220px]" />}>
@@ -352,25 +353,9 @@ function AccountUsagePanelContent({
               primary={primaryTrendPoints}
               secondary={secondaryTrendPoints}
               secondaryScheduled={secondaryScheduledTrendPoints}
-              markers={markers.map((marker) => Date.parse(marker.observedAt))}
+              markers={markers.map((row) => ({ time: Date.parse(row.observedAt), color: RESET_KIND_COLORS[row.kind] }))}
             />
           </Suspense>
-          {markers.map((marker) => (
-            <p
-              key={marker.announcement.id}
-              className="mt-1.5 flex items-start gap-1.5 text-[11px] text-muted-foreground"
-              data-testid="announced-reset-marker"
-            >
-              <Megaphone aria-hidden="true" className="mt-0.5 size-3 shrink-0 text-primary" />
-              <span className="min-w-0">
-                <span className="font-medium text-foreground">
-                  {t("accounts.usage.announcedReset.observed", { time: formatDateTimeInline(marker.observedAt, dateDisplayFormat) })}
-                </span>
-                {marker.announcement.comment !== null || marker.announcement.url !== null ? " · " : null}
-                <AnnouncedResetNote announcement={marker.announcement} />
-              </span>
-            </p>
-          ))}
         </div>
       )}
     </div>

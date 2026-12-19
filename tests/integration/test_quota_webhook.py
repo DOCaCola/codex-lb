@@ -158,11 +158,24 @@ async def test_redemption_between_samples_is_reported_as_redeemed(configured):
 
 
 async def test_redemption_before_both_samples_leaves_later_resets_unexpected(configured):
-    await redeem_at(configured)
+    await redeem_at(configured - timedelta(minutes=6))
     reset = int((configured + timedelta(days=3)).replace(tzinfo=UTC).timestamp())
     await snapshot(configured + timedelta(seconds=30), 90, reset=reset)
     await snapshot(configured + timedelta(seconds=60), 0, reset=reset)
     assert [json.loads(row.payload)["kind"] for row in await deliveries()] == ["unexpected"]
+
+
+async def test_redemption_claims_the_first_drop_after_a_stale_sample(configured):
+    reset = int((configured + timedelta(days=3)).replace(tzinfo=UTC).timestamp())
+    await snapshot(configured, 90, reset=reset)
+    await redeem_at(configured + timedelta(seconds=30))
+    # The usage endpoint still reports the old usage right after the redemption.
+    await snapshot(configured + timedelta(seconds=33), 90, reset=reset)
+    await snapshot(configured + timedelta(seconds=42), 0, reset=reset)
+    # A second drop of the same window belongs to something else.
+    await snapshot(configured + timedelta(seconds=90), 40, reset=reset)
+    await snapshot(configured + timedelta(seconds=120), 0, reset=reset)
+    assert [json.loads(row.payload)["kind"] for row in await deliveries()] == ["redeemed", "unexpected"]
 
 
 async def test_redeemed_kind_can_be_filtered_out(async_client, configured):

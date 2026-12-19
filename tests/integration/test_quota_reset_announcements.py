@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import select, update
 
-from app.db.models import QuotaResetAnnouncementObservation, QuotaWebhookDelivery, QuotaWebhookRedemption
+from app.db.models import QuotaResetEvent, QuotaWebhookDelivery, QuotaWebhookRedemption
 from app.db.session import SessionLocal
 from app.modules.accounts.repository import AccountsRepository
 from app.modules.quota_webhook.repository import now_utc, redemption_intent
@@ -15,6 +15,8 @@ from tests.integration.test_usage_api import _make_account
 
 pytestmark = pytest.mark.integration
 PATH = "/api/quota-reset-announcements"
+EVENTS_PATH = "/api/quota-reset-events"
+FEEDS_PATH = "/api/settings/quota-reset-feeds"
 WEBHOOK_PATH = "/api/settings/quota-reset-webhook"
 
 
@@ -73,6 +75,12 @@ async def _announce(async_client, resets_at: datetime, **fields: str) -> dict:
 
 async def _current(async_client) -> dict:
     return (await async_client.get(PATH)).json()["announcements"][0]
+
+
+async def _events(async_client, account: str | None = None) -> list[dict]:
+    response = await async_client.get(EVENTS_PATH, params={"accountId": account} if account else {})
+    assert response.status_code == 200, response.text
+    return response.json()["events"]
 
 
 async def test_entry_is_created_edited_and_removed(async_client, accounts):
@@ -206,7 +214,9 @@ async def test_removing_a_rolling_entry_keeps_its_observed_resets(async_client, 
     # A closed entry takes no further resets.
     await _surprise_reset(accounts + timedelta(minutes=10), account="announce-b")
     async with SessionLocal() as session:
-        observed = await session.scalars(select(QuotaResetAnnouncementObservation.account_id))
+        observed = await session.scalars(
+            select(QuotaResetEvent.account_id).where(QuotaResetEvent.announcement_id.is_not(None))
+        )
         assert list(observed) == ["announce-a"]
 
 
@@ -219,3 +229,94 @@ async def test_saving_and_removing_require_ops_permission(app_instance, async_cl
     saved = await async_client.put(PATH + "/current", json={"resetsAt": _iso(now_utc() + timedelta(hours=1))})
     assert saved.status_code == 403
     assert (await async_client.delete(PATH + "/current")).status_code == 403
+    assert (await async_client.get(FEEDS_PATH)).status_code == 200
+    assert (await async_client.put(FEEDS_PATH + "/nextreset", json={"enabled": False})).status_code == 403
+
+
+async def test_every_detected_reset_enters_the_history(async_client, accounts):
+    entry = await _announce(async_client, accounts + timedelta(hours=1), comment="Rollout", url="https://x.com/p")
+    deadline = int((accounts + timedelta(seconds=30)).replace(tzinfo=UTC).timestamp())
+
+    await _snapshot(accounts, 80, reset=deadline)
+    await _snapshot(accounts + timedelta(seconds=60), 0)
+    await _surprise_reset(accounts + timedelta(minutes=10))
+    # The window counts once for the announcement.
+    await _surprise_reset(accounts + timedelta(minutes=20))
+
+    events = await _events(async_client, "announce-a")
+    assert [(event["kind"], event["usedPercentBefore"], event["usedPercentAfter"]) for event in events] == [
+        ("unexpected", 80, 0),
+        ("announced", 80, 0),
+        ("scheduled", 80, 0),
+    ]
+    assert (events[1]["announcementId"], events[1]["comment"], events[1]["url"]) == (
+        entry["id"],
+        "Rollout",
+        "https://x.com/p",
+    )
+    assert (events[0]["announcementId"], events[0]["comment"]) == (None, None)
+    assert (events[0]["window"], events[0]["windowMinutes"]) == ("secondary", 10080)
+    assert await _events(async_client, "announce-b") == []
+    assert len(await _events(async_client)) == 3
+
+
+async def test_redeemed_reset_enters_the_history_without_webhook_delivery(async_client, accounts):
+    disabled = await async_client.put(WEBHOOK_PATH, json={"enabled": False, "kinds": ["unexpected"]})
+    assert disabled.status_code == 200, disabled.text
+    start = now_utc() + timedelta(seconds=1)
+    reset = int((start + timedelta(days=3)).replace(tzinfo=UTC).timestamp())
+
+    await _snapshot(start, 80, reset=reset)
+    async with SessionLocal() as session:
+        await redemption_intent(session, "upstream-announce-a")
+        await session.execute(update(QuotaWebhookRedemption).values(redeemed_at=start + timedelta(seconds=30)))
+        await session.commit()
+    await _snapshot(start + timedelta(seconds=60), 0, reset=reset)
+
+    assert [event["kind"] for event in await _events(async_client)] == ["redeemed"]
+
+
+async def test_entry_without_a_time_counts_resets_from_its_announcement(async_client, accounts):
+    saved = await async_client.put(PATH + "/current", json={"comment": "Reset soon"})
+    assert saved.status_code == 200, saved.text
+    (entry,) = saved.json()["announcements"]
+    assert (entry["resetsAt"], entry["confirmedAt"], entry["state"]) == (None, None, "upcoming")
+    assert entry["operatorEdited"] is True
+    start = now_utc() + timedelta(seconds=1)
+
+    await _surprise_reset(start)
+
+    rolling = await _current(async_client)
+    assert (rolling["state"], rolling["accountsReset"]) == ("rolling", 1)
+    (payload,) = await _payloads()
+    assert payload["announcement"] == {"id": entry["id"], "expected_at": None, "comment": "Reset soon", "url": None}
+    # The time can follow later. The entry stays the same one.
+    timed = await _announce(async_client, start + timedelta(hours=2), comment="Reset soon")
+    assert (timed["id"], timed["resetsAt"] is None, timed["accountsReset"]) == (entry["id"], False, 1)
+
+
+async def test_resets_observed_before_the_entry_are_attributed_when_it_is_saved(async_client, accounts):
+    await _surprise_reset(accounts)
+    assert [event["kind"] for event in await _events(async_client)] == ["unexpected"]
+
+    entry = await _announce(async_client, accounts + timedelta(hours=1))
+
+    assert (entry["state"], entry["accountsReset"]) == ("rolling", 1)
+    assert [(event["kind"], event["announcementId"]) for event in await _events(async_client)] == [
+        ("announced", entry["id"])
+    ]
+
+
+async def test_trackers_are_listed_and_switched(async_client):
+    listed = (await async_client.get(FEEDS_PATH)).json()["feeds"]
+    assert [(feed["provider"], feed["enabled"], feed["checkedAt"]) for feed in listed] == [
+        ("tokenusage", True, None),
+        ("codexreset", True, None),
+        ("nextreset", True, None),
+    ]
+
+    switched = await async_client.put(FEEDS_PATH + "/nextreset", json={"enabled": False})
+
+    assert switched.status_code == 200, switched.text
+    assert [feed["enabled"] for feed in switched.json()["feeds"]] == [True, True, False]
+    assert (await async_client.put(FEEDS_PATH + "/elsewhere", json={"enabled": False})).status_code == 422

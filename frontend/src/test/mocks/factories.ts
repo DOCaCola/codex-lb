@@ -1,4 +1,10 @@
 import type { z } from "zod";
+import {
+	FEED_PROVIDERS,
+	type QuotaResetAnnouncement,
+	type QuotaResetEvent,
+	type QuotaResetFeed,
+} from "@/features/accounts/quota-reset-announcements";
 import type {
 	AccountSummary,
 	AccountTrendsResponse,
@@ -1507,4 +1513,54 @@ export function createConversationTrace(
 	hasMore = false,
 ): ConversationTrace {
 	return ConversationTraceSchema.parse({ requests, total, hasMore });
+}
+
+/** An announced Codex reset an hour ahead, entered by hand and not yet observed on any account. */
+export function createQuotaResetAnnouncement(overrides: Partial<QuotaResetAnnouncement> = {}): QuotaResetAnnouncement {
+	return {
+		id: "announcement-1",
+		resetsAt: offsetIso(60),
+		announcedAt: offsetIso(-60),
+		confirmedAt: null,
+		openUntil: offsetIso(25 * 60),
+		comment: null,
+		url: null,
+		state: "upcoming",
+		operatorEdited: false,
+		accountsTotal: 3,
+		accountsReset: 0,
+		observations: [],
+		sources: [],
+		...overrides,
+	};
+}
+
+/** A weekly reset detected on an account an hour ago, on its own schedule. */
+export function createQuotaResetEvent(overrides: Partial<QuotaResetEvent> = {}): QuotaResetEvent {
+	return {
+		id: "reset-event-1",
+		accountId: "acc_primary",
+		window: "secondary",
+		windowMinutes: 10_080,
+		kind: "scheduled",
+		usedPercentBefore: 100,
+		usedPercentAfter: 0,
+		observedAt: offsetIso(-60),
+		announcementId: null,
+		comment: null,
+		url: null,
+		...overrides,
+	};
+}
+
+/** Every tracker switched on and checked a moment ago. */
+export function createQuotaResetFeeds(): QuotaResetFeed[] {
+	return FEED_PROVIDERS.map((provider) => ({
+		provider,
+		enabled: true,
+		checkedAt: offsetIso(0),
+		succeededAt: offsetIso(0),
+		dataAt: offsetIso(-1),
+		error: null,
+	}));
 }

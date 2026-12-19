@@ -41,6 +41,7 @@ function renderSection(props: Partial<QuotaSectionProps>) {
       summaries={new Map(dashboardSummaries(sources).map((summary) => [summary.id, summary]))}
       modelSourceColors={new Map()}
       keyColors={new Map()}
+      announcement={null}
       {...props}
     />,
   );

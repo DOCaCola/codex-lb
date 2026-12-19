@@ -1,8 +1,10 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
+import type { QuotaResetAnnouncement } from "@/features/accounts/quota-reset-announcements";
 import { WeeklyCreditsPaceCard } from "@/features/dashboard/components/weekly-credits-pace-card";
 import type { WeeklyCreditPace } from "@/features/dashboard/utils";
+import { createQuotaResetAnnouncement } from "@/test/mocks/factories";
 
 const BASE_PACE: WeeklyCreditPace = {
   unit: "credits",
@@ -187,6 +189,32 @@ const RUNWAY_PACE: WeeklyCreditPace = {
 };
 
 describe("WeeklyCreditsPaceCard runway layout", () => {
+  it("shows the announced reset beside the verdict in each phase", () => {
+    const observation = { accountId: "a", window: "secondary", windowMinutes: 10_080, observedAt: new Date().toISOString() };
+    const chip = (announcement: Partial<QuotaResetAnnouncement>) => {
+      const view = render(
+        <WeeklyCreditsPaceCard subtitle="Codex · credits" pace={RUNWAY_PACE} announcement={createQuotaResetAnnouncement(announcement)} />,
+      );
+      const element = screen.getByTestId("weekly-pace-announcement");
+      const result = [element.getAttribute("data-announced"), element.textContent];
+      view.unmount();
+      return result;
+    };
+
+    expect(chip({ resetsAt: null })).toEqual(["open", "time open"]);
+    const ahead = new Date(Date.now() + 3_600_000).toISOString();
+    expect(chip({ resetsAt: ahead })).toEqual(["upcoming", expect.stringMatching(/^~\S+ \d\d:\d\d/)]);
+    expect(chip({ resetsAt: new Date(Date.now() - 3_600_000).toISOString() })).toEqual(["overdue", "overdue"]);
+    expect(chip({ resetsAt: ahead, accountsReset: 1, observations: [observation] })).toEqual(["rolling", "1 of 3 reset"]);
+    expect(chip({ resetsAt: ahead, accountsReset: 2, confirmedAt: new Date().toISOString() })).toEqual(["confirmed", "confirmed · 2 of 3"]);
+  });
+
+  it("has no announcement chip without an announcement", () => {
+    render(<WeeklyCreditsPaceCard subtitle="Codex · credits" pace={RUNWAY_PACE} />);
+
+    expect(screen.queryByTestId("weekly-pace-announcement")).not.toBeInTheDocument();
+  });
+
   it("paints the full runway content from a single overview payload", () => {
     render(<WeeklyCreditsPaceCard subtitle="Codex · credits" pace={RUNWAY_PACE} />);
 

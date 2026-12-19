@@ -344,6 +344,7 @@ export function DashboardPage() {
               summaries={summariesById}
               modelSourceColors={accountColors.modelSources}
               keyColors={keyColors}
+              announcement={summaryContext.announcement ?? null}
             />
 
             <section className="flex flex-col gap-2.5" data-testid="accounts-section">

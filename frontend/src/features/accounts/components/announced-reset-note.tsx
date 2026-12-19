@@ -3,7 +3,7 @@ import { ExternalLink } from "lucide-react";
 import type { QuotaResetAnnouncement } from "@/features/accounts/quota-reset-announcements";
 
 /** The comment and link of an announced reset, inline. Renders nothing when the announcement has neither. */
-export function AnnouncedResetNote({ announcement }: { announcement: QuotaResetAnnouncement }) {
+export function AnnouncedResetNote({ announcement }: { announcement: Pick<QuotaResetAnnouncement, "comment" | "url"> }) {
   if (announcement.comment === null && announcement.url === null) return null;
   return (
     <span data-testid="announced-reset-note">

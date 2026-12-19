@@ -70,6 +70,7 @@ class _NoopScheduler:
 # themselves (e.g. test_otel, test_model_registry_replication) and keep working.
 BACKGROUND_LOOP_BUILDERS: tuple[str, ...] = (
     "build_quota_webhook_scheduler",
+    "build_quota_reset_feed_scheduler",
     "build_claude_refresh_scheduler",
     "build_antigravity_refresh_scheduler",
     "build_metadata_refresh_scheduler",

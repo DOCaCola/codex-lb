@@ -2154,30 +2154,89 @@ class QuotaWebhookRedemption(Base):
 
 
 class QuotaResetAnnouncement(Base):
-    """An operator-entered provider announcement that every Codex account's limits will reset."""
+    """A provider announcement that every Codex account's limits will reset.
+
+    Entered by the operator or opened from a public tracker's report of the announcing post.
+    """
 
     __tablename__ = "quota_reset_announcements"
+    __table_args__ = (UniqueConstraint("post_id", name="uq_quota_reset_announcements_post_id"),)
     id: Mapped[str] = mapped_column(String, primary_key=True)
     # The announced time is an estimate: each account resets on its own around it.
-    resets_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # NULL while the announcement names no time.
+    resets_at: Mapped[datetime | None] = mapped_column(DateTime)
     comment: Mapped[str | None] = mapped_column(String)
     url: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
-    # Set when the operator removes an entry that already has observed resets.
+    # When the provider announced the reset: the post time, or the entry time of a manual entry.
+    announced_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # When the provider confirmed that the reset is rolling out.
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # Set while a tracker reports that the announcement lapsed without a confirmation.
+    expired_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # Set once the operator saved the entry. Trackers then leave its time, comment and link alone.
+    operator_edited_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # The announcing X post, known for entries a tracker reported.
+    post_id: Mapped[str | None] = mapped_column(String)
+    # Set when the operator removes an entry that must stay on record.
     closed_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
-class QuotaResetAnnouncementObservation(Base):
-    """A surprise reset observed on one account window and attributed to an announcement."""
+class QuotaResetEvent(Base):
+    """A reset detected on one account window, kept as the account's reset history."""
 
-    __tablename__ = "quota_reset_announcement_observations"
-    announcement_id: Mapped[str] = mapped_column(
-        String, ForeignKey("quota_reset_announcements.id", ondelete="CASCADE"), primary_key=True
+    __tablename__ = "quota_reset_events"
+    __table_args__ = (
+        Index("ix_quota_reset_events_account_observed", "account_id", "observed_at"),
+        # A window counts once per announcement.
+        UniqueConstraint("announcement_id", "account_id", "window", name="uq_quota_reset_events_announcement_window"),
     )
-    account_id: Mapped[str] = mapped_column(String, ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True)
-    window: Mapped[str] = mapped_column(String, primary_key=True)
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    account_id: Mapped[str] = mapped_column(String, ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False)
+    window: Mapped[str] = mapped_column(String, nullable=False)
     window_minutes: Mapped[int | None] = mapped_column(Integer)
+    # scheduled, unexpected or redeemed, as detected from the usage samples.
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    # The announcement an unexpected reset belongs to.
+    announcement_id: Mapped[str | None] = mapped_column(
+        String, ForeignKey("quota_reset_announcements.id", ondelete="SET NULL")
+    )
+    used_percent_before: Mapped[float] = mapped_column(Float, nullable=False)
+    used_percent_after: Mapped[float] = mapped_column(Float, nullable=False)
     observed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class QuotaResetAnnouncementSource(Base):
+    """What one public tracker reported about one X post of an announcement."""
+
+    __tablename__ = "quota_reset_announcement_sources"
+    provider: Mapped[str] = mapped_column(String, primary_key=True)
+    post_id: Mapped[str] = mapped_column(String, primary_key=True)
+    # sighting, announcement, confirmation or detail: one post can confirm a reset and announce the next.
+    role: Mapped[str] = mapped_column(String, primary_key=True)
+    announcement_id: Mapped[str] = mapped_column(
+        String, ForeignKey("quota_reset_announcements.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    post_url: Mapped[str] = mapped_column(Text, nullable=False)
+    posted_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    expected_at: Mapped[datetime | None] = mapped_column(DateTime)
+    post_text: Mapped[str | None] = mapped_column(Text)
+    expired: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class QuotaResetFeed(Base):
+    """A public tracker of reset announcements: its switch and the outcome of its last check."""
+
+    __tablename__ = "quota_reset_feeds"
+    provider: Mapped[str] = mapped_column(String, primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime)
+    succeeded_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # When the tracker last refreshed its own data.
+    data_at: Mapped[datetime | None] = mapped_column(DateTime)
+    error: Mapped[str | None] = mapped_column(String)
+    etag: Mapped[str | None] = mapped_column(String)
 
 
 class ClaudeAccount(Base):

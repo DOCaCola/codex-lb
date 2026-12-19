@@ -368,6 +368,18 @@ export function formatWeekdayDate(
   ).format(date);
 }
 
+/** A weekday with its time, for example "Sun 01:00". */
+export function formatWeekdayTime(
+  epochMs: number,
+  displayFormat: DateDisplayFormat = getDateDisplayFormat(),
+): string {
+  const locale = getIntlLocale();
+  const weekday = getCachedFormatter(weekdayDateFormatters, `${locale}:weekday`, () =>
+    new Intl.DateTimeFormat(locale, { weekday: "short" }),
+  ).format(new Date(epochMs));
+  return `${weekday} ${formatShortTime(epochMs, displayFormat)}`;
+}
+
 export function formatChartDateTime(iso: string | null | undefined): string {
   const date = parseDate(iso);
   return date ? getChartDateTimeFormatter().format(date) : "--";

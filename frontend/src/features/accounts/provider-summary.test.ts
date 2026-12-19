@@ -14,7 +14,7 @@ import { providerSources, summaryContext } from "@/features/accounts/test-utils"
 import { createAntigravityAccount } from "@/features/antigravity/test-fixtures";
 import { createClaudeAccount } from "@/features/claude/test-fixtures";
 import { createOpenRouterAccount } from "@/features/openrouter/test-fixtures";
-import { createAccountSummary, createModelSource } from "@/test/mocks/factories";
+import { createAccountSummary, createModelSource, createQuotaResetAnnouncement } from "@/test/mocks/factories";
 
 const NOW = Date.parse("2026-01-01T12:00:00Z");
 const inHours = (hours: number) => new Date(NOW + hours * 3_600_000).toISOString();
@@ -121,16 +121,13 @@ describe("provider summaries", () => {
   });
 
   describe("announced reset", () => {
-    const announcement = (resetsAt: string, resetAccountIds: string[] = []): QuotaResetAnnouncement => ({
-      id: "announcement-1",
-      resetsAt,
-      comment: null,
-      url: null,
-      state: "upcoming",
-      accountsTotal: 1,
-      accountsReset: resetAccountIds.length,
-      observations: resetAccountIds.map((accountId) => ({ accountId, window: "secondary", windowMinutes: 10_080, observedAt: inHours(-1) })),
-    });
+    const announcement = (resetsAt: string | null, resetAccountIds: string[] = []): QuotaResetAnnouncement =>
+      createQuotaResetAnnouncement({
+        resetsAt,
+        accountsTotal: 2,
+        accountsReset: resetAccountIds.length,
+        observations: resetAccountIds.map((accountId) => ({ accountId, window: "secondary", windowMinutes: 10_080, observedAt: inHours(-1) })),
+      });
     const limits = (entry: QuotaResetAnnouncement, status: "active" | "deactivated" = "active") =>
       summarizeEntry(
         {
@@ -144,7 +141,7 @@ describe("provider summaries", () => {
     it("marks the limits it resets before their own reset and ends the weekly plan at it", () => {
       const ahead = announcement(inHours(30));
 
-      expect(announcedOf(ahead, "weekly")).toEqual({ at: inHours(30), passed: false });
+      expect(announcedOf(ahead, "weekly")).toEqual({ state: "ahead", at: inHours(30) });
       expect(announcedOf(ahead, "5h")).toBeNull();
       // The week began 84 hours ago and its plan now ends in 30 hours.
       expect(limits(ahead).find((limit) => limit.key === "weekly")?.pacePercent).toBeCloseTo((30 / 114) * 100, 5);
@@ -153,9 +150,28 @@ describe("provider summaries", () => {
     it("keeps the weekly limit marked once the time has passed, back on its own plan", () => {
       const passed = announcement(inHours(-1));
 
-      expect(announcedOf(passed, "weekly")).toEqual({ at: inHours(-1), passed: true });
+      expect(announcedOf(passed, "weekly")).toEqual({ state: "passed", at: inHours(-1) });
       expect(announcedOf(passed, "5h")).toBeNull();
       expect(limits(passed).find((limit) => limit.key === "weekly")?.pacePercent).toBe(50);
+    });
+
+    it("marks the weekly limit of a reset announced without a time, on its own plan", () => {
+      const open = announcement(null);
+
+      expect(announcedOf(open, "weekly")).toEqual({ state: "open" });
+      expect(announcedOf(open, "5h")).toBeNull();
+      expect(limits(open).find((limit) => limit.key === "weekly")?.pacePercent).toBe(50);
+    });
+
+    it("expects the reset at any moment once other accounts have it or the provider confirmed it", () => {
+      expect(announcedOf(announcement(null, ["other"]), "weekly")).toEqual({ state: "rolling" });
+      expect(announcedOf(announcement(inHours(-1), ["other"]), "weekly")).toEqual({ state: "rolling" });
+      // Until the announced time arrives, the countdown to it says more than "any moment".
+      expect(announcedOf(announcement(inHours(30), ["other"]), "weekly")).toEqual({ state: "ahead", at: inHours(30) });
+
+      const confirmed = { ...announcement(inHours(30)), confirmedAt: inHours(-2) };
+      expect(announcedOf(confirmed, "weekly")).toEqual({ state: "confirmed", at: inHours(-2) });
+      expect(announcedOf(confirmed, "5h")).toBeNull();
     });
 
     it("leaves accounts that have reset, or cannot be observed, unmarked", () => {

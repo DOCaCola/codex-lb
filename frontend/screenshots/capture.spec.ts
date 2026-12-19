@@ -20,15 +20,20 @@ import {
 import { createOpenRouterAccount } from "../src/features/openrouter/test-fixtures";
 import { createClaudeAccount, createClaudeQuotaWindow } from "../src/features/claude/test-fixtures";
 import { EMPTY_REPORT } from "../src/features/reports/test-fixtures";
+import type { AnnouncementPhase, QuotaResetAnnouncement } from "../src/features/accounts/quota-reset-announcements";
 import type { ClaudeAccount } from "../src/features/claude/api";
 import type { WeeklyCreditPace } from "../src/features/dashboard/schemas";
 import {
   createAccountSummary,
+  createAccountTrends,
   createConversationDetails,
   createConversationEntry,
   createConversationsResponse,
   createModelContextWindowOverrides,
   createModelSource,
+  createQuotaResetAnnouncement,
+  createQuotaResetEvent,
+  createQuotaResetFeeds,
   createRequestLogEntry,
 } from "../src/test/mocks/factories";
 
@@ -538,6 +543,133 @@ test("dashboard Coming up lists capacity events", async ({ page }, testInfo) => 
     await horizon.getByRole("button", { name: "7d" }).click();
     await expect(section.getByTestId("upcoming-event").filter({ hasText: "subscription ends" })).toHaveCount(1);
     await section.screenshot({ path: testInfo.outputPath(`coming-up-7d-${theme}.png`), animations: "disabled" });
+  }
+
+  // An announced reset in each of its states: its Coming up row and the chip on the pace card.
+  const postUrl = "https://x.com/thsottiaux/status/2134162240869916889";
+  const post = (
+    provider: QuotaResetAnnouncement["sources"][number]["provider"],
+    role: QuotaResetAnnouncement["sources"][number]["role"],
+  ): QuotaResetAnnouncement["sources"][number] => ({
+    provider,
+    role,
+    postId: "2134162240869916889",
+    postUrl,
+    postedAt: at(-0.5),
+    firstSeenAt: at(-0.49),
+    expectedAt: null,
+    expired: false,
+  });
+  const observed = (accountId: string) => ({ accountId, window: "secondary", windowMinutes: 10_080, observedAt: at(-0.2) });
+  const details = { comment: "Limits reset for everyone", url: postUrl };
+  const phases: Record<AnnouncementPhase, Partial<QuotaResetAnnouncement>> = {
+    open: { resetsAt: null, sources: [post("tokenusage", "sighting")] },
+    upcoming: { ...details, resetsAt: at(6), sources: [post("tokenusage", "sighting"), post("codexreset", "detail")] },
+    overdue: { ...details, resetsAt: at(-1), sources: [post("nextreset", "announcement")] },
+    rolling: { ...details, resetsAt: at(-0.3), accountsReset: 1, observations: [observed("acc_plus_1")] },
+    confirmed: {
+      ...details,
+      resetsAt: at(-0.3),
+      confirmedAt: at(-0.1),
+      accountsReset: 2,
+      observations: [observed("acc_plus_1"), observed("acc_plus_2")],
+      sources: [post("nextreset", "confirmation")],
+    },
+  };
+  let announcement = createQuotaResetAnnouncement();
+  await page.route("**/api/quota-reset-announcements", (route) => fulfill(route, { announcements: [announcement] }));
+  await page.route("**/api/dashboard/overview**", (route) =>
+    fulfill(route, {
+      ...overview,
+      accounts: codexAccounts,
+      weeklyCreditPace: pace({
+        headroomPercent: 20,
+        headroomCredits: 16_000,
+        burnRateRecentCreditsPerHour: 400,
+        depletionEtaHours: 64,
+        nextReliefInHours: 7.6,
+        nextReliefCredits: 36_800,
+        resetEvents: [
+          { at: at(7.6), creditsReturned: 36_800 },
+          { at: at(52), creditsReturned: 5_300 },
+          { at: at(100), creditsReturned: 18_100 },
+        ],
+      }),
+    }),
+  );
+  await applyTheme(page, "light");
+  for (const [phase, overrides] of Object.entries(phases)) {
+    announcement = createQuotaResetAnnouncement({ announcedAt: at(-0.5), openUntil: at(24), ...overrides });
+    await page.goto(BASE_URL);
+    const section = page.getByTestId("upcoming-section");
+    await expect(section.getByTestId("upcoming-event").and(page.locator("[data-announced]"))).toHaveAttribute("data-announced", phase);
+    await expect(page.getByTestId("weekly-pace-announcement")).toHaveAttribute("data-announced", phase);
+    await section.screenshot({ path: testInfo.outputPath(`announced-${phase}-coming-up.png`), animations: "disabled" });
+    await page.screenshot({ path: testInfo.outputPath(`announced-${phase}-dashboard.png`), fullPage: true, animations: "disabled" });
+    await section.getByRole("button", { name: "Edit announced reset" }).first().click();
+    await page.getByRole("dialog").screenshot({ path: testInfo.outputPath(`announced-${phase}-dialog.png`), animations: "disabled" });
+  }
+});
+
+test("reset history on the account page and the tracker settings", async ({ page }, testInfo) => {
+  const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+  const announcement = createQuotaResetAnnouncement({
+    id: "announcement-1",
+    resetsAt: ago(42),
+    announcedAt: ago(48),
+    confirmedAt: ago(41.3),
+    openUntil: ago(17.3),
+    state: "closed",
+  });
+  const announced = { kind: "announced", announcementId: announcement.id, comment: "Limits reset for everyone", url: "https://x.com/thsottiaux/status/2134162240869916889" } as const;
+  const fiveHour = { window: "primary", windowMinutes: 300 } as const;
+  const events = [
+    createQuotaResetEvent({ id: "refill-2", ...fiveHour, usedPercentBefore: 64, observedAt: ago(5) }),
+    createQuotaResetEvent({ id: "redeemed", kind: "redeemed", usedPercentBefore: 88, observedAt: ago(20) }),
+    createQuotaResetEvent({ id: "announced-5h", ...announced, ...fiveHour, usedPercentBefore: 41, observedAt: ago(41.795) }),
+    createQuotaResetEvent({ id: "announced-week", ...announced, usedPercentBefore: 73, observedAt: ago(41.8) }),
+    createQuotaResetEvent({ id: "surprise", kind: "unexpected", usedPercentBefore: 52, observedAt: ago(104.5) }),
+    createQuotaResetEvent({ id: "refill-1", ...fiveHour, usedPercentBefore: 97, observedAt: ago(122) }),
+    createQuotaResetEvent({ id: "weekly", observedAt: ago(144) }),
+  ].map((event) => ({ ...event, accountId: "acc_01" }));
+  const trend = (remaining: (hoursAgo: number) => number) =>
+    Array.from({ length: 28 }, (_, index) => ({ t: ago((28 - index) * 6), v: remaining((28 - index) * 6) }));
+  // The weekly limit drains from each of its resets above, the 5h limit over its own window.
+  const weeklyResets = [20, 41.8, 104.5, 144, 168];
+  const trends = createAccountTrends("acc_01", {
+    primary: trend((hoursAgo) => 100 - (hoursAgo % 5) * 12),
+    secondary: trend((hoursAgo) => Math.max(0, 100 - (weeklyResets.find((reset) => reset >= hoursAgo)! - hoursAgo) * 1.4)),
+  });
+  const feeds = createQuotaResetFeeds().map((feed) => ({
+    ...feed,
+    checkedAt: new Date().toISOString(),
+    succeededAt: new Date(Date.now() - (feed.provider === "nextreset" ? 540_000 : 20_000)).toISOString(),
+    error: feed.provider === "nextreset" ? "HTTP 503" : null,
+  }));
+  await interceptApi(page);
+  await page.route("**/health/ready", (route) => fulfill(route, { status: "ok" }));
+  await page.route("**/api/quota-reset-announcements", (route) => fulfill(route, { announcements: [announcement] }));
+  await page.route("**/api/quota-reset-events**", (route) => fulfill(route, { events }));
+  await page.route("**/api/accounts/acc_01/trends", (route) => fulfill(route, trends));
+  await page.route("**/api/settings/quota-reset-feeds", (route) => fulfill(route, { feeds }));
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  for (const theme of ["light", "dark"] as const) {
+    await applyTheme(page, theme);
+    await page.goto(`${BASE_URL}/providers/acc_01`);
+    const history = page.getByTestId("reset-history");
+    await expect(history.getByTestId("reset-history-row")).toHaveCount(4);
+    await expect(page.getByTestId("reset-marker-legend")).toHaveCount(4);
+    // Short settle for the Recharts SVG of the trend.
+    await page.waitForTimeout(SETTLE_MS);
+    await history.screenshot({ path: testInfo.outputPath(`reset-history-${theme}.png`), animations: "disabled" });
+    await page.screenshot({ path: testInfo.outputPath(`reset-history-page-${theme}.png`), fullPage: true, animations: "disabled" });
+    await history.getByRole("button", { name: "All" }).click();
+    await expect(history.getByTestId("reset-history-row")).toHaveCount(6);
+
+    await page.goto(`${BASE_URL}/settings/notifications`);
+    const trackers = page.getByTestId("reset-feed-settings");
+    await expect(trackers.getByTestId("reset-feed")).toHaveCount(3);
+    await trackers.screenshot({ path: testInfo.outputPath(`reset-feeds-${theme}.png`), animations: "disabled" });
   }
 });
 

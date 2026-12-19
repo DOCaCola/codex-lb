@@ -30,6 +30,7 @@ SHUTDOWN_TIMEOUT_SECONDS = 30.0
 # silently stops working the day the toggle behind it is constantized.
 BACKGROUND_LOOP_BUILDERS: tuple[str, ...] = (
     "build_quota_webhook_scheduler",
+    "build_quota_reset_feed_scheduler",
     "build_claude_refresh_scheduler",
     "build_antigravity_refresh_scheduler",
     "build_metadata_refresh_scheduler",

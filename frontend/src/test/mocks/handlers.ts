@@ -2,7 +2,7 @@ import { HttpResponse, http } from "msw";
 import { z } from "zod";
 
 import type { InviteDescription } from "@/features/auth/schemas";
-import type { QuotaResetAnnouncement } from "@/features/accounts/quota-reset-announcements";
+import type { QuotaResetAnnouncement, QuotaResetEvent, QuotaResetFeed } from "@/features/accounts/quota-reset-announcements";
 import type { DashboardRole, DashboardUser } from "@/features/access/api";
 import type { AuditEntry, AuthProvider, RoleMapping, ScimToken } from "@/features/organisation/api";
 
@@ -50,6 +50,8 @@ import {
   createQuotaPlannerForecast,
   createQuotaPlannerSettings,
   createQuotaPlannerWarmupActionResponse,
+  createQuotaResetAnnouncement,
+  createQuotaResetFeeds,
   createRequestLogFilterOptions,
   createCompactionRoutes,
   createModelContextWindowOverrides,
@@ -417,6 +419,8 @@ type MockState = {
   accountNotes: Array<{ accountId: string | null; modelSourceId: string | null; note: string }>;
   accountSubscriptionEnds: Array<{ accountId: string | null; modelSourceId: string | null; endsAt: string }>;
   quotaResetAnnouncements: QuotaResetAnnouncement[];
+  quotaResetEvents: QuotaResetEvent[];
+  quotaResetFeeds: QuotaResetFeed[];
   accounts: AccountSummary[];
   requestLogs: RequestLogEntry[];
   conversations: ConversationEntry[];
@@ -518,6 +522,8 @@ function createInitialState(): MockState {
     accountNotes: [],
     accountSubscriptionEnds: [],
     quotaResetAnnouncements: [],
+    quotaResetEvents: [],
+    quotaResetFeeds: createQuotaResetFeeds(),
     accounts: createDefaultAccounts(),
     requestLogs: createDefaultRequestLogs(),
     conversations: createDefaultConversations(),
@@ -1189,17 +1195,15 @@ export const handlers = [
   http.get("/api/quota-reset-announcements", () => HttpResponse.json({ announcements: state.quotaResetAnnouncements })),
 
   http.put("/api/quota-reset-announcements/current", async ({ request }) => {
-    const body = (await request.json()) as { resetsAt: string; comment: string | null; url: string | null };
+    const body = (await request.json()) as { resetsAt: string | null; comment: string | null; url: string | null };
     const open = state.quotaResetAnnouncements.find((announcement) => announcement.state !== "closed");
-    const saved: QuotaResetAnnouncement = {
-      id: "announcement-1",
-      state: "upcoming",
+    const saved = createQuotaResetAnnouncement({
+      announcedAt: new Date().toISOString(),
       accountsTotal: state.accounts.length,
-      accountsReset: 0,
-      observations: [],
       ...open,
       ...body,
-    };
+      operatorEdited: true,
+    });
     state.quotaResetAnnouncements = [saved, ...state.quotaResetAnnouncements.filter((announcement) => announcement !== open)];
     return HttpResponse.json({ announcements: state.quotaResetAnnouncements });
   }),
@@ -1207,6 +1211,13 @@ export const handlers = [
   http.delete("/api/quota-reset-announcements/current", () => {
     state.quotaResetAnnouncements = state.quotaResetAnnouncements.filter((announcement) => announcement.state === "closed");
     return HttpResponse.json({ announcements: state.quotaResetAnnouncements });
+  }),
+
+  http.get("/api/quota-reset-events", ({ request }) => {
+    const accountId = new URL(request.url).searchParams.get("accountId");
+    return HttpResponse.json({
+      events: state.quotaResetEvents.filter((event) => accountId === null || event.accountId === accountId),
+    });
   }),
 
   http.put("/api/account-subscriptions/accounts/:accountId", async ({ params, request }) => {
@@ -1622,6 +1633,16 @@ export const handlers = [
     signingSecretConfigured: false, pending: 0, lastDelivery: null,
   })),
   http.get("/api/settings/quota-reset-webhook/destination", () => HttpResponse.json({ url: null })),
+
+  http.get("/api/settings/quota-reset-feeds", () => HttpResponse.json({ feeds: state.quotaResetFeeds })),
+
+  http.put("/api/settings/quota-reset-feeds/:provider", async ({ params, request }) => {
+    const body = (await request.json()) as { enabled: boolean };
+    state.quotaResetFeeds = state.quotaResetFeeds.map((feed) =>
+      feed.provider === params.provider ? { ...feed, enabled: body.enabled } : feed,
+    );
+    return HttpResponse.json({ feeds: state.quotaResetFeeds });
+  }),
 
   http.get("/api/settings/upstream-proxy", () => {
     return HttpResponse.json(state.upstreamProxyAdmin);

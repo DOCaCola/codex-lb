@@ -9,7 +9,7 @@ import { summaryContext } from "@/features/accounts/test-utils";
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import { useDashboardPreferencesStore } from "@/hooks/use-dashboard-preferences";
 import { usePrivacyStore } from "@/hooks/use-privacy";
-import { createAccountSummary } from "@/test/mocks/factories";
+import { createAccountSummary, createQuotaResetAnnouncement } from "@/test/mocks/factories";
 import { server } from "@/test/mocks/server";
 import { renderWithProviders } from "@/test/utils";
 
@@ -43,16 +43,27 @@ function renderSection(summaries: ProviderSummary[], announcement: QuotaResetAnn
 }
 
 function announced(overrides: Partial<QuotaResetAnnouncement> = {}): QuotaResetAnnouncement {
-  return {
-    id: "announcement-1",
+  return createQuotaResetAnnouncement({
     resetsAt: inHours(6),
     comment: "Limits reset for everyone",
     url: "https://example.com/status/1",
-    state: "upcoming",
-    accountsTotal: 3,
-    accountsReset: 0,
-    observations: [],
     ...overrides,
+  });
+}
+
+function source(
+  provider: QuotaResetAnnouncement["sources"][number]["provider"],
+  role: QuotaResetAnnouncement["sources"][number]["role"],
+): QuotaResetAnnouncement["sources"][number] {
+  return {
+    provider,
+    role,
+    postId: "2134162240869916889",
+    postUrl: "https://x.com/thsottiaux/status/2134162240869916889",
+    postedAt: inHours(-0.5),
+    firstSeenAt: inHours(-0.4),
+    expectedAt: null,
+    expired: false,
   };
 }
 
@@ -142,6 +153,56 @@ describe("UpcomingEventsSection", () => {
       expect(row).toHaveAttribute("data-announced", "overdue");
       expect(row).toHaveTextContent("1h 12m ago");
       expect(row).toHaveTextContent("announced reset not observed yet");
+      expect(row).toHaveTextContent("not confirmed yet");
+    });
+
+    it("lists a post that only a tracker has sighted, with the time left open", () => {
+      renderSection(
+        [],
+        announced({ resetsAt: null, announcedAt: inHours(-0.5), comment: null, url: null, sources: [source("tokenusage", "sighting")] }),
+      );
+
+      const row = screen.getByTestId("upcoming-event");
+      expect(row).toHaveAttribute("data-announced", "open");
+      expect(row).toHaveTextContent("post 30m ago");
+      expect(row).toHaveTextContent("All Codex accounts reset post detected, details pending");
+      expect(within(row).getByTestId("announced-reset-feeds")).toHaveTextContent(/^via TokenUsage$/);
+      expect(row).toHaveTextContent("time open");
+    });
+
+    it("names the trackers of a reset announced without a time and groups it apart from the days", () => {
+      useDashboardPreferencesStore.setState({ upcomingHorizon: "7d" });
+      renderSection(
+        [limited("acc", 2)],
+        announced({ resetsAt: null, sources: [source("nextreset", "announcement"), source("tokenusage", "sighting")] }),
+      );
+
+      expect(screen.getByRole("heading", { name: "Announced" })).toBeInTheDocument();
+      const row = screen.getAllByTestId("upcoming-event")[0];
+      expect(row).toHaveTextContent("announced reset of weekly and 5h limits, time open");
+      expect(within(row).getByTestId("announced-reset-feeds")).toHaveTextContent(/^· via TokenUsage, NextReset$/);
+    });
+
+    it("shows a confirmed reset at its confirmation, with the time it stays open", () => {
+      renderSection(
+        [],
+        announced({
+          resetsAt: null,
+          confirmedAt: inHours(-1),
+          state: "rolling",
+          accountsReset: 2,
+          observations: [
+            { accountId: "a", window: "secondary", windowMinutes: 10_080, observedAt: inHours(-0.5) },
+            { accountId: "b", window: "secondary", windowMinutes: 10_080, observedAt: inHours(-0.4) },
+          ],
+        }),
+      );
+
+      const row = screen.getByTestId("upcoming-event");
+      expect(row).toHaveAttribute("data-announced", "confirmed");
+      expect(row).toHaveTextContent("Confirmed");
+      expect(row).toHaveTextContent("All Codex accounts reset confirmed · 2 of 3 accounts reset");
+      expect(row).toHaveTextContent(/open until /);
     });
 
     it("offers the entry only to users who may change operations", () => {

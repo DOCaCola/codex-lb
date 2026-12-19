@@ -109,12 +109,17 @@ export type LimitSummary = {
   stale: boolean;
 };
 
-export type AnnouncedLimitReset = {
-  /** The announced time, an estimate. */
-  at: string;
-  /** True once the announced time has passed without a reset on the account. */
-  passed: boolean;
-};
+export type AnnouncedLimitReset =
+  /** The announced time, an estimate, is ahead and comes before the limit's own reset. */
+  | { state: "ahead"; at: string }
+  /** The announced time has passed without a reset on the account. */
+  | { state: "passed"; at: string }
+  /** The reset is announced without a time. */
+  | { state: "open" }
+  /** Other accounts have received the reset, so this one can follow at any moment. */
+  | { state: "rolling" }
+  /** The provider confirmed the reset at this time and the account has not received it yet. */
+  | { state: "confirmed"; at: string };
 
 /** Share used within the recent-usage period: `short` for 5h limits, `long` for weekly ones. */
 export type RecentUsage = { usedPercent: number; period: "short" | "long" };
@@ -202,7 +207,8 @@ export function linearPacePercent(resetAt: string | null | undefined, windowMinu
 
 /**
  * The announced reset a Codex limit is waiting for. While the announced time is ahead it replaces the limit's own
- * reset when it comes first. Once it has passed, the weekly limit stays marked until its reset is observed.
+ * reset when it comes first. Without a time, once the time has passed, once other accounts have reset or once the
+ * provider confirmed the reset, the weekly limit stays marked until its reset is observed.
  */
 function announcedLimitReset(
   announcement: QuotaResetAnnouncement | null | undefined,
@@ -212,10 +218,14 @@ function announcedLimitReset(
   now: number,
 ): AnnouncedLimitReset | null {
   if (!announcement || hasAnnouncedReset(announcement, accountId)) return null;
-  const at = Date.parse(announcement.resetsAt);
-  if (at <= now) return weekly ? { at: announcement.resetsAt, passed: true } : null;
-  const own = parseDate(resetAt)?.getTime();
-  return own === undefined || at < own ? { at: announcement.resetsAt, passed: false } : null;
+  if (announcement.confirmedAt !== null) return weekly ? { state: "confirmed", at: announcement.confirmedAt } : null;
+  if (announcement.resetsAt !== null && Date.parse(announcement.resetsAt) > now) {
+    const own = parseDate(resetAt)?.getTime();
+    return own === undefined || Date.parse(announcement.resetsAt) < own ? { state: "ahead", at: announcement.resetsAt } : null;
+  }
+  if (!weekly) return null;
+  if (announcement.observations.length > 0) return { state: "rolling" };
+  return announcement.resetsAt === null ? { state: "open" } : { state: "passed", at: announcement.resetsAt };
 }
 
 /** The even-pace share of a window whose plan ends early at an announced reset. */
@@ -331,7 +341,7 @@ function codexSummary(account: AccountSummary, context: SummaryContext, now: num
           "Week",
           usage?.secondaryRemainingPercent,
           account.resetAtSecondary,
-          weeklyAnnounced && !weeklyAnnounced.passed
+          weeklyAnnounced?.state === "ahead"
             ? announcedPacePercent(weeklyAnnounced.at, account.resetAtSecondary, weeklyMinutes, now)
             : linearPacePercent(account.resetAtSecondary, weeklyMinutes, now),
           recentUsage(usage?.secondaryRecentUsedPercent, "long"),

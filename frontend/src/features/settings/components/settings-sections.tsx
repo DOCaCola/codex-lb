@@ -19,6 +19,7 @@ import { ImportSettings } from "@/features/settings/components/import-settings";
 import { CompactionRouteSettings } from "@/features/settings/components/compaction-route-settings";
 import { ModelCatalogueSettings } from "@/features/settings/components/model-catalogue-settings";
 import { ModelRedirectSettings } from "@/features/settings/components/model-redirect-settings";
+import { QuotaResetFeedSettings } from "@/features/settings/components/quota-reset-feed-settings";
 import { QuotaResetWebhookSettings } from "@/features/settings/components/quota-reset-webhook-settings";
 import { ResetCreditSettings } from "@/features/settings/components/reset-credit-settings";
 import { ResilienceSettings } from "@/features/settings/components/resilience-settings";
@@ -264,6 +265,7 @@ export function NotificationsSettingsSection() {
   return (
     <SettingsSection section="notifications">
       <QuotaResetWebhookSettings disabled={controlsDisabled || !canWriteOps} />
+      <QuotaResetFeedSettings disabled={controlsDisabled || !canWriteOps} />
     </SettingsSection>
   );
 }

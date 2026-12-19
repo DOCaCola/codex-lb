@@ -147,6 +147,7 @@ from app.modules.proxy.ring_membership import (
 from app.modules.quota_planner import api as quota_planner_api
 from app.modules.quota_planner.scheduler import build_quota_planner_scheduler
 from app.modules.quota_reset_announcements import api as quota_reset_announcements_api
+from app.modules.quota_reset_announcements.feed_scheduler import build_quota_reset_feed_scheduler
 from app.modules.quota_webhook import api as quota_webhook_api
 from app.modules.quota_webhook.scheduler import build_quota_webhook_scheduler
 from app.modules.rate_limit_reset_credits import api as rate_limit_reset_credits_api
@@ -903,6 +904,7 @@ async def lifespan(app: FastAPI):
     claude_scheduler = build_claude_refresh_scheduler()
     antigravity_scheduler = build_antigravity_refresh_scheduler()
     quota_webhook_worker = build_quota_webhook_scheduler()
+    quota_reset_feed_scheduler = build_quota_reset_feed_scheduler()
     sticky_session_cleanup_scheduler = build_sticky_session_cleanup_scheduler()
     quota_planner_scheduler = build_quota_planner_scheduler()
     auth_guardian_scheduler = build_auth_guardian_scheduler()
@@ -925,6 +927,7 @@ async def lifespan(app: FastAPI):
     await claude_scheduler.start()
     await antigravity_scheduler.start()
     await quota_webhook_worker.start()
+    await quota_reset_feed_scheduler.start()
     await sticky_session_cleanup_scheduler.start()
     await quota_planner_scheduler.start()
     await auth_guardian_scheduler.start()
@@ -1165,6 +1168,7 @@ async def lifespan(app: FastAPI):
         await claude_scheduler.stop()
         await antigravity_scheduler.stop()
         await quota_webhook_worker.stop()
+        await quota_reset_feed_scheduler.stop()
         # Stop the invalidation poller only after the model scheduler: a final
         # leader tick may still bump through the installed poller.
         await cache_poller.stop()
@@ -1315,6 +1319,8 @@ def create_app() -> FastAPI:
     app.include_router(account_notes_api.router)
     app.include_router(account_subscriptions_api.router)
     app.include_router(quota_reset_announcements_api.router)
+    app.include_router(quota_reset_announcements_api.events_router)
+    app.include_router(quota_reset_announcements_api.feeds_router)
     app.include_router(rate_limit_reset_credits_api.router)
     app.include_router(dashboard_api.router)
     app.include_router(usage_api.router)

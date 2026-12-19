@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.crypto import TokenEncryptor
 from app.db.models import (
     Account,
+    QuotaResetEvent,
     QuotaWebhookBaseline,
     QuotaWebhookConfig,
     QuotaWebhookDelivery,
@@ -30,6 +31,9 @@ MAX_PENDING = 1000
 # paused account's slower cadence, so a redemption is still known when the
 # next sample after it arrives.
 REDEMPTION_RETENTION = timedelta(days=8)
+# A redeemed credit can take a few samples to show in the usage endpoint, so a sample
+# taken this soon after the redemption may still carry the old usage.
+REDEMPTION_SETTLE = timedelta(minutes=5)
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,7 +47,7 @@ class DetectedReset:
 class ResetObservation:
     resets: list[DetectedReset]
     # True when the observation wrote more than baselines: the notification outbox is
-    # active or a reset was attributed to an announcement. Its commit must stay durable.
+    # active or a reset entered the history. Its commit must stay durable.
     durable: bool
 
 
@@ -152,7 +156,6 @@ async def observe(
     config = await lock_config(session, create=True)
     assert config is not None
     resets: list[DetectedReset] = []
-    attributed = False
     account = await session.get(Account, account_id)
     if account is None:
         return ResetObservation(resets=resets, durable=config.enabled)
@@ -187,23 +190,25 @@ async def observe(
             if (
                 kind == "unexpected"
                 and redemption is not None
-                and baseline.observed_at < redemption.redeemed_at <= observed_at
+                and await _redemption_explains(session, redemption, account_id, window, baseline, observed_at)
             ):
                 kind = "redeemed"
+            announcement = None
             if kind is not None:
                 resets.append(DetectedReset(window=window, kind=kind, window_minutes=sample.window_minutes))
-            announcement = (
-                await attribute_reset(
-                    session,
+                event = QuotaResetEvent(
+                    id=str(uuid4()),
                     account_id=account_id,
                     window=window,
                     window_minutes=sample.window_minutes,
+                    kind=kind,
+                    used_percent_before=before.used_percent,
+                    used_percent_after=sample.used_percent,
                     observed_at=observed_at,
                 )
-                if kind == "unexpected"
-                else None
-            )
-            attributed = attributed or announcement is not None
+                session.add(event)
+                if kind == "unexpected":
+                    announcement = await attribute_reset(session, event)
             if kind is not None and config.enabled and kind in kinds:
                 await enqueue(
                     session,
@@ -220,10 +225,12 @@ async def observe(
                         "previous_reset_at": _deadline(before.reset_at),
                         "reset_at": _deadline(sample.reset_at),
                         "observed_at": sample.observed_at.isoformat(),
-                        # The operator-entered announcement this surprise reset belongs to.
+                        # The announcement this surprise reset belongs to. It may name no time.
                         "announcement": {
                             "id": announcement.id,
-                            "expected_at": announcement.resets_at.replace(tzinfo=UTC).isoformat(),
+                            "expected_at": announcement.resets_at.replace(tzinfo=UTC).isoformat()
+                            if announcement.resets_at is not None
+                            else None,
                             "comment": announcement.comment,
                             "url": announcement.url,
                         }
@@ -238,7 +245,37 @@ async def observe(
         baseline.identity = identity
         baseline.snapshot = sample.model_dump_json()
         baseline.observed_at = observed_at
-    return ResetObservation(resets=resets, durable=config.enabled or attributed)
+    return ResetObservation(resets=resets, durable=config.enabled or bool(resets))
+
+
+async def _redemption_explains(
+    session: AsyncSession,
+    redemption: QuotaWebhookRedemption,
+    account_id: str,
+    window: str,
+    baseline: QuotaWebhookBaseline,
+    observed_at: datetime,
+) -> bool:
+    """Whether a surprise drop is the reset a redeemed credit granted.
+
+    The first drop of a window after the redemption is. A sample taken while the
+    credit settles may still show the old usage, so the drop can follow it.
+    """
+    if not (
+        redemption.redeemed_at <= observed_at and baseline.observed_at < redemption.redeemed_at + REDEMPTION_SETTLE
+    ):
+        return False
+    claimed = await session.scalar(
+        select(QuotaResetEvent.id)
+        .where(
+            QuotaResetEvent.account_id == account_id,
+            QuotaResetEvent.window == window,
+            QuotaResetEvent.kind == "redeemed",
+            QuotaResetEvent.observed_at >= redemption.redeemed_at,
+        )
+        .limit(1)
+    )
+    return claimed is None
 
 
 def _deadline(value: int | None) -> str | None:
@@ -250,14 +287,14 @@ async def redemption_intent(session: AsyncSession, upstream_account_id: str) -> 
 
     Recorded before the upstream call: an ambiguous consume outcome that did
     reset quota is still reported as redeemed rather than unexpected.
+    Recorded whether or not webhook delivery is enabled, for the reset history.
     """
-    config = await lock_config(session)
-    if config is not None and config.enabled:
-        row = await session.get(QuotaWebhookRedemption, upstream_account_id)
-        if row is None:
-            row = QuotaWebhookRedemption(upstream_account_id=upstream_account_id)
-            session.add(row)
-        row.redeemed_at = now_utc()
+    await lock_config(session, create=True)
+    row = await session.get(QuotaWebhookRedemption, upstream_account_id)
+    if row is None:
+        row = QuotaWebhookRedemption(upstream_account_id=upstream_account_id)
+        session.add(row)
+    row.redeemed_at = now_utc()
     await session.commit()
 
 
