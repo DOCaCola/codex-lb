@@ -46,7 +46,6 @@ VIEWER_ROLE = PRESET_ROLE_IDS[PresetRoleSlug.VIEWER]
 MEMBER_ROLE = PRESET_ROLE_IDS[PresetRoleSlug.MEMBER]
 TRUSTED_HEADER_PROVIDER_ID = auth_provider_id(AuthProviderKind.TRUSTED_HEADER)
 
-_HEAD_REVISION = inspect_migration_state(get_settings().database_url).head_revision
 _PARENT_REVISION = "20260910_010000_add_dashboard_auth_providers"
 _TARGET_REVISION = "20260910_020000_add_dashboard_role_mappings"
 
@@ -612,7 +611,9 @@ async def test_role_mappings_migration_upgrades_and_downgrades(tmp_path) -> None
         # A final walk to head proves the single-head graph. Deliberately not
         # asserted equal to ``_TARGET_REVISION``: this revision is no longer the
         # newest one, and pinning that would break on every later migration.
-        assert result.current_revision == _HEAD_REVISION
+        assert result.current_revision == inspect_migration_state(db_url).head_revision
+        async with engine.connect() as conn:
+            assert await conn.scalar(text("SELECT COUNT(*) FROM dashboard_role_mappings")) == 0
     finally:
         await engine.dispose()
 

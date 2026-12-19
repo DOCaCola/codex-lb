@@ -5,7 +5,7 @@ usage carries ``model_source_id`` instead. Callers outer-join ``Account`` and
 ``ModelSource`` on those columns and use these expressions for the label.
 """
 
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from sqlalchemy import case, func, literal
 from sqlalchemy.orm import InstrumentedAttribute
@@ -22,7 +22,11 @@ def provider_account_key(
     model_source_id: ColumnElement[Any] | InstrumentedAttribute[Any],
 ) -> ColumnElement[str | None]:
     """One distinct identity per provider account; the namespaces keep source and account ids apart."""
-    return func.coalesce(literal("source:") + model_source_id, literal("account:") + account_id)
+    # Both ids are nullable, so the key is too; SQLAlchemy types the coalesce by its first argument.
+    return cast(
+        ColumnElement[str | None],
+        func.coalesce(literal("source:") + model_source_id, literal("account:") + account_id),
+    )
 
 
 def provider_account_name_expr() -> ColumnElement[str | None]:

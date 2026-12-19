@@ -67,7 +67,10 @@ max_items = 6
 # dashboard can still pin the mode at boot, and it is a fallback, never a seed).
 # 97 -> 95 remove-anonymous-telemetry (fork): telemetry_enabled and
 # telemetry_endpoint deleted with the feature.
-max = 95
+# 95 -> 96 http_responses_session_bridge_inline_images_enabled (upstream
+# #2732 switch for the bounded inline-image bridge contract; the fork ships
+# it off, see openspec/specs/responses-api-compat).
+max = 96
 
 [root_files]
 # Complete allowlist of tracked repository-root entries (files and

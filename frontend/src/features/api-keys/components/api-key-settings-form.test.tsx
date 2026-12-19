@@ -70,6 +70,16 @@ describe("ApiKeySettingsForm", () => {
     expect(await saveAndGetPayload(user, onSave)).toEqual({ name: "Renamed key" });
   });
 
+  it("loads the stored Astra notes preference and lets the user turn it off", async () => {
+    const user = userEvent.setup();
+    const { onSave } = renderForm(createApiKey({ autoEnableAstraNotes: true }));
+
+    const toggle = screen.getByRole("switch", { name: "Experimental Astra notes" });
+    expect(toggle).toBeChecked();
+    await user.click(toggle);
+    expect(await saveAndGetPayload(user, onSave)).toEqual({ autoEnableAstraNotes: false });
+  });
+
   it("discards edits and hides the save bar", async () => {
     const user = userEvent.setup();
     const apiKey = createApiKey({ name: "Original" });

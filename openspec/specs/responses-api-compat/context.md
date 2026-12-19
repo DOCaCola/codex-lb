@@ -495,6 +495,15 @@ authorized account outside the ownership constraint.
 
 Native Responses may emit a custom tool call in `response.output_item.done` and finish with `output: []`. Retaining only the terminal output loses the call when the client subsequently sends its result. The HTTP replay collector follows OpenCodex's relay reconstruction: retain indexed completed items, order by index, and prefer a non-empty terminal snapshot. This changes only persistence, not downstream frames. Collection is bounded to 256 items and 8 MiB of serialized item data per attempt; overflow or malformed completed-item identity prevents partial reconstruction. A complete terminal snapshot can still authorize retention after overflow. New/failed attempts discard collected items. Cache-miss recovery remains responsible for histories that cannot be retained. Already-retained incomplete histories are not repaired by this change; the client must resend full history or the entry must expire under the store's retention period.
 
+## Self-contained Codex experimental context replay
+
+Codex 0.153.1 sends inline context with `reasoning.context=all_turns`, local message/tool labels, transcript metadata, correlation IDs, and function/custom tool namespaces. The validator recognizes a closed set of fully supplied items in a temporary projection. The dispatched request keeps the native content and labels.
+
+Context containers authenticate which encrypted tool results came from this proxy for the current key and the recorded source session; history-enabled forks can replay those results after their own session ownership is enforced. HTTP and WebSocket replay classification can project those exact ciphertext parts while keeping encrypted reasoning and unknown stored state account bound. In-memory verification evidence is never accepted from client JSON and is not serialized across replicas or durable restoration.
+
+A complete request containing a notes read can therefore retry on eligible B after a pre-visible quota rejection on A. The source-integrated live CLI check did so, kept notes on their Pro owner and queried both Pro and Plus history. Automated tests also cover this behavior on native WebSocket and HTTP bridging. Appending unknown encrypted reasoning still blocks rotation. Sticky selection, API-key scope, retry limits, file ownership and settlement ordering continue to apply.
+
+
 ## Scheduled retry cleanup races
 
 Scheduled cleanup compares the selected observation timestamp, admission generation, failure count and null-safe failure detail before deletion. For example, an old row at generation 3 survives if a replay claims generation 4 after cleanup selected it, even when the timestamp still meets the age cutoff. A conditional-delete miss ends that cleanup pass after its selected batch; the next scheduled pass applies the normal retention rules to the surviving state. See the scheduled cleanup requirement in [spec.md](spec.md).

@@ -622,6 +622,7 @@ pub(crate) mod tests {
             ping_timeout_ms: Some(120_000),
             proxy_url: None,
             interpret_responses: false,
+            ipc_fragments: false,
         };
         let (mut websocket, response) = connect_native_websocket(&request, &NativeRoots::load())
             .await

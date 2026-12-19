@@ -253,7 +253,9 @@ const RequestLogCostBreakdownSchema = z.object({
   cacheWriteUsd: z.number().nullable().optional(),
 });
 
-const RequestKindSchema = z.enum(["normal", "warmup", "limit_warmup", "prewarm", "compaction", "realtime_live", "count_tokens"]);
+const RequestKindSchema = z.enum([
+  "normal", "warmup", "limit_warmup", "prewarm", "compaction", "realtime_live", "count_tokens", "codex_context",
+]);
 
 const RequestOperationSchema = z.enum([
   "unknown", "responses", "chat_completions", "messages", "count_tokens", "compaction", "composer_prediction",

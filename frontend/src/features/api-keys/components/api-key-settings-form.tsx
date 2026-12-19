@@ -138,6 +138,18 @@ export function ApiKeySettingsForm({
             }
           />
           <SettingRow
+            label={t("apiKeys.form.astraNotes")}
+            description={t("apiKeys.form.astraNotesDescription")}
+            htmlFor="api-key-astra-notes"
+            control={
+              <Switch
+                id="api-key-astra-notes"
+                checked={values.autoEnableAstraNotes}
+                onCheckedChange={(autoEnableAstraNotes) => update({ autoEnableAstraNotes })}
+              />
+            }
+          />
+          <SettingRow
             label={t("apiKeys.form.enforcedModel")}
             description={t("apis.settings.enforcedModelHelp")}
             htmlFor="api-key-enforced-model"

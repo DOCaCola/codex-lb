@@ -13,8 +13,6 @@ from uuid import uuid4
 from app.core import usage as usage_core
 from app.core.balancer import (
     ERROR_BACKOFF_THRESHOLD,
-    HEALTH_TIER_DRAINING,
-    HEALTH_TIER_HEALTHY,
     HEALTH_TIER_PROBING,
     QUOTA_EXCEEDED_COOLDOWN_SECONDS,
     RATE_LIMITED_MIN_COOLDOWN_SECONDS,
@@ -25,10 +23,10 @@ from app.core.balancer import (
     RoutingCostsByAccount,
     RoutingStrategy,
     TrafficClass,
-    evaluate_health_tier,
     handle_permanent_failure,
     handle_quota_exceeded,
     handle_rate_limit,
+    permanent_failure_code_blocks_routing,
     plausible_rate_limit_reset_at,
 )
 from app.core.balancer import select_account as select_account
@@ -61,7 +59,6 @@ from app.core.usage.refresh_policy import usage_freshness_horizon_seconds
 from app.core.utils.time import to_utc_naive, utcnow
 from app.db.models import Account, AccountStatus, AdditionalUsageHistory, StickySessionKind, UsageHistory
 from app.db.snapshot import clone_row
-from app.modules.api_keys.service import API_KEY_USAGE_RESERVATION_MAX_TOKEN_BUDGET
 from app.modules.proxy._load_balancer import quota_recovery
 from app.modules.proxy._load_balancer.error_rate import (
     ErrorRateWeightingPolicy,
@@ -99,7 +96,10 @@ from app.modules.proxy._load_balancer.opportunistic_admission import (
     detached_runtime_snapshot,
     run_opportunistic_admission,
 )
-from app.modules.proxy._load_balancer.quarantine import apply_local_routing_quarantine
+from app.modules.proxy._load_balancer.quarantine import (
+    apply_local_routing_quarantine,
+    retry_routing_block_upgrade,
+)
 from app.modules.proxy._load_balancer.quota_selection import (
     StandardQuotaWindows,
     WeeklyQuota,
@@ -115,6 +115,11 @@ from app.modules.proxy._load_balancer.routing_policy import (
     _additional_quota_routing_policy_override,
     _normalize_account_routing_policy,
     _parse_additional_quota_routing_policies,
+)
+from app.modules.proxy._load_balancer.runtime_pressure import (
+    apply_runtime_pressure_pct,
+    compute_runtime_pressure_pct,
+    sync_runtime_health_tier,
 )
 from app.modules.proxy._load_balancer.sticky_selection import (
     _STICKY_EXISTING_UNSET,
@@ -156,7 +161,6 @@ from app.modules.proxy._load_balancer.sticky_selection import (
 from app.modules.proxy._load_balancer.tunables import (
     RoutingTunables,
     account_lease_stale_ttl_seconds,
-    apply_runtime_pressure,
     resolve_routing_tunables,
 )
 from app.modules.proxy._load_balancer.types import (
@@ -203,11 +207,6 @@ if TYPE_CHECKING:
     from app.modules.proxy.sticky_repository import StickySessionsRepository
 
 logger = logging.getLogger(__name__)
-
-# Largest per-request lease estimate: ``_estimated_lease_tokens_from_request_usage_budget`` caps
-# both its input and its output term at the reservation token budget. One lease of this size adds
-# exactly ``lease_token_weight`` percentage points of pressure.
-MAX_LEASE_ESTIMATE_TOKENS = 2 * API_KEY_USAGE_RESERVATION_MAX_TOKEN_BUDGET
 
 NO_PLAN_SUPPORT_FOR_MODEL = "no_plan_support_for_model"
 ADDITIONAL_QUOTA_DATA_UNAVAILABLE = "additional_quota_data_unavailable"
@@ -1886,6 +1885,8 @@ class LoadBalancer:
             state = self._state_for(account)
             handle_permanent_failure(state, error_code)
             self._sync_runtime_state(account, state)
+            blocks_routing = permanent_failure_code_blocks_routing(error_code)
+            already_routing_blocked = False
             async with self._repo_factory() as repos:
                 # AuthManager._handle_permanent_refresh_failure already writes
                 # the guarded downgrade and updates the refresh caller's object,
@@ -1899,7 +1900,23 @@ class LoadBalancer:
                     state,
                     expected_refresh_token_encrypted=account.refresh_token_encrypted,
                 )
-            if downgraded and state.blocks_routing:
+                if not downgraded and blocks_routing:
+                    # A forced-refresh caller joining an ordinary singleflight
+                    # refresh can hold a stale ACTIVE snapshot after the joined
+                    # refresh already wrote a non-blocking REAUTH_REQUIRED row.
+                    # Re-read and retry the routing-block upgrade only if the
+                    # rejected credential generation is still current.
+                    downgraded, already_routing_blocked = await retry_routing_block_upgrade(
+                        repos.accounts,
+                        self._encryptor,
+                        account,
+                        error_code,
+                        state.status,
+                        state_for=self._state_for,
+                        persist_state_if_current=self._persist_state_if_current,
+                        sync_runtime_state=self._sync_runtime_state,
+                    )
+            if (downgraded or already_routing_blocked) and state.blocks_routing:
                 mark_account_routing_unavailable(account.id)
             self._selection_inputs_cache.invalidate()
             return downgraded
@@ -2047,7 +2064,7 @@ class LoadBalancer:
             if was_probe_eligible and (runtime.error_count > 0 or runtime.last_error_at is not None):
                 quota_recovery.clear_error_history(runtime, bump_versions=True)
 
-            _sync_runtime_health_tier(
+            sync_runtime_health_tier(
                 account_id=account_id,
                 status=account_status,
                 used_percent=health_primary_used,
@@ -2065,7 +2082,7 @@ class LoadBalancer:
             runtime.probe_success_streak += 1
             runtime.version += 1
             runtime.health_version += 1
-            _sync_runtime_health_tier(
+            sync_runtime_health_tier(
                 account_id=account_id,
                 status=account_status,
                 used_percent=health_primary_used,
@@ -2659,7 +2676,7 @@ def _state_from_account(
     if soft_drain_enabled is None:
         # C2-3 resilience toggles: callers pass the dashboard value; None (tests, tools) = env alias / default.
         soft_drain_enabled = resolve_resilience_toggles(None, startup_settings=get_settings()).soft_drain_enabled
-    new_tier = _sync_runtime_health_tier(
+    new_tier = sync_runtime_health_tier(
         account_id=account.id,
         status=status,
         used_percent=used_percent,
@@ -2670,19 +2687,13 @@ def _state_from_account(
         soft_drain_enabled=soft_drain_enabled,
     )
 
-    inflight_pressure_pct = (
-        runtime.inflight_response_creates + runtime.inflight_streams
-    ) * tunables.inflight_penalty_pct
-    # Pressure terms are percentage points: one maximum-size lease adds exactly
-    # ``lease_token_weight`` points on every plan (no plan-capacity scaling).
-    leased_token_pressure_pct = tunables.lease_token_weight * runtime.leased_tokens / MAX_LEASE_ESTIMATE_TOKENS
     long_window_key = "secondary"
     if effective_secondary_entry is not None and effective_secondary_entry.window == "monthly":
         long_window_key = "monthly"
     capacity_credits = usage_core.capacity_for_plan(account.plan_type, long_window_key) or 0.0
-    pressure_pct = inflight_pressure_pct + leased_token_pressure_pct
-    effective_used_percent = apply_runtime_pressure(used_percent, pressure_pct)
-    effective_secondary_used_percent = apply_runtime_pressure(secondary_used, pressure_pct)
+    pressure_pct = compute_runtime_pressure_pct(runtime, tunables)
+    effective_used_percent = apply_runtime_pressure_pct(used_percent, pressure_pct)
+    effective_secondary_used_percent = apply_runtime_pressure_pct(secondary_used, pressure_pct)
     usage_exhaustion_evidence_status = status in (AccountStatus.QUOTA_EXCEEDED, AccountStatus.RATE_LIMITED)
 
     return AccountState(
@@ -2716,63 +2727,6 @@ def _state_from_account(
             runtime, now, policy=ErrorRateWeightingPolicy(enabled=tunables.error_rate_weighting_enabled)
         ),
     )
-
-
-def _sync_runtime_health_tier(
-    *,
-    account_id: str,
-    status: AccountStatus,
-    used_percent: float | None,
-    secondary_used_percent: float | None,
-    routing_policy: str,
-    runtime: RuntimeState,
-    now: float,
-    soft_drain_enabled: bool,
-) -> int:
-    before = (
-        runtime.health_tier,
-        runtime.drain_entered_at,
-        runtime.probe_success_streak,
-    )
-    if soft_drain_enabled:
-        new_tier = evaluate_health_tier(
-            AccountState(
-                account_id=account_id,
-                status=status,
-                used_percent=used_percent,
-                secondary_used_percent=secondary_used_percent,
-                last_error_at=runtime.last_error_at,
-                error_count=runtime.error_count,
-                health_tier=runtime.health_tier,
-                routing_policy=routing_policy,
-            ),
-            now=now,
-            drain_entered_at=runtime.drain_entered_at,
-            probe_success_streak=runtime.probe_success_streak,
-            # Drain/probe thresholds are fixed in
-            # ``app/core/balancer/logic.py`` (evaluate_health_tier defaults).
-        )
-        if new_tier == HEALTH_TIER_DRAINING and runtime.health_tier != HEALTH_TIER_DRAINING:
-            runtime.drain_entered_at = now
-            runtime.probe_success_streak = 0
-        if new_tier == HEALTH_TIER_HEALTHY:
-            runtime.drain_entered_at = None
-            runtime.probe_success_streak = 0
-        runtime.health_tier = new_tier
-    else:
-        runtime.health_tier = HEALTH_TIER_HEALTHY
-        runtime.drain_entered_at = None
-        runtime.probe_success_streak = 0
-
-    after = (
-        runtime.health_tier,
-        runtime.drain_entered_at,
-        runtime.probe_success_streak,
-    )
-    if after != before:
-        runtime.version += 1
-        runtime.health_version += 1
-    return runtime.health_tier
 
 
 def background_recovery_state_from_account(

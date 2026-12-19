@@ -29,6 +29,7 @@ from app.core.clients.proxy import (
     _payload_uses_responses_lite,
     _response_create_inline_image_notice_item,
     _response_create_recent_suffix_start,
+    _response_create_too_large_error_envelope,
     _should_slim_historical_tool_output,
     _slim_historical_response_content,
     _ws_transport_payload_budget_bytes,
@@ -40,7 +41,11 @@ from app.core.errors import openai_error
 from app.core.ingress_limits import MAX_CONFIGURABLE_RESPONSES_BODY_BYTES
 from app.core.ingress_policy import responses_body_limit_bytes
 from app.core.openai.reasoning import ensure_native_provider_history
-from app.core.openai.requests import ResponsesRequest, sanitize_native_responses_input
+from app.core.openai.requests import (
+    ResponsesRequest,
+    hosted_computer_screenshot_count,
+    sanitize_native_responses_input,
+)
 from app.core.types import JsonValue
 from app.core.utils.encoded_json import encode_json_object_by_item
 from app.core.utils.json_guards import is_json_mapping
@@ -619,6 +624,34 @@ def _enforce_response_create_size_limit(request_state: _WebSocketRequestState) -
         return
 
     payload_size = utf8_size(request_text)
+    # An inline-image bridge request carries the cap of its upstream WebSocket
+    # frame on the request state. That request stays on the bridge connection,
+    # so the frame cap refuses it before the HTTP budget below applies.
+    frame_cap = request_state.response_create_max_bytes_override
+    if frame_cap is not None and payload_size > frame_cap:
+        payload = _response_create_too_large_error_envelope(
+            payload_size,
+            frame_cap,
+            hosted_screenshots=_request_text_hosted_screenshot_count(request_text),
+        )
+        error = payload["error"]
+        write_response_create_dump = _service_global_or("_write_response_create_dump", _write_response_create_dump)
+        write_response_create_dump(
+            request_state,
+            account_id_value=None,
+            error_code=cast(str, error.get("code") or "payload_too_large"),
+            error_message=error.get("message"),
+            log_prefix="guarded",
+        )
+        # 400, not 413: the Codex client surfaces 400 immediately as a non-retryable
+        # invalid request, while 413 burns five full-payload retries and then pins the
+        # session to HTTP transport.
+        raise ProxyResponseError(
+            400,
+            payload,
+            failure_phase="validation",
+            failure_detail=f"response.create_bytes={payload_size}",
+        )
     # HTTP can carry frames beyond the WS ceiling. Bound fully expanded replay
     # bodies by the Responses HTTP budget, including injected metadata.
     max_bytes = responses_body_limit_bytes()
@@ -653,6 +686,22 @@ def _enforce_response_create_size_limit(request_state: _WebSocketRequestState) -
             max_bytes,
             request_state.previous_response_id,
         )
+
+
+def _request_text_hosted_screenshot_count(request_text: str) -> int:
+    """Count the hosted screenshots in a rejected request, which slimming cannot replace (#1950).
+
+    Runs only on the rejection path, and parses only a request that names a hosted screenshot.
+    """
+
+    if '"computer_screenshot"' not in request_text:
+        return 0
+    try:
+        parsed = json.loads(request_text)
+    except ValueError:
+        return 0
+    input_value = parsed.get("input") if isinstance(parsed, dict) else None
+    return hosted_computer_screenshot_count(input_value) if isinstance(input_value, list) else 0
 
 
 def _maybe_dump_oversized_response_create_request(

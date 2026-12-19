@@ -63,7 +63,11 @@ def lower_codex_lb_compaction_items(payload: MutableJsonObject) -> None:
     changed = False
     lowered: list[JsonValue] = []
     for index, item in enumerate(input_value):
-        if not is_json_mapping(item) or item.get("type") not in _COMPACTION_ITEM_TYPES:
+        if (
+            not is_json_mapping(item)
+            or not isinstance(item_type := item.get("type"), str)
+            or item_type not in _COMPACTION_ITEM_TYPES
+        ):
             lowered.append(item)
             continue
         summary = _proxy_compaction_summary(item, index)

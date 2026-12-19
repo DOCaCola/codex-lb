@@ -27,6 +27,7 @@ pub const CAPABILITIES: &[&str] = &[
     "websocket_responses_routing_v1",
     "websocket_close_frame_provenance_v1",
     "websocket_fragmented_send_v1",
+    "websocket_ipc_fragments_v1",
     "websocket_send_ack",
 ];
 
@@ -122,6 +123,8 @@ pub struct NativeWebSocketRequest {
     pub proxy_url: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub interpret_responses: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ipc_fragments: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -180,6 +183,8 @@ pub enum NativeEvent {
     WebsocketText {
         request_id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        more: bool,
     },
     WebsocketResponsesText {
         request_id: String,
@@ -192,6 +197,8 @@ pub enum NativeEvent {
     WebsocketBinary {
         request_id: String,
         data: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        more: bool,
     },
     WebsocketSent {
         request_id: String,

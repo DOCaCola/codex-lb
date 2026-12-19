@@ -97,8 +97,12 @@ def is_account_neutral_safety_policy_rejection(
     )
 
 
-def is_model_scoped_upstream_rejection(message: str | None) -> bool:
-    """Match the ChatGPT model-entitlement rejection for *any* requested model.
+def is_model_scoped_upstream_rejection(
+    message: str | None,
+    *,
+    error_code: str | None = None,
+) -> bool:
+    """Match exact upstream rejections that describe a model, not an account.
 
     The rejection names the model, not the account: it reproduces on every
     request for that model and says nothing about whether the serving account
@@ -106,12 +110,12 @@ def is_model_scoped_upstream_rejection(message: str | None) -> bool:
     rejection out of account health while leaving failover alone -- a different
     account may hold a different entitlement.
 
-    Unlike ``_is_account_model_unsupported_error`` this does not require the
-    caller to know the requested model or the normalized error code. Upstream
-    delivers this rejection over the Codex WebSocket with neither ``code`` nor
-    ``type`` populated, which normalizes to the ``upstream_error`` fallback, so
-    a code-gated match misses it on the live stream path.
+    ``model_not_found`` is authoritative even when upstream changes the human
+    message. Code-less legacy WebSocket rejections still use the exact message
+    shape, because those frames normalize to ``upstream_error``.
     """
+    if error_code == "model_not_found":
+        return True
     if message is None:
         return False
     return _MODEL_UNSUPPORTED_MESSAGE_RE.fullmatch(" ".join(message.split())) is not None
@@ -208,7 +212,13 @@ def classify_upstream_failure(
         # chose.
         failure_class = "rate_limit"
     elif (
-        error_code in _TRANSIENT_CODES
+        # A model catalog is global, but upstream entitlement can differ by
+        # subscription account and change during a rollout. Before any output
+        # is visible, let a different eligible account answer this rejection.
+        # If every candidate rejects it, the bounded attempt loop still
+        # surfaces the original model-not-found response.
+        error_code == "model_not_found"
+        or error_code in _TRANSIENT_CODES
         or is_upstream_model_capacity_error(error.get("message"), code=error_code)
         or (http_status is not None and http_status >= 500)
     ):
@@ -234,9 +244,13 @@ def is_upstream_burst_rejection(*, error_code: str, failure_class: FailureClass,
     A model admission limit is the one coded 429 filed as transient. It refuses
     one model until its ``Retry-After`` of seconds to minutes, which neither
     the account-wide burst cooldown nor the seconds-long same-account retry can
-    wait out, so it is not a burst: its own model cooldown moves the turn."""
+    wait out, so it is not a burst: its own model cooldown moves the turn. A
+    model rejection names the model, never the account's request rate."""
     return (
-        http_status == 429 and failure_class == "retryable_transient" and error_code not in MODEL_ADMISSION_LIMIT_CODES
+        http_status == 429
+        and failure_class == "retryable_transient"
+        and error_code != "model_not_found"
+        and error_code not in MODEL_ADMISSION_LIMIT_CODES
     )
 
 
@@ -452,6 +466,14 @@ def _parse_openai_error(payload: Mapping[str, object]) -> OpenAIError | None:
         )
     parsed.set_param_state(param_state)
     return parsed
+
+
+def openai_error_code_from_payload(payload: Mapping[str, object]) -> str | None:
+    """Return the normalized OpenAI error code from a proxy error payload."""
+    error = _parse_openai_error(payload)
+    if error is None:
+        return None
+    return _normalize_error_code(error.code, error.type)
 
 
 def _openai_error_param(error: OpenAIError | None) -> OpenAIErrorParam:

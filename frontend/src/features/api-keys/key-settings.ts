@@ -18,6 +18,7 @@ export type KeySettings = {
   trafficClass: TrafficClass;
   allowedModels: string[];
   applyToCodexModel: boolean;
+  autoEnableAstraNotes: boolean;
   enforcedModel: string;
   allowedReasoningEfforts: ReasoningEffortType[];
   enforcedReasoningEffort: string;
@@ -38,6 +39,7 @@ export function savedSettings(apiKey: ApiKey): KeySettings {
     trafficClass: apiKey.trafficClass,
     allowedModels: apiKey.allowedModels ?? [],
     applyToCodexModel: apiKey.applyToCodexModel,
+    autoEnableAstraNotes: apiKey.autoEnableAstraNotes,
     enforcedModel: apiKey.enforcedModel ?? "",
     allowedReasoningEfforts: apiKey.allowedReasoningEfforts ?? [],
     enforcedReasoningEffort: apiKey.enforcedReasoningEffort ?? "none",
@@ -75,6 +77,9 @@ export function buildSettingsPayload(apiKey: ApiKey, values: KeySettings): ApiKe
     payload.allowedModels = values.allowedModels.length > 0 ? values.allowedModels : null;
   }
   if (values.applyToCodexModel !== saved.applyToCodexModel) payload.applyToCodexModel = values.applyToCodexModel;
+  if (values.autoEnableAstraNotes !== saved.autoEnableAstraNotes) {
+    payload.autoEnableAstraNotes = values.autoEnableAstraNotes;
+  }
   if (values.enforcedModel.trim() !== saved.enforcedModel) payload.enforcedModel = values.enforcedModel.trim() || null;
   if (!sameSet(values.allowedReasoningEfforts, saved.allowedReasoningEfforts)) {
     payload.allowedReasoningEfforts = values.allowedReasoningEfforts.length > 0 ? values.allowedReasoningEfforts : null;
