@@ -13,7 +13,7 @@ from app.db.session import SessionLocal
 from app.modules.claude.failover import Refusal, record_refusals
 from app.modules.claude.opaque import ClaudeOpaqueState, OpaqueScope
 from app.modules.claude.resources import ResourceScope, record_origins, resolve_origins
-from app.modules.proxy.replay_store import HTTPFallbackReplayStore, ReplayScope
+from app.modules.proxy.replay_store import ReplayScope, continuation_store
 from tests.integration.test_claude_inference import install_upstream, native_headers
 from tests.integration.test_claude_pool_exhaustion import exhaust
 from tests.integration.test_claude_resources import blocks
@@ -67,7 +67,7 @@ async def test_http_owned_quota_preserves_history_without_dispatch(
     await exhaust(pool[0], deadline)
     history = owned_history(pool[0])
     original = deepcopy(history)
-    store = HTTPFallbackReplayStore(get_settings().data_dir / "http-fallback-replay")
+    store = continuation_store(get_settings().data_dir)
     scope = ReplayScope(None, CONVERSATION)
     if retained:
         await store.remember(

@@ -11,7 +11,7 @@ from app.core.crypto import TokenEncryptor
 from app.modules.claude.client import ClaudeClient
 from app.modules.claude.opaque import ClaudeOpaqueState, OpaqueScope
 from app.modules.claude.schemas import CatalogModel, UsageSnapshot
-from app.modules.proxy.replay_store import HTTPFallbackReplayStore, ReplayScope
+from app.modules.proxy.replay_store import ReplayScope, continuation_store
 from tests.integration.test_claude_accounts import import_body, install_profile_stub
 from tests.integration.test_claude_inference import install_upstream
 from tests.integration.test_claude_routing import ADAPTIVE_XHIGH
@@ -100,7 +100,7 @@ async def test_sol_to_opus_http_preserves_readable_history_and_retained_state(
         completed = next(event["response"] for event in events if event["type"] == "response.completed")
     else:
         completed = response.json()
-    store = HTTPFallbackReplayStore(get_settings().data_dir / "http-fallback-replay")
+    store = continuation_store(get_settings().data_dir)
     retained = await store.load(ReplayScope(None, HEADERS["session_id"]), completed["id"])
     assert retained is not None
     assert retained.expand([])[: len(original["input"])] == original["input"]
@@ -253,7 +253,7 @@ async def test_sol_to_opus_websocket_projects_history(async_client, opus_pool, m
             assert event["type"] != "error", event
             if event["type"] == "response.completed":
                 assert_portable(captured[0][2], readable=readable, completed=not active)
-                store = HTTPFallbackReplayStore(get_settings().data_dir / "http-fallback-replay")
+                store = continuation_store(get_settings().data_dir)
                 retained = await store.load(ReplayScope(None, HEADERS["session_id"]), event["response"]["id"])
                 assert retained is not None
                 assert retained.expand([])[: len(request["input"])] == request["input"]

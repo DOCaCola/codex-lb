@@ -20,7 +20,7 @@ from app.modules.proxy.affinity import _owner_lookup_session_id_from_headers
 from app.modules.proxy.checkpoint_handoff import CheckpointResolver
 from app.modules.proxy.checkpoint_history import materialize_source_checkpoints
 from app.modules.proxy.replay_output import ReplayOutputCollector
-from app.modules.proxy.replay_store import HTTPFallbackReplayStore, ReplayScope
+from app.modules.proxy.replay_store import ReplayScope, continuation_store
 
 
 class SourceContinuation:
@@ -33,9 +33,10 @@ class SourceContinuation:
             api_key.id if api_key else None,
             conversation_id or self.session_id or "source-responses",
         )
-        self.store = HTTPFallbackReplayStore(get_settings().data_dir / "http-fallback-replay")
+        self.store = continuation_store(get_settings().data_dir)
         self.source_id = source_id
         self.payload: dict[str, JsonValue] = {}
+        self.continued_response_id: str | None = None
         self.chat_input: list[JsonValue] | None = None
         self.chat_instructions: str | None = None
         self.retain_incomplete = retain_incomplete
@@ -61,6 +62,7 @@ class SourceContinuation:
                 raise ClientPayloadError("Input must be text or a list", param="input")
             result["input"] = history.expand(cast(list[JsonValue], delta))
             result.pop("previous_response_id", None)
+            self.continued_response_id = previous
         result["store"] = False
         result = await materialize_source_checkpoints(result, self.api_key, resolve=resolve)
         self.payload = result
@@ -80,6 +82,8 @@ class SourceContinuation:
             self.source_id,
             chat_input=self.chat_input,
             chat_instructions=self.chat_instructions,
+            # A client may discard an incomplete turn and continue from the earlier response.
+            supersedes=self.continued_response_id if response.get("status") == "completed" else None,
         )
 
     async def stream(self, body: AsyncIterator[str]) -> AsyncIterator[str]:

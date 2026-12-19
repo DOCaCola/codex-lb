@@ -138,7 +138,7 @@ async def test_http_external_task_preserves_text_images_in_established_history(
     async_client, pool, monkeypatch, path, stream
 ):
     from app.core.config.settings import get_settings
-    from app.modules.proxy.replay_store import HTTPFallbackReplayStore, ReplayScope
+    from app.modules.proxy.replay_store import ReplayScope, continuation_store
 
     captured, closed = install_upstream(monkeypatch)
     headers = {"session_id": "established-task"}
@@ -171,7 +171,7 @@ async def test_http_external_task_preserves_text_images_in_established_history(
         {"type": "image", "source": {"type": "url", "url": "https://example.com/task.png"}},
         {"type": "text", "text": "After image", "cache_control": {"type": "ephemeral", "ttl": "1h"}},
     ]
-    store = HTTPFallbackReplayStore(get_settings().data_dir / "http-fallback-replay")
+    store = continuation_store(get_settings().data_dir)
     retained = await store.load(ReplayScope(None, "established-task"), response_id)
     assert retained is not None
     assert retained.input[-1] == task
@@ -181,7 +181,7 @@ async def test_http_external_task_preserves_text_images_in_established_history(
 @pytest.mark.parametrize("seed", [SEED, *TASKS])
 async def test_http_continuation_restores_real_tool_pair_after_seed(async_client, pool, monkeypatch, path, seed):
     from app.core.config.settings import get_settings
-    from app.modules.proxy.replay_store import HTTPFallbackReplayStore, ReplayScope
+    from app.modules.proxy.replay_store import ReplayScope, continuation_store
 
     captured, _ = install_upstream(
         monkeypatch,
@@ -205,7 +205,7 @@ async def test_http_continuation_restores_real_tool_pair_after_seed(async_client
         json.loads(line[6:]) for line in first.text.splitlines() if line.startswith("data: ") and line != "data: [DONE]"
     ]
     response_id = next(event["response"]["id"] for event in events if event["type"] == "response.completed")
-    store = HTTPFallbackReplayStore(get_settings().data_dir / "http-fallback-replay")
+    store = continuation_store(get_settings().data_dir)
     retained = await store.load(ReplayScope(None, "tool-context"), response_id)
     assert retained is not None
     assert retained.input == [seed]

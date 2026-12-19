@@ -622,7 +622,7 @@ async def test_claude_chat_owner_unavailable_reconstructs_on_other_account(async
 
 async def test_claude_chat_ambiguous_signed_replay_reconstructs_visible_cycle(async_client, pool, monkeypatch):
     from app.core.config.settings import get_settings
-    from app.modules.proxy.replay_store import HTTPFallbackReplayStore, ReplayScope
+    from app.modules.proxy.replay_store import ReplayScope, continuation_store
 
     await _enable_api_key_auth(async_client)
     key, key_id = await _create_limited_key(async_client, pool[0], name="claude-chat-ambiguous-replay")
@@ -652,7 +652,7 @@ async def test_claude_chat_ambiguous_signed_replay_reconstructs_visible_cycle(as
         },
     )
     assert first.status_code == 200, first.text
-    store = HTTPFallbackReplayStore(get_settings().data_dir / "http-fallback-replay")
+    store = continuation_store(get_settings().data_dir)
     scope = ReplayScope(key_id, "source-responses")
     records = await store.histories(scope)
     assert len(records) == 1

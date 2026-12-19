@@ -8,7 +8,7 @@ import pytest
 
 from app.core.clock import RealClock
 from app.core.types import JsonValue
-from app.modules.proxy.replay_store import HTTPFallbackReplayStore, ReplayScope
+from app.modules.proxy.replay_store import HTTPFallbackReplayStore, ReplayScope, continuation_store
 
 
 @pytest.mark.asyncio
@@ -91,6 +91,78 @@ async def test_replay_expires_without_extending_on_read(tmp_path):
     assert await store.load(scope, "resp") is None
     assert await store.histories(scope) == []
     assert not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_continuation_history_outlasts_a_pause_of_hours_and_expires_after_a_day(tmp_path):
+    now = [1000.0]
+
+    class TestClock(RealClock):
+        def time(self) -> float:
+            return now[0]
+
+    store = continuation_store(tmp_path, clock=TestClock())
+    assert store.directory == tmp_path / "http-fallback-replay"
+    scope = ReplayScope("key", "thread")
+    await store.remember(scope, "resp", '{"model":"m","input":[]}', [], "acct")
+    now[0] += 4 * 3600
+    await store.sweep()
+    # Another user of the directory prunes with the same retention.
+    assert await continuation_store(tmp_path, clock=TestClock()).load(scope, "resp") is not None
+    now[0] += 20 * 3600
+    assert await store.load(scope, "resp") is None
+    assert not list(store.directory.glob("*.replay"))
+
+
+@pytest.mark.asyncio
+async def test_a_continued_record_keeps_an_hour_and_its_successor_a_day(tmp_path):
+    now = [1000.0]
+
+    class TestClock(RealClock):
+        def time(self) -> float:
+            return now[0]
+
+    store = continuation_store(tmp_path, clock=TestClock())
+    scope = ReplayScope("key", "thread")
+    await store.remember(scope, "first", '{"model":"m","input":[]}', [], "acct")
+    now[0] += 2 * 3600
+    await store.remember(scope, "second", '{"model":"m","input":[]}', [], "acct", supersedes="first")
+    now[0] += 3599
+    # A retry of the second turn still finds the history it continued from.
+    assert await store.load(scope, "first") is not None
+    now[0] += 2
+    assert await store.load(scope, "first") is None
+    now[0] += 22 * 3600
+    assert await store.load(scope, "second") is not None
+    now[0] += 3600
+    assert await store.load(scope, "second") is None
+
+
+@pytest.mark.asyncio
+async def test_budgets_evict_a_superseded_record_before_an_older_live_one(tmp_path):
+    now = [1000.0]
+
+    class TestClock(RealClock):
+        def time(self) -> float:
+            return now[0]
+
+    store = HTTPFallbackReplayStore(tmp_path, ttl_seconds=24 * 3600, max_entries=2, clock=TestClock())
+    idle = ReplayScope("key", "idle-thread")
+    busy = ReplayScope("key", "busy-thread")
+    await store.remember(idle, "idle", '{"model":"m","input":[]}', [], "acct")
+    for index in range(1, 5):
+        now[0] += 60
+        await store.remember(
+            busy,
+            f"busy_{index}",
+            '{"model":"m","input":[]}',
+            [],
+            "acct",
+            supersedes=f"busy_{index - 1}" if index > 1 else None,
+        )
+    assert await store.load(idle, "idle") is not None
+    assert await store.load(busy, "busy_4") is not None
+    assert await store.load(busy, "busy_3") is None
 
 
 @pytest.mark.asyncio

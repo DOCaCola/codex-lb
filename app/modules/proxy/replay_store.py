@@ -10,6 +10,16 @@ Records are encoded, hashed, written and decoded one history item at a time.
 The work runs in a worker thread, and a single ``json`` call over an
 image-heavy history would hold the interpreter lock, and with it the event
 loop, for its whole duration.
+
+Continuation history is kept for a day. A stateless provider cannot recover a
+turn whose history expired, so retention has to outlast the pauses between
+turns of a working session. OpenCodex keeps its response state for the same
+period (RESPONSE_TTL_MS).
+
+Every turn stores the whole conversation so far, so the record a turn
+continued from is superseded once the turn's own record exists. Only a retry
+of that turn reads the older record again. It is left an hour to live, which
+keeps a day of retention within the entry and byte budgets.
 """
 
 from __future__ import annotations
@@ -37,6 +47,9 @@ logger = logging.getLogger(__name__)
 
 # A record file starts with the hex SHA-256 of its body and a newline.
 _DIGEST_HEADER_BYTES = hashlib.sha256().digest_size * 2 + 1
+
+CONTINUATION_RETENTION_SECONDS = 24 * 60 * 60
+SUPERSEDED_RETENTION_SECONDS = 60 * 60
 
 
 @dataclass(frozen=True)
@@ -121,6 +134,7 @@ class HTTPFallbackReplayStore:
         directory: Path,
         *,
         ttl_seconds: float = 3600,
+        superseded_ttl_seconds: float = SUPERSEDED_RETENTION_SECONDS,
         max_entries: int = 1000,
         max_entry_bytes: int = 256 * 1024 * 1024,
         max_total_bytes: int = 1024 * 1024 * 1024,
@@ -129,6 +143,7 @@ class HTTPFallbackReplayStore:
     ) -> None:
         self.directory = directory
         self.ttl_seconds = ttl_seconds
+        self.superseded_ttl_seconds = superseded_ttl_seconds
         self.max_entries = max_entries
         self.max_entry_bytes = max_entry_bytes
         self.max_total_bytes = max_total_bytes
@@ -162,6 +177,17 @@ class HTTPFallbackReplayStore:
         while total > self.max_memory_bytes:
             _, (_, removed) = self._resident.popitem(last=False)
             total -= len(removed)
+
+    def _supersede(self, path: Path) -> None:
+        """Leave a superseded record ``superseded_ttl_seconds`` to live.
+
+        A record's modification time is its retention clock. Moving it back
+        also makes the record the first one evicted under the budgets.
+        """
+        stamp = self._clock.time() - (self.ttl_seconds - self.superseded_ttl_seconds)
+        if path.exists() and path.stat().st_mtime > stamp:
+            os.utime(path, (stamp, stamp))
+            self._resident.pop(path, None)
 
     def _prune(self, *, incoming_bytes: int = 0) -> None:
         entries: list[tuple[float, Path, int]] = []
@@ -272,7 +298,10 @@ class HTTPFallbackReplayStore:
         original_input: JsonValue = None,
         chat_input: list[JsonValue] | None = None,
         chat_instructions: str | None = None,
+        *,
+        supersedes: str | None = None,
     ) -> None:
+        """Retain a turn's history; ``supersedes`` names the response the turn continued from."""
         try:
             await anyio.to_thread.run_sync(
                 self._remember,
@@ -284,6 +313,7 @@ class HTTPFallbackReplayStore:
                 original_input,
                 chat_input,
                 chat_instructions,
+                supersedes,
                 limiter=self._limiter,
             )
         except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
@@ -301,6 +331,7 @@ class HTTPFallbackReplayStore:
         original_input: JsonValue,
         chat_input: list[JsonValue] | None,
         chat_instructions: str | None,
+        supersedes: str | None,
     ) -> None:
         request = loads_json_object(request_text)
         if request.get("previous_response_id"):
@@ -327,6 +358,9 @@ class HTTPFallbackReplayStore:
         with self._locked():
             path = self._path(scope, response_id)
             path.unlink(missing_ok=True)
+            if supersedes is not None:
+                # Before pruning, so the budgets evict it ahead of an older live record.
+                self._supersede(self._path(scope, supersedes))
             self._prune(incoming_bytes=size)
             fd, name = tempfile.mkstemp(suffix=".tmp", dir=self.directory)
             temporary = Path(name)
@@ -383,3 +417,14 @@ class HTTPFallbackReplayStore:
         if self.directory.exists():
             with self._locked():
                 self._prune()
+
+
+def continuation_store(data_dir: Path, *, clock: Clock = REAL_CLOCK) -> HTTPFallbackReplayStore:
+    """The continuation history shared by native HTTP fallback and stateless model sources.
+
+    Each instance prunes the directory with its own retention, so every user of
+    the directory is built here.
+    """
+    return HTTPFallbackReplayStore(
+        data_dir / "http-fallback-replay", ttl_seconds=CONTINUATION_RETENTION_SECONDS, clock=clock
+    )

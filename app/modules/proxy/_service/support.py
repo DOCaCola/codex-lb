@@ -1174,6 +1174,8 @@ class _WebSocketRequestState:
     upstream_transport: str | None = _REQUEST_TRANSPORT_WEBSOCKET
     http_replay_conversation_id: str | None = None
     http_replay_input: JsonValue = None
+    # The retained response this request's history was expanded from.
+    http_replay_continued_response_id: str | None = None
     http_replay_output: ReplayOutputCollector = field(default_factory=ReplayOutputCollector)
     # The request's logical input with its anchor resolved: an unanchored
     # request's own input, or the anchored response's history followed by the

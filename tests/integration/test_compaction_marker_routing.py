@@ -14,7 +14,7 @@ from app.core.openai.compaction import decode_codex_lb_compaction_summary, encod
 from app.core.openai.models import OpenAIResponsePayload
 from app.core.openai.requests import sanitize_native_responses_input
 from app.modules.proxy import service as proxy_service
-from app.modules.proxy.replay_store import HTTPFallbackReplayStore, ReplayScope
+from app.modules.proxy.replay_store import ReplayScope, continuation_store
 from tests.integration import test_claude_provider_history as provider_fixtures
 from tests.integration.model_source_helpers import _create_model_source, stub_source_upstreams
 from tests.integration.test_claude_inference import install_upstream
@@ -54,7 +54,7 @@ def assert_projected(body):
 
 
 async def assert_retained(response_id, original):
-    store = HTTPFallbackReplayStore(get_settings().data_dir / "http-fallback-replay")
+    store = continuation_store(get_settings().data_dir)
     retained = await store.load(ReplayScope(None, HEADERS["session_id"]), response_id)
     assert retained is not None
     assert retained.expand([])[: len(original)] == original

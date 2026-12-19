@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from unittest.mock import AsyncMock
 
 import pytest
@@ -11,6 +12,7 @@ from starlette.requests import Request
 
 from app.core.auth import dependencies as auth_dependencies
 from app.core.auth.dashboard_access import guest_principal
+from app.core.config.settings import get_settings
 from app.core.openai.compaction import decode_codex_lb_compaction_summary
 from app.core.openai.exceptions import ClientPayloadError
 from app.db.models import ModelSource, RequestLog
@@ -20,6 +22,7 @@ from app.modules.model_sources import pooled_accounts as routing
 from app.modules.model_sources.continuation import SourceContinuation
 from app.modules.openrouter.client import OpenRouterClient, OpenRouterError
 from app.modules.openrouter.schemas import CatalogResponse, CreditInfo, KeyInfo
+from app.modules.proxy.replay_store import ReplayScope, continuation_store
 from tests.integration.model_source_helpers import (
     _enable_api_key_auth,
     completed_responses_sse,
@@ -587,6 +590,32 @@ async def test_missing_source_history_never_dispatches_incomplete_input(async_cl
         )
 
 
+async def test_source_turn_supersedes_the_history_it_continued_from(async_client):
+    request = Request({"type": "http", "headers": [(b"session_id", b"superseding-session")]})
+    message = {"type": "message", "id": "msg_source", "role": "assistant", "content": []}
+    first = SourceContinuation(request, None, "src_provider")
+    await first.expand({"model": "openrouter/vendor/test", "input": [{"role": "user", "content": "Original"}]})
+    await first.remember({"id": "resp_first", "status": "completed", "output": [message]})
+    second = SourceContinuation(request, None, "src_provider")
+    await second.expand({"model": "openrouter/vendor/test", "previous_response_id": "resp_first", "input": "More"})
+    await second.remember({"id": "resp_second", "status": "completed", "output": [message]})
+    # A client may discard an incomplete turn and continue from the response before it.
+    third = SourceContinuation(request, None, "src_provider", retain_incomplete=True)
+    await third.expand({"model": "openrouter/vendor/test", "previous_response_id": "resp_second", "input": "Cut"})
+    await third.remember({"id": "resp_third", "status": "incomplete", "output": [message]})
+
+    store = second.store
+    remaining = {
+        response_id: store._path(second.scope, response_id).stat().st_mtime + store.ttl_seconds - time.time()
+        for response_id in ("resp_first", "resp_second", "resp_third")
+    }
+    assert remaining["resp_first"] == pytest.approx(3600, abs=60)
+    assert remaining["resp_second"] == pytest.approx(24 * 3600, abs=60)
+    assert remaining["resp_third"] == pytest.approx(24 * 3600, abs=60)
+    # A retry of the second turn can still continue from the first.
+    assert await store.load(second.scope, "resp_first") is not None
+
+
 @pytest.mark.parametrize("path", ["/v1/responses", "/backend-api/codex/responses"])
 @pytest.mark.parametrize("custom", [False, True])
 @pytest.mark.parametrize("reconnect", [False, True])
@@ -718,6 +747,14 @@ async def test_websocket_source_tool_continuation(async_client, provider, path, 
             assert "namespace" not in requests[1]["input"][-2]
             assert requests[1]["input"][-2]["name"] == requests[0]["tools"][0]["name"]
             assert requests[1]["tools"][0]["type"] == ("custom" if custom else "function")
+            # The second turn superseded the history it continued from, which keeps an hour.
+            store = continuation_store(get_settings().data_dir)
+            retained = ReplayScope(None, "test-openrouter-session")
+            remaining = [
+                store._path(retained, response_id).stat().st_mtime + store.ttl_seconds - time.time()
+                for response_id in ("resp_tool_1", "resp_tool_2")
+            ]
+            assert remaining == [pytest.approx(3600, abs=60), pytest.approx(24 * 3600, abs=60)]
         finally:
             await incoming.put({"type": "websocket.disconnect", "code": 1000})
             try:

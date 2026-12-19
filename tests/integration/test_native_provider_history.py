@@ -133,6 +133,7 @@ async def test_native_websocket_expands_before_projection_and_retains_original(a
     prepared = await prepare_websocket(service, payload)
     assert_native(json.loads(prepared.text_data)["input"])
     assert prepared.request_state.http_replay_input == original
+    assert prepared.request_state.http_replay_continued_response_id == ("resp_claude_switch" if retained else None)
     assert original == untouched
     if retained:
         stored = await service._http_fallback_replay_store.load(

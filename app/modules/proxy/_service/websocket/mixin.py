@@ -569,7 +569,7 @@ from app.modules.proxy.native_history import has_provider_replay, project_native
 from app.modules.proxy.owner_quota_loss import load_owner_quota_loss, owner_quota_loss_message
 from app.modules.proxy.rate_limit_events import RATE_LIMIT_EVENT_TYPE
 from app.modules.proxy.replay_safety import trim_replayed_previous_response_output
-from app.modules.proxy.replay_store import HTTPFallbackReplayStore, ReplayScope
+from app.modules.proxy.replay_store import HTTPFallbackReplayStore, ReplayScope, continuation_store
 from app.modules.proxy.request_policy import (
     ModelResolution,
     apply_api_key_enforcement,
@@ -1494,7 +1494,7 @@ async def _process_upstream_websocket_transport_end(
 class _WebSocketMixin:
     @cached_property
     def _http_fallback_replay_store(self) -> HTTPFallbackReplayStore:
-        return HTTPFallbackReplayStore(replay_settings().data_dir / "http-fallback-replay", clock=clock_for(self))
+        return continuation_store(replay_settings().data_dir, clock=clock_for(self))
 
     async def sweep_http_fallback_replay(self) -> None:
         await self._http_fallback_replay_store.sweep()
@@ -3730,6 +3730,7 @@ class _WebSocketMixin:
         )
         original_client_previous_id = _facade()._previous_response_id_from_payload(payload)
         replay_account_id = None
+        replay_continued_response_id = None
         body_bytes = frame_bytes
         if original_client_previous_id is not None and replay_conversation_id is not None:
             retained = await self._http_fallback_replay_store.load(
@@ -3743,6 +3744,7 @@ class _WebSocketMixin:
                 if isinstance(delta, list):
                     payload = {**payload, "input": retained.expand(cast(list[JsonValue], delta))}
                     payload.pop("previous_response_id", None)
+                    replay_continued_response_id = original_client_previous_id
                     body_bytes += retained.encoded_bytes
                     if model_resolution is not None and retained.model == model_resolution.model:
                         replay_account_id = retained.account_id
@@ -4094,6 +4096,7 @@ class _WebSocketMixin:
             replay_conversation_id if strip_terminal_compaction_trigger_input(responses_payload) is None else None
         )
         request_state.http_replay_input = replay_input
+        request_state.http_replay_continued_response_id = replay_continued_response_id
         request_state.client_ip = client_ip
         request_state.raw_source_model = raw_source_model
         request_state.model_redirect = resolution.redirect
@@ -7215,6 +7218,10 @@ class _WebSocketMixin:
                             output,
                             account_id_value,
                             request_state.http_replay_input,
+                            # A client may discard an interrupted turn and continue from the earlier response.
+                            supersedes=request_state.http_replay_continued_response_id
+                            if event_type == "response.completed"
+                            else None,
                         )
             _record_websocket_continuity_completion(
                 continuity_state,

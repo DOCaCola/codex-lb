@@ -63,8 +63,9 @@ search, verbosity, automatic truncation and paid service tiers have explicit uns
 Native Messages may carry native extensions without pretending they are Responses
 features. Switching models with signed state requires portable context.
 
-Responses continuation uses the existing encrypted disk replay store (one-hour
-retention). Complete and incomplete Claude output is saved before terminal delivery.
+Responses continuation uses the existing encrypted disk replay store (24-hour
+retention, one hour once a later turn continued from the record). Complete and
+incomplete Claude output is saved before terminal delivery.
 Compaction uses the selected Claude account for summary generation and the existing
 encrypted compaction envelope for portable summary restoration. Native Messages
 retains scoped resource identifier hashes/account/expiry, not conversation text.

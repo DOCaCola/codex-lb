@@ -10214,7 +10214,7 @@ def test_backend_responses_websocket_oversized_turn_preserves_socket_and_account
     from app.core.openai.requests import ResponsesRequest
     from app.core.utils.encoded_json import decode_json_object
     from app.core.utils.sse import format_sse_event
-    from app.modules.proxy.replay_store import HTTPFallbackReplayStore
+    from app.modules.proxy.replay_store import continuation_store
 
     limit = 2048
     # The message limit the account's upstream websocket announces.
@@ -10370,7 +10370,7 @@ def test_backend_responses_websocket_oversized_turn_preserves_socket_and_account
     monkeypatch.setattr(proxy_module.ProxyService, "_connect_proxy_websocket", select_account)
     monkeypatch.setattr(proxy_module.ProxyService, "_write_request_log", write_log)
     monkeypatch.setattr(proxy_module.ProxyService, "_remember_websocket_previous_response_owner", remember_owner)
-    monkeypatch.setattr(proxy_module.ProxyService, "_http_fallback_replay_store", HTTPFallbackReplayStore(tmp_path))
+    monkeypatch.setattr(proxy_module.ProxyService, "_http_fallback_replay_store", continuation_store(tmp_path))
 
     image = {"type": "input_image", "image_url": "data:image/png;base64," + "A" * 4096}
     input_items = [
@@ -10393,7 +10393,7 @@ def test_backend_responses_websocket_oversized_turn_preserves_socket_and_account
             assert not sockets
         # A new downstream connection must find history without an in-memory
         # continuity slot. A new store instance also exercises restart loading.
-        monkeypatch.setattr(proxy_module.ProxyService, "_http_fallback_replay_store", HTTPFallbackReplayStore(tmp_path))
+        monkeypatch.setattr(proxy_module.ProxyService, "_http_fallback_replay_store", continuation_store(tmp_path))
         if resume_websocket:
             # Another connection of the account has learned the message limit,
             # which admits the rebuilt history.
@@ -10457,6 +10457,19 @@ def test_backend_responses_websocket_oversized_turn_preserves_socket_and_account
     assert all(log["account_id"] == "acct_size" and log["status"] == "success" for log in log_calls)
     assert [log["upstream_transport"] for log in log_calls] == ["http", "http", "http", "websocket"]
     assert [call["previous_response_id"] for call in owner_calls] == ["resp_small"]
+    # Each HTTP turn superseded the history it continued from, which keeps an hour.
+    store = continuation_store(tmp_path)
+    remaining = {
+        json.loads(sidecar.read_bytes())["response_id"]: sidecar.with_suffix(".replay").stat().st_mtime
+        + store.ttl_seconds
+        - time.time()
+        for sidecar in store.directory.glob("*.scope")
+    }
+    assert remaining == {
+        "resp_large_1": pytest.approx(3600, abs=60),
+        "resp_large_2": pytest.approx(3600, abs=60),
+        "resp_large_3": pytest.approx(24 * 3600, abs=60),
+    }
 
 
 @pytest.mark.parametrize("follow_up_session", ["same_socket", "reconnect", "unrelated", "announced_limit"])
