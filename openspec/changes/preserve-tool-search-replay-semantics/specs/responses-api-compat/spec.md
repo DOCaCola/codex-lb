@@ -157,6 +157,20 @@ An HTTP bridge MAY recover across accounts only after a pre-visible typed `conti
 - **WHEN** required-owner selection returns typed `continuity_owner_unavailable` before output
 - **THEN** the same fresh-replay rules apply after the injected anchor is removed
 
+#### Scenario: Unanchored thread moves from A to B
+
+- **GIVEN** a thread's first turn on account A failed upstream before completing
+- **AND** its durable row names account A and a turn state but no response anchor
+- **WHEN** the client retries with that turn state and no `previous_response_id`
+- **THEN** the request has no required owner, so selection never returns `continuity_owner_unavailable` for it and no replay is attempted
+- **AND** ordinary selection moves the request to account B while account A cannot serve
+
+#### Scenario: Anchored row without input metadata stays owner-bound
+
+- **GIVEN** a durable row names a response anchor but no input-item count or fingerprint
+- **WHEN** required-owner selection returns typed `continuity_owner_unavailable` before output
+- **THEN** the request fails with `previous_response_owner_unavailable`
+
 #### Scenario: Verified resend contains owner-bound reasoning
 
 - **GIVEN** a verified full resend contains encrypted reasoning, server-assigned item IDs, completed web-search bookkeeping, and a completed client-owned tool-search pair
