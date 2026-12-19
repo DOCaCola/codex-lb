@@ -6,9 +6,36 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.modules.proxy.account_cache as account_cache_module
-from app.db.models import AccountStatus
-from app.modules.proxy.account_cache import RoutingAvailabilityCache
+from app.db.models import Account, AccountCreditPolicy, AccountStatus
+from app.modules.proxy.account_cache import RoutingAvailabilityCache, TurboPolicy
 from tests.simulation.virtual_time import VirtualClock, VirtualScheduler
+
+
+@pytest.mark.asyncio
+async def test_refresh_does_not_overwrite_newer_turbo_toggle(monkeypatch: pytest.MonkeyPatch) -> None:
+    account = Account(id="live", turbo_enabled_at=None, turbo_ultrafast=False)
+    session = Mock(spec=AsyncSession)
+    session.in_transaction.return_value = False
+    cache = RoutingAvailabilityCache(lambda: session)
+    poller = Mock()
+    monkeypatch.setattr(account_cache_module, "get_cache_invalidation_poller", lambda: poller)
+    result = Mock()
+    result.all.return_value = [
+        (account.id, AccountStatus.ACTIVE, None, None, None, True, [], {}, AccountCreditPolicy.SPEND, None, False)
+    ]
+    enabled = TurboPolicy(enabled=True, ultrafast=True)
+
+    async def finish_old_read(_statement):
+        cache.set_turbo([account.id], enabled)
+        return result
+
+    session.execute = AsyncMock(side_effect=finish_old_read)
+    await cache.refresh_from_db()
+    assert cache.turbo_policy(account) == enabled
+    poller.request_bump.assert_called_once_with(account_cache_module.NAMESPACE_ACCOUNT_ROUTING)
+    session.execute = AsyncMock(return_value=result)
+    await cache.refresh_from_db()
+    assert not cache.turbo_policy(account).enabled
 
 
 @pytest.mark.asyncio

@@ -817,9 +817,9 @@ class UsageRepository:
             await self._session.rollback()
             raise
         if turbo_ended:
-            from app.modules.proxy.account_cache import get_account_selection_cache
+            from app.modules.proxy.account_cache import publish_account_turbo
 
-            get_account_selection_cache().invalidate()
+            publish_account_turbo([account_id], enabled=False)
         return entries
 
     async def _resolve_postgresql_live_snapshot_owner(

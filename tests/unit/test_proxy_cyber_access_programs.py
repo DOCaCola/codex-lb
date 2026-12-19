@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-from typing import Any, cast
-
 import pytest
 
 from app.core.clients.proxy import UpstreamAccountStamp, apply_cyber_access_program, apply_upstream_account_stamp
 from app.core.types import JsonValue
+from app.db.models import Account
 from app.modules.proxy import capability_routing
 from app.modules.proxy import service as proxy_service
 from app.modules.proxy._service.http_bridge.request_submit import _text_without_account_stamp
@@ -55,11 +53,8 @@ def test_cyber_access_program_matches_stock_client_selection(
     expected: str | None,
 ) -> None:
     monkeypatch.setattr(capability_routing, "get_model_registry", lambda: _Registry(programs))
-    account = cast(
-        Any,
-        SimpleNamespace(
-            id="acc-1", security_work_authorized=authorized, codex_installation_id="i-1", turbo_enabled_at=None
-        ),
+    account = Account(
+        id="acc-1", security_work_authorized=authorized, codex_installation_id="i-1", turbo_ultrafast=False
     )
 
     assert capability_routing.cyber_access_program_for_account(account, "gpt-6-astra") == expected
@@ -69,7 +64,7 @@ def test_cyber_access_program_matches_stock_client_selection(
 
 
 def test_cyber_access_program_requires_a_model() -> None:
-    account = cast(Any, SimpleNamespace(id="acc-1", security_work_authorized=True))
+    account = Account(id="acc-1", security_work_authorized=True)
 
     assert capability_routing.cyber_access_program_for_account(account, None) is None
 

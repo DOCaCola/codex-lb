@@ -1643,7 +1643,6 @@ class _WebSocketMixin:
         prefer_earlier_reset = settings.prefer_earlier_reset_accounts
         sticky_threads_enabled = settings.sticky_threads_enabled
         openai_cache_affinity_max_age_seconds = settings.openai_cache_affinity_max_age_seconds
-        prohibit_fast_mode = bool(getattr(settings, "prohibit_fast_mode", False))
         routing_strategy = _facade()._routing_strategy(settings)
         pending_requests: deque[_WebSocketRequestState] = deque()
         pending_lock = anyio.Lock()
@@ -2000,6 +1999,8 @@ class _WebSocketMixin:
                                 continue
                             try:
                                 turn_api_key = await proxy._refresh_websocket_api_key_policy(api_key)
+                                turn_settings = await _facade().get_settings_cache().get()
+                                prohibit_fast_mode = bool(getattr(turn_settings, "prohibit_fast_mode", False))
                                 requested = payload.get("model")
                                 resolution = (
                                     await resolve_request_model(requested, turn_api_key)

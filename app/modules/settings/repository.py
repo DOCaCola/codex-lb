@@ -26,7 +26,7 @@ from app.db.models import (
 )
 from app.modules.accounts.turbo import cancel_all_turbo
 from app.modules.dashboard_users.repository import DashboardUsersRepository
-from app.modules.proxy.account_cache import get_account_selection_cache
+from app.modules.proxy.account_cache import publish_account_turbo
 
 _SETTINGS_ID = 1
 
@@ -295,7 +295,7 @@ class SettingsRepository:
         ) or (upstream_proxy_default_pool_id or None) != settings.upstream_proxy_default_pool_id
         # Prohibiting fast mode ends turbo everywhere: the two never hold at once. The bulk account update runs
         # before any settings field changes, so its autoflush cannot emit an extra versioned settings UPDATE.
-        turbo_cancelled = bool(prohibit_fast_mode) and bool(await cancel_all_turbo(self._session))
+        turbo_cancelled = await cancel_all_turbo(self._session) if prohibit_fast_mode else []
         if sticky_threads_enabled is not None:
             settings.sticky_threads_enabled = sticky_threads_enabled
         if upstream_stream_transport is not None:
@@ -556,7 +556,7 @@ class SettingsRepository:
             if upstream_route_inputs_changed:
                 get_upstream_route_cache().clear()
             if turbo_cancelled:
-                get_account_selection_cache().invalidate()
+                publish_account_turbo(turbo_cancelled, enabled=False)
 
         await self.commit_refresh(settings, on_committed=on_committed)
         return settings

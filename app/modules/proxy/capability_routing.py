@@ -15,6 +15,7 @@ from app.core.types import JsonValue
 from app.core.utils.json_guards import is_json_mapping
 from app.db.models import Account
 from app.modules.api_keys.service import ApiKeyData
+from app.modules.proxy.account_cache import get_routing_availability_cache
 from app.modules.proxy.capability_lineage import (
     CapabilityLineageAlias,
     normalize_capability_lineage_aliases,
@@ -144,12 +145,15 @@ def turbo_service_tier_for_account(account: Account, model: str | None, api_key:
     offered, otherwise Fast. An API key's enforced tier always wins, and a model the account offers neither
     tier for keeps the client's tier.
     """
-    if account.turbo_enabled_at is None or model is None:
+    if model is None:
         return None
     if api_key is not None and api_key.enforced_service_tier is not None:
         return None
+    policy = get_routing_availability_cache().turbo_policy(account)
+    if not policy.enabled:
+        return None
     registry = get_model_registry()
-    tiers = (TURBO_ULTRAFAST_TIER, TURBO_FAST_TIER) if account.turbo_ultrafast else (TURBO_FAST_TIER,)
+    tiers = (TURBO_ULTRAFAST_TIER, TURBO_FAST_TIER) if policy.ultrafast else (TURBO_FAST_TIER,)
     for tier in tiers:
         account_ids = registry.account_ids_for_model_service_tier(model, tier)
         if account_ids is not None and account.id in account_ids:

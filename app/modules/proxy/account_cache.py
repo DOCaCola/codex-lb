@@ -4,7 +4,7 @@ import asyncio
 import logging
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -125,12 +125,18 @@ def credit_policy_blocks_status(credit_policy: AccountCreditPolicy, status: Acco
 _OBSERVE_MISSING_STATUS_TIMEOUT_SECONDS = 1.0
 
 
+@dataclass(frozen=True, slots=True)
+class TurboPolicy:
+    enabled: bool
+    ultrafast: bool
+
+
 class RoutingAvailabilityCache:
     """Cluster-coherent view of which accounts are unavailable for routing.
 
     The cache keeps a snapshot of committed account statuses (``{account_id: status}``)
     along with deactivation reasons, credential fingerprints, credit policies and
-    model/reasoning selections,
+    model/reasoning selections and Turbo policies,
     seeded at poller start and rebuilt on every ``account_routing`` bump. An account is
     routing-unavailable when its committed status is PAUSED / DEACTIVATED, its
     deactivation reason blocks routing, it is quota-blocked under the ``never`` credit
@@ -155,6 +161,7 @@ class RoutingAvailabilityCache:
         self._snapshot: dict[str, AccountStatus] | None = None
         self._credit_policies: dict[str, AccountCreditPolicy] = {}
         self._local_credit_policies: dict[str, AccountCreditPolicy] = {}
+        self._turbo: dict[str, TurboPolicy] = {}
         self._models: dict[str, tuple[bool, tuple[str, ...]]] = {}
         self._local_models: dict[str, tuple[bool, tuple[str, ...]]] = {}
         self._reasoning: dict[str, ReasoningRestrictions] = {}
@@ -188,6 +195,15 @@ class RoutingAvailabilityCache:
             or self._models.get(account.id)
             or (account.all_models is not False, tuple(account.selected_models or ()))
         )
+
+    def set_turbo(self, account_ids: Collection[str], policy: TurboPolicy) -> None:
+        for account_id in account_ids:
+            self._turbo[account_id] = policy
+        _request_account_routing_bump()
+
+    def turbo_policy(self, account: Account) -> TurboPolicy:
+        # A newly imported account can be selected before its first snapshot.
+        return self._turbo.get(account.id) or TurboPolicy(account.turbo_enabled_at is not None, account.turbo_ultrafast)
 
     def set_credit_policy(self, account_id: str, credit_policy: AccountCreditPolicy) -> None:
         self._local_credit_policies[account_id] = credit_policy
@@ -369,6 +385,7 @@ class RoutingAvailabilityCache:
             models_before_refresh = dict(self._local_models)
             reasoning_before_refresh = dict(self._local_reasoning)
             credit_policies_before_refresh = dict(self._local_credit_policies)
+            turbo_before_refresh = self._turbo.copy()
             factory = self._session_factory or SessionLocal
             session = factory()
             try:
@@ -383,6 +400,8 @@ class RoutingAvailabilityCache:
                         Account.selected_models,
                         Account.reasoning_restrictions,
                         Account.credit_policy,
+                        Account.turbo_enabled_at,
+                        Account.turbo_ultrafast,
                     )
                 )
                 snapshot: dict[str, AccountStatus] = {}
@@ -391,6 +410,7 @@ class RoutingAvailabilityCache:
                 models: dict[str, tuple[bool, tuple[str, ...]]] = {}
                 reasoning: dict[str, ReasoningRestrictions] = {}
                 credit_policies: dict[str, AccountCreditPolicy] = {}
+                turbo: dict[str, TurboPolicy] = {}
                 for row in result.all():
                     if len(row) == 2:
                         account_id, status = row[0], row[1]
@@ -408,7 +428,10 @@ class RoutingAvailabilityCache:
                             selected_models,
                             reasoning_restrictions,
                             credit_policy,
+                            turbo_enabled_at,
+                            turbo_ultrafast,
                         ) = row
+                        turbo[account_id] = TurboPolicy(turbo_enabled_at is not None, turbo_ultrafast)
                         models[account_id] = (all_models, tuple(selected_models))
                         reasoning[account_id] = reasoning_restrictions
                         credit_policies[account_id] = AccountCreditPolicy(credit_policy)
@@ -430,6 +453,12 @@ class RoutingAvailabilityCache:
             self._models = models
             self._reasoning = reasoning
             self._credit_policies = credit_policies
+            # Each post-commit publication installs a fresh immutable policy.
+            # Keep those published while this snapshot was being read.
+            for account_id, policy in self._turbo.items():
+                if policy is not turbo_before_refresh.get(account_id):
+                    turbo[account_id] = policy
+            self._turbo = turbo
             self._local_reasoning = {
                 key: value
                 for key, value in self._local_reasoning.items()
@@ -477,6 +506,7 @@ class RoutingAvailabilityCache:
         self._snapshot = None
         self._credit_policies.clear()
         self._local_credit_policies.clear()
+        self._turbo.clear()
         self._models.clear()
         self._local_models.clear()
         self._reasoning.clear()
@@ -511,6 +541,12 @@ def get_account_selection_cache() -> AccountSelectionCache:
 
 def get_routing_availability_cache() -> RoutingAvailabilityCache:
     return _routing_availability_cache
+
+
+def publish_account_turbo(account_ids: Collection[str], *, enabled: bool, ultrafast: bool = False) -> None:
+    """Publish a committed change for existing sessions and future account selections."""
+    get_routing_availability_cache().set_turbo(account_ids, TurboPolicy(enabled, ultrafast))
+    get_account_selection_cache().invalidate()
 
 
 def _request_account_routing_bump() -> None:

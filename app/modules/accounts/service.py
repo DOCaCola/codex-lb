@@ -79,6 +79,7 @@ from app.modules.proxy.account_cache import (
     get_routing_availability_cache,
     mark_account_routing_unavailable,
     propagate_account_routing_change,
+    publish_account_turbo,
 )
 from app.modules.proxy.load_balancer import RuntimeState
 from app.modules.rate_limit_reset_credits.store import get_rate_limit_reset_credits_store
@@ -749,8 +750,9 @@ class AccountsService:
         )
         if state is None:
             return None
-        get_account_selection_cache().invalidate()
         enabled_at, ultrafast, auto_off = state
+        publish_account_turbo([account_id], enabled=enabled_at is not None, ultrafast=ultrafast)
+        await propagate_account_routing_change()
         logger.info(
             "turbo_mode_%s account_id=%s ultrafast=%s auto_off=%s",
             "set" if enabled_at is not None else "ended",
