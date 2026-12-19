@@ -2,6 +2,7 @@ import { HttpResponse, http } from "msw";
 import { z } from "zod";
 
 import type { InviteDescription } from "@/features/auth/schemas";
+import type { QuotaResetAnnouncement } from "@/features/accounts/quota-reset-announcements";
 import type { DashboardRole, DashboardUser } from "@/features/access/api";
 import type { AuditEntry, AuthProvider, RoleMapping, ScimToken } from "@/features/organisation/api";
 
@@ -415,6 +416,7 @@ type MockState = {
   accountColorPicks: Record<string, number | null>;
   accountNotes: Array<{ accountId: string | null; modelSourceId: string | null; note: string }>;
   accountSubscriptionEnds: Array<{ accountId: string | null; modelSourceId: string | null; endsAt: string }>;
+  quotaResetAnnouncements: QuotaResetAnnouncement[];
   accounts: AccountSummary[];
   requestLogs: RequestLogEntry[];
   conversations: ConversationEntry[];
@@ -515,6 +517,7 @@ function createInitialState(): MockState {
     accountColorPicks: {},
     accountNotes: [],
     accountSubscriptionEnds: [],
+    quotaResetAnnouncements: [],
     accounts: createDefaultAccounts(),
     requestLogs: createDefaultRequestLogs(),
     conversations: createDefaultConversations(),
@@ -1182,6 +1185,29 @@ export const handlers = [
   }),
 
   http.get("/api/account-subscriptions", () => HttpResponse.json({ ends: state.accountSubscriptionEnds })),
+
+  http.get("/api/quota-reset-announcements", () => HttpResponse.json({ announcements: state.quotaResetAnnouncements })),
+
+  http.put("/api/quota-reset-announcements/current", async ({ request }) => {
+    const body = (await request.json()) as { resetsAt: string; comment: string | null; url: string | null };
+    const open = state.quotaResetAnnouncements.find((announcement) => announcement.state !== "closed");
+    const saved: QuotaResetAnnouncement = {
+      id: "announcement-1",
+      state: "upcoming",
+      accountsTotal: state.accounts.length,
+      accountsReset: 0,
+      observations: [],
+      ...open,
+      ...body,
+    };
+    state.quotaResetAnnouncements = [saved, ...state.quotaResetAnnouncements.filter((announcement) => announcement !== open)];
+    return HttpResponse.json({ announcements: state.quotaResetAnnouncements });
+  }),
+
+  http.delete("/api/quota-reset-announcements/current", () => {
+    state.quotaResetAnnouncements = state.quotaResetAnnouncements.filter((announcement) => announcement.state === "closed");
+    return HttpResponse.json({ announcements: state.quotaResetAnnouncements });
+  }),
 
   http.put("/api/account-subscriptions/accounts/:accountId", async ({ params, request }) => {
     const accountId = String(params.accountId);

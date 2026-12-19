@@ -12,6 +12,7 @@ from app.core.utils.time import naive_utc_to_epoch
 from app.db.models import Account, AccountStatus, UsageHistory
 from app.modules.accounts.schemas import AccountSummary
 from app.modules.dashboard.schemas import (
+    WeeklyCreditAnnouncedReset,
     WeeklyCreditPaceResponse,
     WeeklyCreditPaceStatus,
     WeeklyCreditPaceUnit,
@@ -66,6 +67,10 @@ class PaceAccountInput:
 
     ``ends_at_ms`` is the operator-set subscription end, still in the future:
     from then on the account holds no capacity. None means the subscription renews.
+
+    ``announced_reset_at_ms`` is an announced provider-wide reset, still in the
+    future, that the account has not received yet: it resets then as well as at
+    its own ``reset_at_ms``.
     """
 
     account_id: str
@@ -75,6 +80,15 @@ class PaceAccountInput:
     window_ms: float
     history: Sequence[PaceSample]
     ends_at_ms: float | None
+    announced_reset_at_ms: float | None = None
+
+
+@dataclass(frozen=True)
+class PendingAnnouncedReset:
+    """An announced reset of every Codex account, still ahead, and the accounts that already received it."""
+
+    at: datetime
+    reset_account_ids: frozenset[str]
 
 
 @dataclass
@@ -82,15 +96,31 @@ class _PaceAccount:
     account_id: str
     full_credits: float
     remaining_credits: float
+    # The next reset: the account's own, or the announced one when that comes first.
     reset_at_ms: float
     window_ms: float
     ends_at_ms: float | None
+    announced_reset_at_ms: float | None
     forecast_burn_rate_credits_per_hour: float | None
     history: Sequence[PaceSample]
 
     @property
     def resets_before_end(self) -> bool:
         return self.ends_at_ms is None or self.reset_at_ms < self.ends_at_ms
+
+    @property
+    def resets_at_announcement(self) -> bool:
+        return self.reset_at_ms == self.announced_reset_at_ms
+
+    def simulation(self) -> _SimulationAccount:
+        return _SimulationAccount(
+            full_credits=self.full_credits,
+            balance_credits=self.remaining_credits,
+            reset_at_ms=self.reset_at_ms,
+            window_ms=self.window_ms,
+            ends_at_ms=self.ends_at_ms,
+            announced_reset_at_ms=self.announced_reset_at_ms,
+        )
 
 
 @dataclass(frozen=True)
@@ -107,11 +137,21 @@ class _SimulationAccount:
     reset_at_ms: float
     window_ms: float
     ends_at_ms: float | None
+    announced_reset_at_ms: float | None = None
 
     @property
     def expires_at_ms(self) -> float:
         """When the current balance stops being usable: its reset, or the subscription end before it."""
         return self.reset_at_ms if self.ends_at_ms is None else min(self.reset_at_ms, self.ends_at_ms)
+
+    def refill(self) -> None:
+        """Reset the balance. The next window runs from this reset unless the announced reset cuts it short."""
+        next_reset_at_ms = self.reset_at_ms + self.window_ms
+        announced_at_ms = self.announced_reset_at_ms
+        if announced_at_ms is not None and self.reset_at_ms < announced_at_ms < next_reset_at_ms:
+            next_reset_at_ms = announced_at_ms
+        self.balance_credits = self.full_credits
+        self.reset_at_ms = next_reset_at_ms
 
 
 def pending_subscription_end(ends_at: datetime | None, now: datetime) -> datetime | None:
@@ -145,6 +185,7 @@ def build_weekly_credit_pace(
     trailing_demand_used_percent_by_account: Mapping[str, float] | None = None,
     working_days: set[int] | None = None,
     smoothing_window_minutes: int = 30,
+    announced_reset: PendingAnnouncedReset | None = None,
 ) -> WeeklyCreditPaceResponse | None:
     """Codex weekly credit pace from active, fresh weekly usage rows.
 
@@ -189,6 +230,11 @@ def build_weekly_credit_pace(
                 window_ms=window_ms,
                 history=rows,
                 ends_at_ms=pending_subscription_end_ms(account.subscription_ends_at, now),
+                announced_reset_at_ms=(
+                    naive_utc_to_epoch(announced_reset.at) * 1000.0
+                    if announced_reset is not None and summary.account_id not in announced_reset.reset_account_ids
+                    else None
+                ),
             )
         )
 
@@ -230,6 +276,9 @@ def build_weekly_pace(
 
     A subscription end is a capacity cutoff: the account's schedule ends there,
     resets at or after it bring nothing, and its balance lapses at the end.
+
+    An announced reset ends the current window early: the account's schedule and
+    balance end at the announced time and its next window starts there.
     """
 
     now_ms = naive_utc_to_epoch(now) * 1000.0
@@ -249,8 +298,12 @@ def build_weekly_pace(
         full_credits = account_input.full_units
         actual_remaining_credits = _clamp(account_input.remaining_units, 0.0, full_credits)
         window_ms = account_input.window_ms
-        effective_reset_at_ms = _advance_reset_at(account_input.reset_at_ms, window_ms, now_ms)
-        window_start_ms = effective_reset_at_ms - window_ms
+        own_reset_at_ms = _advance_reset_at(account_input.reset_at_ms, window_ms, now_ms)
+        window_start_ms = own_reset_at_ms - window_ms
+        announced_reset_at_ms = account_input.announced_reset_at_ms
+        effective_reset_at_ms = (
+            own_reset_at_ms if announced_reset_at_ms is None else min(own_reset_at_ms, announced_reset_at_ms)
+        )
         ends_at_ms = account_input.ends_at_ms
         schedule_end_ms = effective_reset_at_ms if ends_at_ms is None else min(effective_reset_at_ms, ends_at_ms)
         rows = account_input.history
@@ -291,6 +344,7 @@ def build_weekly_pace(
                 reset_at_ms=effective_reset_at_ms,
                 window_ms=window_ms,
                 ends_at_ms=ends_at_ms,
+                announced_reset_at_ms=announced_reset_at_ms,
                 forecast_burn_rate_credits_per_hour=account_rate,
                 history=rows,
             )
@@ -396,6 +450,7 @@ def build_weekly_pace(
         lapse_in_hours=lapse.in_hours if lapse is not None else None,
         use_up_rate_credits_per_hour=lapse.use_up_rate_credits_per_hour if lapse is not None else None,
         reset_events=_reset_events(pace_accounts, now_ms),
+        announced_reset=_announced_reset(pace_accounts, now_ms, recent_burn_rate),
         subscription_ends=_subscription_ends(pace_accounts, now_ms),
         runway_status=runway_status,
         saturated_account_count=saturated_account_count,
@@ -496,16 +551,7 @@ def _subscription_lapse(
     if not ending or burn_rate_credits_per_hour is None:
         return None
     burn_rate_credits_per_ms = max(0.0, burn_rate_credits_per_hour) / 3_600_000.0
-    simulation = [
-        _SimulationAccount(
-            full_credits=account.full_credits,
-            balance_credits=account.remaining_credits,
-            reset_at_ms=account.reset_at_ms,
-            window_ms=account.window_ms,
-            ends_at_ms=account.ends_at_ms,
-        )
-        for account in accounts
-    ]
+    simulation = [account.simulation() for account in accounts]
     last_end_ms = ending[-1][0]
     cursor_ms = now_ms
     lapsed_credits = 0.0
@@ -522,8 +568,7 @@ def _subscription_lapse(
             lapsed_credits += event.balance_credits
             simulation.remove(event)
         else:
-            event.balance_credits = event.full_credits
-            event.reset_at_ms += event.window_ms
+            event.refill()
 
     use_up_rate = 0.0
     ending_balance = 0.0
@@ -564,8 +609,48 @@ def _reset_events(accounts: list[_PaceAccount], now_ms: float) -> list[WeeklyCre
             credits_returned=account.full_credits * _used_percent(account) / 100.0,
         )
         for account in sorted(accounts, key=lambda item: item.reset_at_ms)
-        if account.reset_at_ms <= horizon_ms and account.resets_before_end
+        if account.reset_at_ms <= horizon_ms and account.resets_before_end and not account.resets_at_announcement
     ]
+
+
+def _announced_reset(
+    accounts: list[_PaceAccount],
+    now_ms: float,
+    burn_rate_credits_per_hour: float | None,
+) -> WeeklyCreditAnnouncedReset | None:
+    """The announced reset as one event for the accounts whose current window it ends.
+
+    ``unused_credits`` is what the recent burn leaves on those accounts when the
+    reset replaces their balance; it is unknown without a measured burn.
+    """
+    waiting = [account for account in accounts if account.resets_at_announcement and account.resets_before_end]
+    if not waiting:
+        return None
+    announced_at_ms = waiting[0].reset_at_ms
+    unused_credits: float | None = None
+    if burn_rate_credits_per_hour is not None:
+        burn_rate_credits_per_ms = max(0.0, burn_rate_credits_per_hour) / 3_600_000.0
+        simulation = [account.simulation() for account in accounts]
+        cursor_ms = now_ms
+        while True:
+            event = min(simulation, key=lambda account: account.expires_at_ms)
+            if event.expires_at_ms >= announced_at_ms:
+                break
+            _consume_balance(simulation, burn_rate_credits_per_ms * (event.expires_at_ms - cursor_ms))
+            cursor_ms = event.expires_at_ms
+            if event.ends_at_ms is not None and event.ends_at_ms <= event.reset_at_ms:
+                simulation.remove(event)
+            else:
+                event.refill()
+        _consume_balance(simulation, burn_rate_credits_per_ms * (announced_at_ms - cursor_ms))
+        unused_credits = sum(
+            account.balance_credits for account in simulation if account.expires_at_ms == announced_at_ms
+        )
+    return WeeklyCreditAnnouncedReset(
+        at=datetime.fromtimestamp(announced_at_ms / 1000.0, UTC),
+        credits_returned=sum(account.full_credits * _used_percent(account) / 100.0 for account in waiting),
+        unused_credits=unused_credits,
+    )
 
 
 def _subscription_ends(accounts: list[_PaceAccount], now_ms: float) -> list[WeeklyCreditSubscriptionEnd]:
@@ -717,16 +802,7 @@ def _project_weekly_pool(
         )
 
     burn_rate_credits_per_ms = forecast_burn_rate_credits_per_hour / 3_600_000.0
-    simulation_accounts = [
-        _SimulationAccount(
-            full_credits=account.full_credits,
-            balance_credits=account.remaining_credits,
-            reset_at_ms=account.reset_at_ms,
-            window_ms=account.window_ms,
-            ends_at_ms=account.ends_at_ms,
-        )
-        for account in accounts
-    ]
+    simulation_accounts = [account.simulation() for account in accounts]
     horizon_ms = now_ms + (max(account.window_ms for account in accounts) * 2.0)
     cursor_ms = now_ms
     minimum_remaining = total_remaining
@@ -763,8 +839,7 @@ def _project_weekly_pool(
             # The subscription ends before this reset: its balance lapses and it never refills.
             simulation_accounts.remove(next_event)
         else:
-            next_event.balance_credits = next_event.full_credits
-            next_event.reset_at_ms += next_event.window_ms
+            next_event.refill()
         minimum_remaining = min(minimum_remaining, _total_balance(simulation_accounts))
 
     return _Projection(

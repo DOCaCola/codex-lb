@@ -127,6 +127,13 @@ const WeeklyCreditSubscriptionEndSchema = z.object({
   weeklyCredits: z.number(),
 });
 
+const WeeklyCreditAnnouncedResetSchema = z.object({
+  at: z.iso.datetime({ offset: true }),
+  creditsReturned: z.number(),
+  // Quota the recent burn leaves unused at the reset; null without a measured burn.
+  unusedCredits: z.number().nullable(),
+});
+
 const WeeklyCreditApiKeyAttributionSchema = z.object({
   // Stable key id; absent on backends that predate per-key attribution ids.
   apiKeyId: z.string().nullable().optional(),
@@ -179,6 +186,8 @@ const WeeklyCreditPaceSchema = z.object({
   lapseInHours: z.number().nullable().optional(),
   useUpRateCreditsPerHour: z.number().nullable().optional(),
   resetEvents: z.array(WeeklyCreditResetEventSchema).optional(),
+  // The announced reset of every account, for the accounts still waiting for it.
+  announcedReset: WeeklyCreditAnnouncedResetSchema.nullable().optional(),
   subscriptionEnds: z.array(WeeklyCreditSubscriptionEndSchema).optional(),
   runwayStatus: WeeklyCreditRunwayStatusSchema.optional(),
   saturatedAccountCount: z.number().int().nonnegative().optional(),

@@ -1,10 +1,13 @@
+import { Megaphone, Pencil } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 
 import { ProviderLogo } from "@/components/brand/provider-account-name";
 import { ChartToggle } from "@/components/chart-toggle";
+import { Button } from "@/components/ui/button";
 import type { AccountSubscriptionEnd } from "@/features/accounts/account-subscriptions";
+import { AnnouncedResetNote } from "@/features/accounts/components/announced-reset-note";
 import {
   accountHref,
   PROVIDER_LABELS,
@@ -12,7 +15,10 @@ import {
   type ProviderSummary,
   type SummaryTone,
 } from "@/features/accounts/provider-summary";
+import type { QuotaResetAnnouncement } from "@/features/accounts/quota-reset-announcements";
 import { FAMILY_LABELS } from "@/features/antigravity/display-values";
+import { usePermission } from "@/features/auth/hooks/use-auth";
+import { AnnouncedResetDialog } from "@/features/dashboard/components/announced-reset-dialog";
 import { SectionHeader } from "@/features/dashboard/components/section-header";
 import {
   buildUpcomingEvents,
@@ -27,7 +33,7 @@ import { UPCOMING_HORIZONS, useDashboardPreferencesStore } from "@/hooks/use-das
 import { useDateDisplayFormatStore } from "@/hooks/use-date-format";
 import { usePrivacyStore } from "@/hooks/use-privacy";
 import { cn } from "@/lib/utils";
-import { formatDateTimeInline, formatQuotaResetLabel, formatShortTime, formatWeekdayDate } from "@/utils/formatters";
+import { formatDateTimeInline, formatDuration, formatQuotaResetLabel, formatShortTime, formatWeekdayDate } from "@/utils/formatters";
 
 /** Rows shown before "Show all". */
 const COLLAPSED_ROWS = 8;
@@ -38,7 +44,8 @@ const DAY_MS = 86_400_000;
 /** Rows under one day heading; the 24h horizon has a single group without a heading. */
 type DayGroup = { day: number | null; events: UpcomingEvent[] };
 
-const KIND_TONE: Record<UpcomingKind, SummaryTone> = {
+/** The dot of a row. An announced reset has a chip in its place. */
+const KIND_TONE: Record<Exclude<UpcomingKind, "announcedReset">, SummaryTone> = {
   back: "ok",
   reset: "ok",
   refill: "ok",
@@ -95,7 +102,26 @@ function predicate(event: UpcomingEvent, t: ReturnType<typeof useTranslation>["t
       return t("dashboard.upcoming.event.lapse");
     case "subscriptionEnd":
       return t("dashboard.upcoming.event.subscriptionEnd");
+    case "announcedReset":
+      return t("dashboard.upcoming.event.announcedReset");
   }
+}
+
+/** What an announced reset row says: waiting, rolling out with the first observed reset, or not observed yet. */
+function announcedPredicate(
+  announcement: QuotaResetAnnouncement,
+  overdue: boolean,
+  firstObserved: string | null,
+  t: ReturnType<typeof useTranslation>["t"],
+): string {
+  if (firstObserved !== null) {
+    return t("dashboard.upcoming.event.announcedRolling", {
+      reset: announcement.accountsReset,
+      total: announcement.accountsTotal,
+      time: firstObserved,
+    });
+  }
+  return t(overdue ? "dashboard.upcoming.event.announcedOverdue" : "dashboard.upcoming.event.announcedReset");
 }
 
 function Impact({ event }: { event: UpcomingEvent }) {
@@ -119,14 +145,102 @@ function Impact({ event }: { event: UpcomingEvent }) {
     <span className="text-right text-xs tabular-nums">
       <span className="block font-medium">{primary}</span>
       {secondary ? <span className="block text-muted-foreground">{secondary}</span> : null}
+      {event.unused && event.unused.value > 0 ? (
+        <span className="block text-amber-700 dark:text-amber-400">
+          {t("dashboard.upcoming.impact.unusedBefore", { amount: formatUnitAmount(event.unused.value, event.unused.unit) })}
+        </span>
+      ) : null}
     </span>
   );
 }
 
-function EventRow({ event, now }: { event: UpcomingEvent; now: number }) {
+function AnnouncedRow({
+  event,
+  announcement,
+  now,
+  onEdit,
+}: {
+  event: UpcomingEvent;
+  announcement: QuotaResetAnnouncement;
+  now: number;
+  onEdit: (() => void) | null;
+}) {
   const { t } = useTranslation();
   const dateDisplayFormat = useDateDisplayFormatStore((s) => s.dateDisplayFormat);
-  const estimate = isEstimate(event);
+  const iso = new Date(event.at).toISOString();
+  const passed = event.at <= now;
+  const observed = announcement.observations.map((observation) => Date.parse(observation.observedAt));
+  const rolling = observed.length > 0;
+  const overdue = passed && !rolling;
+  const firstObserved = rolling ? formatShortTime(Math.min(...observed), dateDisplayFormat) : null;
+  const relative = !passed
+    ? formatQuotaResetLabel(iso, now)
+    : rolling
+      ? t("dashboard.announcedReset.rollingOut")
+      : t("dashboard.announcedReset.ago", { duration: formatDuration(now - event.at, "cooldown") });
+  return (
+    <li
+      className="grid grid-cols-[4.75rem_minmax(0,1fr)_auto] items-center gap-3 bg-primary/5 px-4 py-2"
+      data-testid="upcoming-event"
+      data-announced={overdue ? "overdue" : rolling ? "rolling" : "upcoming"}
+    >
+      <span className="tabular-nums" title={formatDateTimeInline(iso, dateDisplayFormat)}>
+        <span className="block text-sm font-medium">
+          {isEstimate(event, now) ? <span title={t("dashboard.upcoming.announcedEstimate")}>~</span> : null}
+          {formatShortTime(event.at, dateDisplayFormat)}
+        </span>
+        <span className={cn("block text-[11px]", overdue ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground")}>{relative}</span>
+      </span>
+      <span className="flex min-w-0 items-center gap-2 text-sm">
+        <span
+          className={cn(
+            "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium",
+            overdue ? "bg-amber-500/15 text-amber-700 dark:text-amber-400" : "bg-primary/10 text-primary",
+          )}
+        >
+          <Megaphone aria-hidden="true" className="size-3" />
+          {t("dashboard.announcedReset.chip")}
+        </span>
+        <ProviderLogo provider="codex" />
+        <span className="min-w-0">
+          <span className="font-medium">{t("dashboard.announcedReset.allAccounts")}</span>{" "}
+          <span className="text-muted-foreground">
+            {announcedPredicate(announcement, overdue, firstObserved, t)}
+          </span>
+          <span className="block truncate text-xs text-muted-foreground">
+            <AnnouncedResetNote announcement={announcement} />
+          </span>
+        </span>
+      </span>
+      <span className="flex items-center gap-2">
+        <Impact event={event} />
+        {onEdit ? (
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            className="text-muted-foreground"
+            aria-label={t("dashboard.announcedReset.edit")}
+            title={t("dashboard.announcedReset.edit")}
+            onClick={onEdit}
+          >
+            <Pencil className="h-3 w-3" />
+          </Button>
+        ) : null}
+      </span>
+    </li>
+  );
+}
+
+function EventRow({ event, now, onEditAnnouncement }: { event: UpcomingEvent; now: number; onEditAnnouncement: (() => void) | null }) {
+  const { t } = useTranslation();
+  const dateDisplayFormat = useDateDisplayFormatStore((s) => s.dateDisplayFormat);
+  if (event.kind === "announcedReset") {
+    return event.announcement ? (
+      <AnnouncedRow event={event} announcement={event.announcement} now={now} onEdit={onEditAnnouncement} />
+    ) : null;
+  }
+  const estimate = isEstimate(event, now);
   const iso = new Date(event.at).toISOString();
   const pool = PROVIDER_LABELS[event.provider] + (event.family ? ` · ${FAMILY_LABELS[event.family]}` : "");
   return (
@@ -160,15 +274,19 @@ function EventRow({ event, now }: { event: UpcomingEvent; now: number }) {
 export type UpcomingEventsSectionProps = {
   summaries: ProviderSummary[];
   subscriptionEnds: AccountSubscriptionEnd[] | undefined;
+  /** The announced Codex reset still waiting for accounts. */
+  announcement: QuotaResetAnnouncement | null;
   pools: UpcomingPool[];
 };
 
 /** "Coming up": the next moments that change Codex, Claude or Antigravity capacity. */
-export function UpcomingEventsSection({ summaries, subscriptionEnds, pools }: UpcomingEventsSectionProps) {
+export function UpcomingEventsSection({ summaries, subscriptionEnds, announcement, pools }: UpcomingEventsSectionProps) {
   const { t } = useTranslation();
   const dateDisplayFormat = useDateDisplayFormatStore((s) => s.dateDisplayFormat);
   const horizon = useDashboardPreferencesStore((s) => s.upcomingHorizon);
   const setHorizon = useDashboardPreferencesStore((s) => s.setUpcomingHorizon);
+  const canAnnounce = usePermission("ops:write");
+  const [announcing, setAnnouncing] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -176,8 +294,8 @@ export function UpcomingEventsSection({ summaries, subscriptionEnds, pools }: Up
     return () => clearInterval(timer);
   }, []);
   const events = useMemo(
-    () => buildUpcomingEvents({ summaries, subscriptionEnds, pools, now, horizonMs: UPCOMING_HORIZON_MS[horizon] }),
-    [summaries, subscriptionEnds, pools, now, horizon],
+    () => buildUpcomingEvents({ summaries, subscriptionEnds, announcement, pools, now, horizonMs: UPCOMING_HORIZON_MS[horizon] }),
+    [summaries, subscriptionEnds, announcement, pools, now, horizon],
   );
   const visible = expanded ? events : events.slice(0, COLLAPSED_ROWS);
   const days: DayGroup[] =
@@ -204,6 +322,12 @@ export function UpcomingEventsSection({ summaries, subscriptionEnds, pools }: Up
         title={t("dashboard.upcoming.title")}
         hint={events.length > 0 ? t(`dashboard.upcoming.hint.${horizon}`, { count: events.length }) : undefined}
       >
+        {canAnnounce ? (
+          <Button type="button" size="sm" variant="outline" className="h-7 gap-1.5 text-xs" onClick={() => setAnnouncing(true)}>
+            <Megaphone aria-hidden="true" className="size-3.5" />
+            {t(announcement ? "dashboard.announcedReset.edit" : "dashboard.announcedReset.announce")}
+          </Button>
+        ) : null}
         <ChartToggle
           label={t("dashboard.upcoming.horizon")}
           value={horizon}
@@ -224,7 +348,12 @@ export function UpcomingEventsSection({ summaries, subscriptionEnds, pools }: Up
               ) : null}
               <ol className="divide-y divide-border/60">
                 {group.events.map((event) => (
-                  <EventRow key={`${event.kind}:${event.provider}:${event.family}:${event.window}:${event.at}`} event={event} now={now} />
+                  <EventRow
+                    key={`${event.kind}:${event.provider}:${event.family}:${event.window}:${event.at}`}
+                    event={event}
+                    now={now}
+                    onEditAnnouncement={canAnnounce ? () => setAnnouncing(true) : null}
+                  />
                 ))}
               </ol>
             </Fragment>
@@ -240,6 +369,7 @@ export function UpcomingEventsSection({ summaries, subscriptionEnds, pools }: Up
           </button>
         ) : null}
       </div>
+      {announcing ? <AnnouncedResetDialog announcement={announcement} onClose={() => setAnnouncing(false)} /> : null}
     </section>
   );
 }

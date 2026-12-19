@@ -2,7 +2,7 @@ import { render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { NO_ACCOUNT_COLORS } from "@/features/accounts/account-colors";
-import { summarizeSources, type ProviderSources } from "@/features/accounts/provider-summary";
+import { summarizeSources, type ProviderSources, type SummaryContext } from "@/features/accounts/provider-summary";
 import { providerSources, summaryContext } from "@/features/accounts/test-utils";
 import {
   DashboardAccountCards,
@@ -11,8 +11,8 @@ import {
   type DashboardAccountsProps,
 } from "@/features/dashboard/components/dashboard-accounts";
 
-export function dashboardSummaries(sources: Partial<ProviderSources>) {
-  return summarizeSources(providerSources(sources), summaryContext());
+export function dashboardSummaries(sources: Partial<ProviderSources>, context: Partial<SummaryContext> = {}) {
+  return summarizeSources(providerSources(sources), summaryContext(context));
 }
 
 /** Renders the dashboard account cards or list for the given accounts in a router. */
@@ -21,14 +21,19 @@ export function renderDashboardAccounts(
   {
     view = "cards",
     actions = {},
+    context = {},
     ...props
-  }: { view?: "cards" | "list"; actions?: Partial<DashboardAccountActions> } & Partial<Omit<DashboardAccountsProps, "summaries" | "actions">> = {},
+  }: {
+    view?: "cards" | "list";
+    actions?: Partial<DashboardAccountActions>;
+    context?: Partial<SummaryContext>;
+  } & Partial<Omit<DashboardAccountsProps, "summaries" | "actions">> = {},
 ) {
   const Component = view === "cards" ? DashboardAccountCards : DashboardAccountList;
   return render(
     <MemoryRouter>
       <Component
-        summaries={dashboardSummaries(sources)}
+        summaries={dashboardSummaries(sources, context)}
         colors={NO_ACCOUNT_COLORS}
         activity={undefined}
         activityAvailable={false}

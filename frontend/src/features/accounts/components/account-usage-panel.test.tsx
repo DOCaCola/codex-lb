@@ -260,6 +260,44 @@ describe("AccountUsagePanel", () => {
 
     expect(screen.getByText("7-day trend")).toBeInTheDocument();
     expect(screen.getByText("Weekly plan")).toBeInTheDocument();
+    expect(screen.queryByText("Announced reset")).not.toBeInTheDocument();
+  });
+
+  it("marks an announced reset observed within the trend's range", () => {
+    const account = createAccountSummary();
+    const trends = createAccountTrends(account.accountId, {
+      secondary: [
+        { t: "2026-01-01T00:00:00.000Z", v: 20 },
+        { t: "2026-01-03T00:00:00.000Z", v: 100 },
+      ],
+      primary: [],
+    });
+    const announcement = {
+      id: "inside",
+      resetsAt: "2026-01-02T18:00:00Z",
+      comment: "Limits reset for everyone",
+      url: "https://example.com/status/1",
+      state: "closed" as const,
+      accountsTotal: 1,
+      accountsReset: 1,
+      observations: [],
+    };
+
+    render(
+      <AccountUsagePanel
+        account={account}
+        trends={trends}
+        announcedResets={[
+          { announcement, observedAt: "2026-01-02T18:20:00Z" },
+          { announcement: { ...announcement, id: "before", comment: "Older reset" }, observedAt: "2025-12-20T18:20:00Z" },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("Announced reset")).toBeInTheDocument();
+    const marker = screen.getByTestId("announced-reset-marker");
+    expect(marker).toHaveTextContent(/^Announced reset observed .+ · Limits reset for everyone · example\.com$/);
+    expect(screen.queryByText("Older reset")).not.toBeInTheDocument();
   });
   it("omits the 5h legend for a monthly-only trend", () => {
     const account = createAccountSummary({

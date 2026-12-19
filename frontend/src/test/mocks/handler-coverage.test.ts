@@ -73,6 +73,9 @@ const EXPECTED_ENDPOINTS = [
 	"GET /api/account-subscriptions",
 	"PUT /api/account-subscriptions/accounts/:accountId",
 	"PUT /api/account-subscriptions/model-sources/:sourceId",
+	"GET /api/quota-reset-announcements",
+	"PUT /api/quota-reset-announcements/current",
+	"DELETE /api/quota-reset-announcements/current",
 	// oauth
 	"POST /api/oauth/start",
 	"GET /api/oauth/status",

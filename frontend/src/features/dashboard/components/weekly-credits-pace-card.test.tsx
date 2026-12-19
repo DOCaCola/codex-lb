@@ -230,6 +230,47 @@ describe("WeeklyCreditsPaceCard runway layout", () => {
     expect(screen.queryByText(/Pro-equivalent/)).not.toBeInTheDocument();
   });
 
+  it("marks an announced reset on the runway and names it as the next relief", () => {
+    render(
+      <WeeklyCreditsPaceCard
+        subtitle="Codex · credits"
+        pace={{
+          ...RUNWAY_PACE,
+          nextReliefInHours: 20,
+          nextReliefCredits: 300_000,
+          resetEvents: [],
+          announcedReset: {
+            at: new Date(Date.now() + 20 * 3_600_000).toISOString(),
+            creditsReturned: 300_000,
+            unusedCredits: 50_000,
+          },
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId("runway-announced-reset-tick").getAttribute("title")).toMatch(
+      /^Announced reset around .+ · \+300K credits · ~50K credits unused before$/,
+    );
+    expect(screen.getByTestId("runway-announced-relief")).toHaveTextContent(/^announced reset in ~.+ · returns ~300K credits$/);
+    expect(screen.queryByTestId("runway-reset-tick")).not.toBeInTheDocument();
+  });
+
+  it("keeps an account's own earlier reset as the next relief", () => {
+    render(
+      <WeeklyCreditsPaceCard
+        subtitle="Codex · credits"
+        pace={{
+          ...RUNWAY_PACE,
+          nextReliefInHours: 6,
+          announcedReset: { at: new Date(Date.now() + 20 * 3_600_000).toISOString(), creditsReturned: 300_000, unusedCredits: null },
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId("runway-announced-reset-tick")).toBeInTheDocument();
+    expect(screen.queryByTestId("runway-announced-relief")).not.toBeInTheDocument();
+  });
+
   it("renders a neutral verdict badge without warning emphasis when safe", () => {
     render(<WeeklyCreditsPaceCard subtitle="Codex · credits" pace={RUNWAY_PACE} />);
 

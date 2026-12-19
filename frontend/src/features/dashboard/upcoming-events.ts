@@ -1,5 +1,6 @@
 import { findSubscriptionEnd, type AccountSubscriptionEnd } from "@/features/accounts/account-subscriptions";
 import type { LimitSummary, ProviderSummary } from "@/features/accounts/provider-summary";
+import { hasAnnouncedReset, type QuotaResetAnnouncement } from "@/features/accounts/quota-reset-announcements";
 import type { QuotaFamily } from "@/features/antigravity/api";
 import type { DashboardView, WeeklyCreditPace, WeeklyCreditPaceUnit } from "@/features/dashboard/utils";
 import type { UpcomingHorizon } from "@/hooks/use-dashboard-preferences";
@@ -21,7 +22,7 @@ export type UpcomingProvider = "codex" | "claude" | "antigravity";
 /** One weekly pool: Codex, Claude, or an Antigravity model family. */
 export type UpcomingPool = { provider: UpcomingProvider; family: QuotaFamily | null; pace: WeeklyCreditPace };
 
-export type UpcomingKind = "back" | "reset" | "refill" | "runsDry" | "lapse" | "subscriptionEnd";
+export type UpcomingKind = "back" | "reset" | "refill" | "runsDry" | "lapse" | "subscriptionEnd" | "announcedReset";
 
 export type UpcomingAmount = { value: number; unit: WeeklyCreditPaceUnit };
 
@@ -41,11 +42,17 @@ export type UpcomingEvent = {
   poolPercent: number | null;
   /** Share left of a refilling window. */
   percentLeft: number | null;
+  /** The announcement of an announced reset. */
+  announcement: QuotaResetAnnouncement | null;
+  /** Credits the recent burn leaves unused before an announced reset. */
+  unused: UpcomingAmount | null;
 };
 
 export type UpcomingSources = {
   summaries: ProviderSummary[];
   subscriptionEnds: AccountSubscriptionEnd[] | undefined;
+  /** The announced Codex reset still waiting for accounts. */
+  announcement: QuotaResetAnnouncement | null;
   pools: UpcomingPool[];
   now: number;
   horizonMs: number;
@@ -53,9 +60,9 @@ export type UpcomingSources = {
 
 const ESTIMATED_KINDS: ReadonlySet<UpcomingKind> = new Set(["runsDry", "lapse"]);
 
-/** Run-outs and lapses are forecasts from the recent burn rate. */
-export function isEstimate(event: UpcomingEvent): boolean {
-  return ESTIMATED_KINDS.has(event.kind);
+/** Run-outs and lapses are forecasts from the recent burn rate; an announced reset has no exact time until it arrives. */
+export function isEstimate(event: UpcomingEvent, now: number): boolean {
+  return ESTIMATED_KINDS.has(event.kind) || (event.kind === "announcedReset" && event.at > now);
 }
 
 /** The weekly pools of the dashboard view. */
@@ -86,6 +93,8 @@ function event(kind: UpcomingKind, at: number, provider: UpcomingProvider, field
     amount: null,
     poolPercent: null,
     percentLeft: null,
+    announcement: null,
+    unused: null,
     ...fields,
   };
 }
@@ -141,17 +150,28 @@ function mergeSimultaneous(events: UpcomingEvent[]): UpcomingEvent[] {
  * The moments within the horizon that change Codex, Claude or Antigravity capacity, ordered by time: limited
  * accounts coming back, weekly pool resets, low windows refilling, projected run-outs, credits lapsing unspent and
  * subscription ends. Pace hours count from `now`, the moment the dashboard renders them.
+ *
+ * An announced Codex reset is one row. While its time is ahead it replaces the later events of the accounts waiting
+ * for it. Once the time has passed, the row stays whatever the horizon until every account has reset.
  */
-export function buildUpcomingEvents({ summaries, subscriptionEnds, pools, now, horizonMs }: UpcomingSources): UpcomingEvent[] {
+export function buildUpcomingEvents({ summaries, subscriptionEnds, announcement, pools, now, horizonMs }: UpcomingSources): UpcomingEvent[] {
   const inHorizon = (at: number) => at > now && at <= now + horizonMs;
   const timed = summaries.filter(isTimed);
   const covered = new Set<string>();
+  const announcedAt = announcement ? Date.parse(announcement.resetsAt) : null;
+  const superseded = (summary: ProviderSummary, at: number) =>
+    announcement !== null &&
+    announcedAt !== null &&
+    announcedAt > now &&
+    at > announcedAt &&
+    summary.kind === "codex" &&
+    !hasAnnouncedReset(announcement, summary.id);
 
   const returns = timed.flatMap((summary) => {
     const until = summary.notice?.until;
     if ((summary.status !== "limited" && summary.status !== "exceeded") || until?.kind !== "cooldown") return [];
     const at = Date.parse(until.at);
-    if (!inHorizon(at)) return [];
+    if (!inHorizon(at) || superseded(summary, at)) return [];
     const window = summary.limits.find((limit) => limit.resetAt === until.at);
     if (window) covered.add(windowKey(summary, window));
     return [event("back", at, summary.kind, { window: window?.label ?? null, accounts: [summary] })];
@@ -200,10 +220,24 @@ export function buildUpcomingEvents({ summaries, subscriptionEnds, pools, now, h
       : summary.limits.flatMap((limit) => {
           if (limit.resetAt === null || limit.percentLeft === null || limit.percentLeft >= LOW_PERCENT_LEFT) return [];
           const at = Date.parse(limit.resetAt);
-          if (!inHorizon(at) || covered.has(windowKey(summary, limit))) return [];
+          if (!inHorizon(at) || covered.has(windowKey(summary, limit)) || superseded(summary, at)) return [];
           return [event("refill", at, summary.kind, { window: limit.label, accounts: [summary], percentLeft: limit.percentLeft })];
         }),
   );
+
+  const announced: UpcomingEvent[] = [];
+  if (announcement !== null && announcedAt !== null && (announcedAt <= now || inHorizon(announcedAt))) {
+    const pace = pools.find((pool) => pool.provider === "codex")?.pace;
+    const reset = pace?.announcedReset ?? null;
+    announced.push(
+      event("announcedReset", announcedAt, "codex", {
+        announcement,
+        amount: pace && reset ? { value: reset.creditsReturned, unit: pace.unit } : null,
+        poolPercent: pace && reset ? (reset.creditsReturned / pace.totalFullCredits) * 100 : null,
+        unused: pace && reset && reset.unusedCredits !== null ? { value: reset.unusedCredits, unit: pace.unit } : null,
+      }),
+    );
+  }
 
   const forecasts = pools.flatMap(({ provider, family, pace }) => {
     const rows: UpcomingEvent[] = [];
@@ -236,5 +270,5 @@ export function buildUpcomingEvents({ summaries, subscriptionEnds, pools, now, h
     return [event("subscriptionEnd", at, summary.kind, { accounts: [summary], amount })];
   });
 
-  return mergeSimultaneous([...returns, ...resets, ...refills, ...forecasts, ...ends]);
+  return mergeSimultaneous([...returns, ...resets, ...refills, ...forecasts, ...ends, ...announced]);
 }

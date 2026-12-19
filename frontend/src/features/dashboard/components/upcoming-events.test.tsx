@@ -1,12 +1,16 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { HttpResponse, http } from "msw";
 
 import { summarizeEntry, type ProviderSummary } from "@/features/accounts/provider-summary";
+import type { QuotaResetAnnouncement } from "@/features/accounts/quota-reset-announcements";
 import { summaryContext } from "@/features/accounts/test-utils";
+import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import { useDashboardPreferencesStore } from "@/hooks/use-dashboard-preferences";
 import { usePrivacyStore } from "@/hooks/use-privacy";
 import { createAccountSummary } from "@/test/mocks/factories";
+import { server } from "@/test/mocks/server";
 import { renderWithProviders } from "@/test/utils";
 
 import { UpcomingEventsSection } from "./upcoming-events";
@@ -32,14 +36,31 @@ function limited(id: string, hours: number): ProviderSummary {
   );
 }
 
-function renderSection(summaries: ProviderSummary[]) {
-  return renderWithProviders(<UpcomingEventsSection summaries={summaries} subscriptionEnds={[]} pools={[]} />);
+function renderSection(summaries: ProviderSummary[], announcement: QuotaResetAnnouncement | null = null) {
+  return renderWithProviders(
+    <UpcomingEventsSection summaries={summaries} subscriptionEnds={[]} announcement={announcement} pools={[]} />,
+  );
+}
+
+function announced(overrides: Partial<QuotaResetAnnouncement> = {}): QuotaResetAnnouncement {
+  return {
+    id: "announcement-1",
+    resetsAt: inHours(6),
+    comment: "Limits reset for everyone",
+    url: "https://example.com/status/1",
+    state: "upcoming",
+    accountsTotal: 3,
+    accountsReset: 0,
+    observations: [],
+    ...overrides,
+  };
 }
 
 describe("UpcomingEventsSection", () => {
   beforeEach(() => {
     useDashboardPreferencesStore.setState({ upcomingHorizon: "24h" });
     usePrivacyStore.setState({ blurred: false });
+    useAuthStore.setState({ permissions: [] });
   });
 
   it("says when nothing is scheduled", () => {
@@ -82,5 +103,79 @@ describe("UpcomingEventsSection", () => {
     await user.click(screen.getByRole("button", { name: "Show all (10)" }));
 
     expect(screen.getAllByTestId("upcoming-event")).toHaveLength(10);
+  });
+
+  describe("announced reset", () => {
+    it("shows the announcement with its comment and link, as an estimate", () => {
+      renderSection([], announced());
+
+      const row = screen.getByTestId("upcoming-event");
+      expect(row).toHaveAttribute("data-announced", "upcoming");
+      expect(row).toHaveTextContent("Announced");
+      expect(row).toHaveTextContent("All Codex accounts announced reset of weekly and 5h limits");
+      expect(within(row).getByTitle("Announced time, an estimate")).toHaveTextContent("~");
+      expect(within(row).getByTestId("announced-reset-note")).toHaveTextContent("Limits reset for everyone · example.com");
+      expect(within(row).getByRole("link", { name: "example.com" })).toHaveAttribute("href", "https://example.com/status/1");
+    });
+
+    it("says how far the rollout is once accounts have reset", () => {
+      renderSection(
+        [],
+        announced({
+          resetsAt: inHours(-1),
+          state: "rolling",
+          accountsReset: 1,
+          observations: [{ accountId: "a", window: "secondary", windowMinutes: 10_080, observedAt: inHours(-0.5) }],
+        }),
+      );
+
+      const row = screen.getByTestId("upcoming-event");
+      expect(row).toHaveAttribute("data-announced", "rolling");
+      expect(row).toHaveTextContent("rolling out");
+      expect(row).toHaveTextContent(/announced reset · 1 of 3 accounts reset, first at /);
+    });
+
+    it("flags an announcement whose time passed without a reset", () => {
+      renderSection([], announced({ resetsAt: inHours(-1.2), state: "overdue" }));
+
+      const row = screen.getByTestId("upcoming-event");
+      expect(row).toHaveAttribute("data-announced", "overdue");
+      expect(row).toHaveTextContent("1h 12m ago");
+      expect(row).toHaveTextContent("announced reset not observed yet");
+    });
+
+    it("offers the entry only to users who may change operations", () => {
+      renderSection([], announced());
+
+      expect(screen.queryByRole("button", { name: "Edit announced reset" })).not.toBeInTheDocument();
+    });
+
+    it("announces a reset from the section header", async () => {
+      const user = userEvent.setup();
+      useAuthStore.setState({ permissions: ["ops:write:all"] });
+      const saved = vi.fn();
+      server.use(
+        http.put("/api/quota-reset-announcements/current", async ({ request }) => {
+          saved(await request.json());
+          return HttpResponse.json({ announcements: [] });
+        }),
+      );
+      renderSection([]);
+
+      await user.click(screen.getByRole("button", { name: "Announce reset" }));
+      const dialog = screen.getByRole("dialog", { name: "Announced Codex reset" });
+      expect(within(dialog).queryByRole("button", { name: "Remove" })).not.toBeInTheDocument();
+      await user.type(within(dialog).getByLabelText("Expected reset"), "2099-11-15T18:00");
+      await user.type(within(dialog).getByLabelText("Comment"), "Reset after the rollout");
+      expect(within(dialog).getByText("23 / 120")).toBeInTheDocument();
+      await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(saved).toHaveBeenCalledWith({
+        resetsAt: new Date("2099-11-15T18:00").toISOString(),
+        comment: "Reset after the rollout",
+        url: null,
+      });
+    });
   });
 });

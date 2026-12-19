@@ -385,6 +385,7 @@ export function DashboardPage() {
             <UpcomingEventsSection
               summaries={summaries}
               subscriptionEnds={summaryContext.subscriptionEnds}
+              announcement={summaryContext.announcement ?? null}
               pools={pools}
             />
 

@@ -146,6 +146,7 @@ from app.modules.proxy.ring_membership import (
 )
 from app.modules.quota_planner import api as quota_planner_api
 from app.modules.quota_planner.scheduler import build_quota_planner_scheduler
+from app.modules.quota_reset_announcements import api as quota_reset_announcements_api
 from app.modules.quota_webhook import api as quota_webhook_api
 from app.modules.quota_webhook.scheduler import build_quota_webhook_scheduler
 from app.modules.rate_limit_reset_credits import api as rate_limit_reset_credits_api
@@ -1313,6 +1314,7 @@ def create_app() -> FastAPI:
     app.include_router(account_colors_api.router)
     app.include_router(account_notes_api.router)
     app.include_router(account_subscriptions_api.router)
+    app.include_router(quota_reset_announcements_api.router)
     app.include_router(rate_limit_reset_credits_api.router)
     app.include_router(dashboard_api.router)
     app.include_router(usage_api.router)

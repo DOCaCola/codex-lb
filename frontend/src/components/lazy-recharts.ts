@@ -32,6 +32,7 @@ export const Line = lazyRechartsComponent("Line");
 export const LineChart = lazyRechartsComponent("LineChart");
 export const Pie = lazyRechartsComponent("Pie");
 export const PieChart = lazyRechartsComponent("PieChart");
+export const ReferenceLine = lazyRechartsComponent("ReferenceLine");
 export const ResponsiveContainer = lazyRechartsComponent("ResponsiveContainer");
 export const Sector = lazyRechartsComponent("Sector");
 export const Tooltip = lazyRechartsComponent("Tooltip");

@@ -1,4 +1,4 @@
-import { Play, RotateCcw, ShieldCheck, Users } from "lucide-react";
+import { Megaphone, Play, RotateCcw, ShieldCheck, Users } from "lucide-react";
 import type { TFunction } from "i18next";
 import type { CSSProperties, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -36,7 +36,9 @@ import {
   formatDateTimeInline,
   formatNumber,
   formatPercentNullable,
+  formatQuotaResetLabel,
   formatResetCountdown,
+  formatShortTime,
   formatTimeRemaining,
 } from "@/utils/formatters";
 
@@ -135,13 +137,34 @@ function LimitFill({ limit, color }: { limit: LimitSummary; color: string | unde
 function LimitMeta({ limit }: { limit: LimitSummary }) {
   const { t } = useTranslation();
   const dateDisplayFormat = useDateDisplayFormatStore((s) => s.dateDisplayFormat);
-  const countdown = formatResetCountdown(limit.resetAt);
+  const announced = limit.announced;
+  // While the announced reset is ahead it is the limit's next reset, marked as an estimate.
+  const ahead = announced !== null && !announced.passed;
+  const countdown = formatResetCountdown(ahead ? announced.at : limit.resetAt);
   const text = [countdown ?? limit.caption, limit.stale ? t("dashboard.accounts.stale") : null].filter(Boolean).join(" · ");
+  const title =
+    announced === null
+      ? limit.resetAt
+        ? t("dashboard.remaining.resetsAt", { time: formatDateTimeInline(limit.resetAt, dateDisplayFormat) })
+        : undefined
+      : announced.passed
+        ? t("dashboard.accounts.announcedReset.passed", { time: formatShortTime(Date.parse(announced.at), dateDisplayFormat) })
+        : limit.resetAt
+          ? t("dashboard.accounts.announcedReset.ahead", { own: formatQuotaResetLabel(limit.resetAt) })
+          : t("dashboard.accounts.announcedReset.aheadOnly");
   return (
     <span
       className="truncate text-right text-[11.5px] whitespace-nowrap text-muted-foreground tabular-nums"
-      title={limit.resetAt ? t("dashboard.remaining.resetsAt", { time: formatDateTimeInline(limit.resetAt, dateDisplayFormat) }) : undefined}
+      title={title}
+      data-announced={announced === null ? undefined : announced.passed ? "passed" : "ahead"}
     >
+      {announced !== null ? (
+        <Megaphone
+          aria-hidden="true"
+          className={cn("mr-1 inline size-3 -translate-y-px", announced.passed ? "text-amber-600 dark:text-amber-400" : "text-primary")}
+        />
+      ) : null}
+      {ahead ? "~" : null}
       {text}
     </span>
   );

@@ -93,6 +93,15 @@ class WeeklyCreditSubscriptionEnd(DashboardModel):
     weekly_credits: float
 
 
+class WeeklyCreditAnnouncedReset(DashboardModel):
+    """An announced reset of every account, for the accounts whose current window it ends."""
+
+    at: datetime
+    credits_returned: float
+    # Quota the recent burn leaves on those accounts at the reset. None without a measured burn.
+    unused_credits: float | None = None
+
+
 class WeeklyCreditApiKeyAttribution(DashboardModel):
     api_key_id: str | None = None
     name: str
@@ -145,6 +154,8 @@ class WeeklyCreditPaceResponse(DashboardModel):
     lapse_in_hours: float | None = None
     use_up_rate_credits_per_hour: float | None = None
     reset_events: list[WeeklyCreditResetEvent] = Field(default_factory=list)
+    # Accounts waiting for the announced reset are reported here, not in reset_events.
+    announced_reset: WeeklyCreditAnnouncedReset | None = None
     subscription_ends: list[WeeklyCreditSubscriptionEnd] = Field(default_factory=list)
     runway_status: WeeklyCreditRunwayStatus
     saturated_account_count: int

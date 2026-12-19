@@ -5,6 +5,7 @@ import type { AccountProvider } from "@/components/brand/account-provider";
 import type { AccountColorHexes, AccountColorTarget } from "@/features/accounts/account-colors";
 import { type AccountSubscriptionEnd, findSubscriptionEnd, upcomingSubscriptionEnd } from "@/features/accounts/account-subscriptions";
 import type { DetailTab } from "@/features/accounts/hooks/use-detail-tab";
+import { hasAnnouncedReset, type QuotaResetAnnouncement } from "@/features/accounts/quota-reset-announcements";
 import type { AccountRoutingPolicy, AccountSummary } from "@/features/accounts/schemas";
 import { sortAccountsForDisplay, type AccountSortMode } from "@/features/accounts/sorting";
 import type { AntigravityAccount, AntigravityWindow } from "@/features/antigravity/api";
@@ -103,7 +104,16 @@ export type LimitSummary = {
   pacePercent: number | null;
   /** Share used in the last hour (5h) or 24 hours (weekly); null when unknown, none, or not a quota window. */
   recent: RecentUsage | null;
+  /** An announced provider-wide reset this limit is still waiting for. */
+  announced: AnnouncedLimitReset | null;
   stale: boolean;
+};
+
+export type AnnouncedLimitReset = {
+  /** The announced time, an estimate. */
+  at: string;
+  /** True once the announced time has passed without a reset on the account. */
+  passed: boolean;
 };
 
 /** Share used within the recent-usage period: `short` for 5h limits, `long` for weekly ones. */
@@ -163,6 +173,8 @@ export type ProviderFilter = "all" | "attention" | "paused";
 export type SummaryContext = {
   quotaDisplay: AccountQuotaDisplayPreference;
   subscriptionEnds: AccountSubscriptionEnd[] | undefined;
+  /** The announced Codex reset still waiting for accounts. */
+  announcement?: QuotaResetAnnouncement | null;
   t: TFunction;
   now?: number;
 };
@@ -186,6 +198,38 @@ export function linearPacePercent(resetAt: string | null | undefined, windowMinu
   if (reset === undefined || !windowMinutes) return null;
   const windowMs = windowMinutes * 60_000;
   return Math.max(0, Math.min(100, ((reset - now) / windowMs) * 100));
+}
+
+/**
+ * The announced reset a Codex limit is waiting for. While the announced time is ahead it replaces the limit's own
+ * reset when it comes first. Once it has passed, the weekly limit stays marked until its reset is observed.
+ */
+function announcedLimitReset(
+  announcement: QuotaResetAnnouncement | null | undefined,
+  accountId: string,
+  resetAt: string | null | undefined,
+  weekly: boolean,
+  now: number,
+): AnnouncedLimitReset | null {
+  if (!announcement || hasAnnouncedReset(announcement, accountId)) return null;
+  const at = Date.parse(announcement.resetsAt);
+  if (at <= now) return weekly ? { at: announcement.resetsAt, passed: true } : null;
+  const own = parseDate(resetAt)?.getTime();
+  return own === undefined || at < own ? { at: announcement.resetsAt, passed: false } : null;
+}
+
+/** The even-pace share of a window whose plan ends early at an announced reset. */
+function announcedPacePercent(
+  announcedAt: string,
+  resetAt: string | null | undefined,
+  windowMinutes: number,
+  now: number,
+): number | null {
+  const reset = parseDate(resetAt)?.getTime();
+  if (reset === undefined) return null;
+  const end = Date.parse(announcedAt);
+  const start = reset - windowMinutes * 60_000;
+  return Math.max(0, Math.min(100, ((end - now) / (end - start)) * 100));
 }
 
 function clampPercent(value: number | null | undefined): number | null {
@@ -217,6 +261,7 @@ function percentLimit(
     caption: null,
     pacePercent,
     recent,
+    announced: null,
     stale,
   };
 }
@@ -273,25 +318,37 @@ function codexSummary(account: AccountSummary, context: SummaryContext, now: num
   const hasPrimary = account.windowMinutesPrimary != null || usage?.primaryRemainingPercent != null || account.resetAtPrimary != null;
   const hasSecondary = account.windowMinutesSecondary != null || usage?.secondaryRemainingPercent != null || account.resetAtSecondary != null;
   const hasMonthly = account.windowMinutesMonthly != null || usage?.monthlyRemainingPercent != null || account.resetAtMonthly != null;
+  const status = normalizeStatus(account.status);
+  // Usage of these accounts is not refreshed, so a reset on them cannot be observed.
+  const announcement = status === "reauth" || status === "deactivated" ? null : context.announcement;
+  const weeklyAnnounced = announcedLimitReset(announcement, account.accountId, account.resetAtSecondary, true, now);
+  const weeklyMinutes = account.windowMinutesSecondary ?? WEEK_MINUTES;
   const weekly = hasSecondary
-    ? percentLimit(
-        "weekly",
-        "Weekly",
-        "Week",
-        usage?.secondaryRemainingPercent,
-        account.resetAtSecondary,
-        linearPacePercent(account.resetAtSecondary, account.windowMinutesSecondary ?? WEEK_MINUTES, now),
-        recentUsage(usage?.secondaryRecentUsedPercent, "long"),
-      )
+    ? {
+        ...percentLimit(
+          "weekly",
+          "Weekly",
+          "Week",
+          usage?.secondaryRemainingPercent,
+          account.resetAtSecondary,
+          weeklyAnnounced && !weeklyAnnounced.passed
+            ? announcedPacePercent(weeklyAnnounced.at, account.resetAtSecondary, weeklyMinutes, now)
+            : linearPacePercent(account.resetAtSecondary, weeklyMinutes, now),
+          recentUsage(usage?.secondaryRecentUsedPercent, "long"),
+        ),
+        announced: weeklyAnnounced,
+      }
     : null;
   const fiveHour = hasPrimary
-    ? percentLimit("5h", "5h", "5h", usage?.primaryRemainingPercent, account.resetAtPrimary, null, recentUsage(usage?.primaryRecentUsedPercent, "short"))
+    ? {
+        ...percentLimit("5h", "5h", "5h", usage?.primaryRemainingPercent, account.resetAtPrimary, null, recentUsage(usage?.primaryRecentUsedPercent, "short")),
+        announced: announcedLimitReset(announcement, account.accountId, account.resetAtPrimary, false, now),
+      }
     : null;
   const limits =
     hasMonthly && !hasPrimary && !hasSecondary
       ? [percentLimit("monthly", "Monthly", "Month", usage?.monthlyRemainingPercent, account.resetAtMonthly, null, null)]
       : preferredWindows(weekly, fiveHour, context.quotaDisplay);
-  const status = normalizeStatus(account.status);
   const alias = account.alias?.trim() || "";
   const name = alias || account.displayName || account.email;
   const target = { accountId: account.accountId };
@@ -453,6 +510,7 @@ function openAIApiSummary(account: OpenAIApiAccount, context: SummaryContext, no
     caption: `${creditMoney(credit.spentUsd)} spent this cycle`,
     pacePercent: null,
     recent: null,
+    announced: null,
     stale: false,
   };
   const status = normalizeStatus(openAIApiStatus(account, now));
@@ -505,6 +563,7 @@ function openRouterSummary(account: OpenRouterAccount, context: SummaryContext):
     caption: credits ? `of ${money(credits.total_credits)}` : null,
     pacePercent: null,
     recent: null,
+    announced: null,
     stale: !!credits && !!credits_error,
   };
   const allowanceLimit: LimitSummary = {
@@ -517,6 +576,7 @@ function openRouterSummary(account: OpenRouterAccount, context: SummaryContext):
     caption: key && key.limit !== null ? `of ${money(key.limit)}${key.limit_reset ? ` · ${key.limit_reset}` : ""}` : null,
     pacePercent: null,
     recent: null,
+    announced: null,
     stale: !!key && !!key_error,
   };
   const status = normalizeStatus(openRouterStatus(account));

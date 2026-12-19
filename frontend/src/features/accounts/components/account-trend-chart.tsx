@@ -5,6 +5,7 @@ import {
   AreaChart,
   CartesianGrid,
   Line,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -105,9 +106,12 @@ export type AccountTrendChartProps = {
   secondary: UsageTrendPoint[];
   secondaryScheduled?: UsageTrendPoint[];
   monthly?: boolean;
+  /** Times (epoch milliseconds) marked with a vertical line, for example an observed announced reset. */
+  markers?: number[];
 };
 
 const EMPTY_TREND_POINTS: UsageTrendPoint[] = [];
+const NO_MARKERS: number[] = [];
 
 /** Plot merged account quota observations and any scheduled quota values. */
 export function AccountTrendChart({
@@ -115,18 +119,20 @@ export function AccountTrendChart({
   secondary,
   secondaryScheduled = EMPTY_TREND_POINTS,
   monthly = false,
+  markers = NO_MARKERS,
 }: AccountTrendChartProps) {
   const { t } = useTranslation();
-  return <AccountSeriesChart series={[
+  return <AccountSeriesChart markers={markers} series={[
     { key: "primary", label: t("accounts.trend.series.primary", "Primary"), points: primary, colorIndex: 0, interpolate: true },
     { key: "secondary", label: monthly ? t("common.quota.monthly") : t("accounts.trend.series.secondary", "Secondary"), points: secondary, colorIndex: 1, interpolate: true },
     { key: "secondaryScheduled", label: monthly ? t("accounts.usage.monthlyPlan") : t("accounts.trend.series.secondaryScheduled", "Weekly plan"), points: secondaryScheduled, dashed: true, colorIndex: 1 },
   ]} />;
 }
 
-export function AccountSeriesChart({ series, percentage = true }: {
+export function AccountSeriesChart({ series, percentage = true, markers = NO_MARKERS }: {
   series: AccountChartSeries[];
   percentage?: boolean;
+  markers?: number[];
 }) {
   const { t } = useTranslation();
   const chartColors = useChartColors();
@@ -178,6 +184,9 @@ export function AccountSeriesChart({ series, percentage = true }: {
           content={<CustomTooltip series={series} percentage={percentage} />}
           cursor={{ stroke: "hsl(var(--border))", strokeWidth: 1 }}
         />
+        {markers.map((time) => (
+          <ReferenceLine key={time} x={time} stroke="var(--primary)" strokeWidth={1.25} strokeDasharray="4 3" />
+        ))}
         {series.filter((s) => s.points.length > 0).map((s, i) => s.dashed ? (
           <Line key={s.key} type="linear" dataKey={s.key}
             data={s.points.map((point) => ({ t: point.t, [s.key]: point.v }))}

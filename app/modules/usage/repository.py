@@ -808,8 +808,8 @@ class UsageRepository:
                 )
                 turbo_ended = await end_turbo_after_resets(self._session, account_id, observation.resets)
                 # Telemetry write: this transaction only appends usage-history
-                # rows unless the notification outbox is active or turbo ended.
-                if not observation.webhook_enabled and not turbo_ended:
+                # rows unless the reset observation or the end of turbo wrote state.
+                if not observation.durable and not turbo_ended:
                     await relax_commit_durability(self._session)
                 self._session.add_all(entries)
                 await self._session.commit()

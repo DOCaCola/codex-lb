@@ -135,6 +135,8 @@ const VERDICT_MARKER_CLASSES: Record<WeeklyCreditRunwayStatus, string> = {
 };
 
 const TIMELINE_MIN_HORIZON_HOURS = 48;
+/** An account's own reset this close before the announced one does not count as an earlier relief. */
+const ANNOUNCED_RELIEF_SLACK_HOURS = 5 / 60;
 
 type RunwayTick = {
   leftPercent: number;
@@ -148,6 +150,8 @@ type RunwayTimeline = {
   etaPercent: number | null;
   resetTicks: RunwayTick[];
   endTicks: RunwayTick[];
+  /** The announced reset of every account; null when none is ahead. */
+  announcedTick: (RunwayTick & { hoursFromNow: number }) | null;
 };
 
 type UpcomingEvent = { hoursFromNow: number; atMs: number; credits: number };
@@ -168,6 +172,7 @@ function buildRunwayTimeline(
   reliefHours: number | null,
   resetEvents: WeeklyCreditPace["resetEvents"],
   subscriptionEnds: WeeklyCreditPace["subscriptionEnds"],
+  announcedReset: WeeklyCreditPace["announcedReset"],
   formatAbsolute: (epochMs: number) => string,
 ): RunwayTimeline {
   const nowMs = Date.now();
@@ -183,6 +188,10 @@ function buildRunwayTimeline(
     (subscriptionEnds ?? []).map((event) => ({ at: event.at, credits: event.weeklyCredits })),
     nowMs,
   );
+  const upcomingAnnounced = upcomingEvents(
+    announcedReset ? [{ at: announcedReset.at, credits: announcedReset.creditsReturned }] : [],
+    nowMs,
+  ).at(0);
   // The horizon stretches to the latest reset or subscription end so later
   // events from the backend's seven-day window are never dropped off the rail.
   const horizonHours = Math.max(
@@ -190,6 +199,7 @@ function buildRunwayTimeline(
     reliefHours ?? 0,
     ...upcomingResets.map((event) => event.hoursFromNow),
     ...upcomingEnds.map((event) => event.hoursFromNow),
+    upcomingAnnounced?.hoursFromNow ?? 0,
     TIMELINE_MIN_HORIZON_HOURS,
   );
   const etaPercent = etaHours != null ? Math.min(100, Math.max(0, (etaHours / horizonHours) * 100)) : null;
@@ -204,6 +214,7 @@ function buildRunwayTimeline(
     etaPercent,
     resetTicks: upcomingResets.map(toTick),
     endTicks: upcomingEnds.map(toTick),
+    announcedTick: upcomingAnnounced ? { ...toTick(upcomingAnnounced), hoursFromNow: upcomingAnnounced.hoursFromNow } : null,
   };
 }
 
@@ -349,13 +360,20 @@ function RunwayWeeklyCreditsPaceCard({
   // The depletion/reset tooltips are read-only timestamps, so they follow the
   // dashboard's date-display and 12/24-hour preferences via the shared
   // formatter rather than a locale-default Intl instance.
-  const { etaAtLabel, horizonHours, etaPercent, resetTicks, endTicks } = buildRunwayTimeline(
+  const { etaAtLabel, horizonHours, etaPercent, resetTicks, endTicks, announcedTick } = buildRunwayTimeline(
     etaHours,
     reliefHours,
     pace.resetEvents,
     pace.subscriptionEnds,
+    pace.announcedReset,
     (epochMs) => formatDateTimeInline(new Date(epochMs).toISOString(), dateDisplayFormat),
   );
+  // The announced reset is the next relief when no account's own reset returns quota before it.
+  const announcedRelief =
+    announcedTick !== null && (reliefHours === null || announcedTick.hoursFromNow <= reliefHours + ANNOUNCED_RELIEF_SLACK_HOURS)
+      ? announcedTick
+      : null;
+  const announcedUnused = pace.announcedReset?.unusedCredits ?? null;
 
   const burnRateLine =
     burnRate != null && burnRate > 0
@@ -433,6 +451,13 @@ function RunwayWeeklyCreditsPaceCard({
             <p className="tabular-nums text-muted-foreground">
               {t("dashboard.weeklyPace.useUpRate", { amount: formatUnitAmount(lapse.useUpRate, unit) })}
             </p>
+          ) : announcedRelief !== null ? (
+            <p className="tabular-nums text-muted-foreground" data-testid="runway-announced-relief">
+              {t("dashboard.weeklyPace.announcedReliefLine", {
+                duration: formatDurationHours(announcedRelief.hoursFromNow, t),
+                amount: formatUnitAmount(announcedRelief.credits, unit),
+              })}
+            </p>
           ) : reliefHours != null ? (
             <p className="tabular-nums text-muted-foreground">
               {t("dashboard.weeklyPace.reliefLine", {
@@ -465,6 +490,22 @@ function RunwayWeeklyCreditsPaceCard({
                 style={{ left: `${tick.leftPercent}%` }}
               />
             ))}
+            {announcedTick !== null ? (
+              <div
+                data-testid="runway-announced-reset-tick"
+                title={[
+                  t("dashboard.weeklyPace.announcedTickTooltip", {
+                    amount: formatUnitAmount(announcedTick.credits, unit),
+                    time: announcedTick.atLabel,
+                  }),
+                  ...(announcedUnused !== null && announcedUnused > 0
+                    ? [t("dashboard.weeklyPace.announcedTickUnused", { amount: formatUnitAmount(announcedUnused, unit) })]
+                    : []),
+                ].join(" · ")}
+                className="absolute top-1/2 h-3.5 w-1 -translate-y-1/2 rounded-full bg-primary"
+                style={{ left: `${announcedTick.leftPercent}%` }}
+              />
+            ) : null}
             {endTicks.map((tick, index) => (
               <div
                 key={`end-${index}`}

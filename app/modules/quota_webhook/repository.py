@@ -21,6 +21,7 @@ from app.db.models import (
     QuotaWebhookRedemption,
 )
 from app.db.session import get_background_session
+from app.modules.quota_reset_announcements.repository import attribute_reset
 from app.modules.quota_webhook.schemas import ALL_KINDS, Observation, ResetKind, WebhookUpdate, detect_reset
 
 logger = logging.getLogger(__name__)
@@ -41,8 +42,9 @@ class DetectedReset:
 @dataclass(frozen=True, slots=True)
 class ResetObservation:
     resets: list[DetectedReset]
-    # True when the observation wrote to the notification outbox path, whose commit must stay durable.
-    webhook_enabled: bool
+    # True when the observation wrote more than baselines: the notification outbox is
+    # active or a reset was attributed to an announcement. Its commit must stay durable.
+    durable: bool
 
 
 def now_utc() -> datetime:
@@ -150,9 +152,10 @@ async def observe(
     config = await lock_config(session, create=True)
     assert config is not None
     resets: list[DetectedReset] = []
+    attributed = False
     account = await session.get(Account, account_id)
     if account is None:
-        return ResetObservation(resets=resets, webhook_enabled=config.enabled)
+        return ResetObservation(resets=resets, durable=config.enabled)
     kinds = json.loads(config.kinds)
     identity = json.dumps([account.chatgpt_account_id, account.chatgpt_user_id, account.email, account.plan_type])
     redemption = (
@@ -189,6 +192,18 @@ async def observe(
                 kind = "redeemed"
             if kind is not None:
                 resets.append(DetectedReset(window=window, kind=kind, window_minutes=sample.window_minutes))
+            announcement = (
+                await attribute_reset(
+                    session,
+                    account_id=account_id,
+                    window=window,
+                    window_minutes=sample.window_minutes,
+                    observed_at=observed_at,
+                )
+                if kind == "unexpected"
+                else None
+            )
+            attributed = attributed or announcement is not None
             if kind is not None and config.enabled and kind in kinds:
                 await enqueue(
                     session,
@@ -205,6 +220,15 @@ async def observe(
                         "previous_reset_at": _deadline(before.reset_at),
                         "reset_at": _deadline(sample.reset_at),
                         "observed_at": sample.observed_at.isoformat(),
+                        # The operator-entered announcement this surprise reset belongs to.
+                        "announcement": {
+                            "id": announcement.id,
+                            "expected_at": announcement.resets_at.replace(tzinfo=UTC).isoformat(),
+                            "comment": announcement.comment,
+                            "url": announcement.url,
+                        }
+                        if announcement is not None
+                        else None,
                     },
                     now=now,
                 )
@@ -214,7 +238,7 @@ async def observe(
         baseline.identity = identity
         baseline.snapshot = sample.model_dump_json()
         baseline.observed_at = observed_at
-    return ResetObservation(resets=resets, webhook_enabled=config.enabled)
+    return ResetObservation(resets=resets, durable=config.enabled or attributed)
 
 
 def _deadline(value: int | None) -> str | None:

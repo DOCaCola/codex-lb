@@ -247,6 +247,7 @@ class DashboardService:
             trailing_demand_used_percent_by_account=trailing_demand,
             working_days=_parse_weekly_pace_working_days(dashboard_settings.weekly_pace_working_days),
             smoothing_window_minutes=dashboard_settings.weekly_pace_smoothing_minutes,
+            announced_reset=await self._repo.pending_announced_reset(now),
         )
         claude_weekly_pace = await _claude_weekly_pace(self._repo, now, dashboard_settings)
         antigravity_weekly_pace = await _antigravity_weekly_pace(self._repo, now, dashboard_settings)
@@ -308,6 +309,7 @@ class DashboardService:
             trailing_demand_used_percent_by_account=trailing_demand,
             working_days=_parse_weekly_pace_working_days(dashboard_settings.weekly_pace_working_days),
             smoothing_window_minutes=dashboard_settings.weekly_pace_smoothing_minutes,
+            announced_reset=await self._repo.pending_announced_reset(now),
         )
         return DashboardProjectionsResponse(
             depletion_primary=pri_depletion,
@@ -363,6 +365,7 @@ class DashboardService:
             usage_refresh_interval_seconds=USAGE_REFRESH_INTERVAL_SECONDS,
             working_days=_parse_weekly_pace_working_days(dashboard_settings.weekly_pace_working_days),
             smoothing_window_minutes=dashboard_settings.weekly_pace_smoothing_minutes,
+            announced_reset=await self._repo.pending_announced_reset(now),
         )
         return WeeklyPaces(
             codex=codex,

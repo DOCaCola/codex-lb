@@ -35,6 +35,7 @@ import { useAccountTrends } from "@/features/accounts/hooks/use-accounts";
 import { useSummaryContext } from "@/features/accounts/hooks/use-summary-context";
 import { formatLimitWarmupWindow } from "@/features/accounts/limit-warmup";
 import { summarizeEntry } from "@/features/accounts/provider-summary";
+import { announcedResetMarkers, useQuotaResetAnnouncements } from "@/features/accounts/quota-reset-announcements";
 import type {
   AccountCreditPolicy,
   AccountRoutingPolicy,
@@ -121,6 +122,7 @@ export function AccountDetail({
 }: AccountDetailProps) {
   const { t } = useTranslation();
   const { data: trends } = useAccountTrends(account.accountId);
+  const { data: announcements } = useQuotaResetAnnouncements();
   const accountColors = useAccountColorHexes();
   const blurred = usePrivacyStore((s) => s.blurred);
   const dateDisplayFormat = useDateDisplayFormatStore((s) => s.dateDisplayFormat);
@@ -317,6 +319,7 @@ export function AccountDetail({
             <AccountUsagePanel
               account={account}
               trends={trends}
+              announcedResets={announcedResetMarkers(announcements, account.accountId)}
               resetCredits={resetCredits}
               resetCreditsLoading={resetCreditsLoading}
               resetCreditsUnavailable={resetCreditsUnavailable}

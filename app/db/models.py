@@ -2153,6 +2153,33 @@ class QuotaWebhookRedemption(Base):
     redeemed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
+class QuotaResetAnnouncement(Base):
+    """An operator-entered provider announcement that every Codex account's limits will reset."""
+
+    __tablename__ = "quota_reset_announcements"
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    # The announced time is an estimate: each account resets on its own around it.
+    resets_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    comment: Mapped[str | None] = mapped_column(String)
+    url: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # Set when the operator removes an entry that already has observed resets.
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class QuotaResetAnnouncementObservation(Base):
+    """A surprise reset observed on one account window and attributed to an announcement."""
+
+    __tablename__ = "quota_reset_announcement_observations"
+    announcement_id: Mapped[str] = mapped_column(
+        String, ForeignKey("quota_reset_announcements.id", ondelete="CASCADE"), primary_key=True
+    )
+    account_id: Mapped[str] = mapped_column(String, ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True)
+    window: Mapped[str] = mapped_column(String, primary_key=True)
+    window_minutes: Mapped[int | None] = mapped_column(Integer)
+    observed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
 class ClaudeAccount(Base):
     __tablename__ = "claude_accounts"
 

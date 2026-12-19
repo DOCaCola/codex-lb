@@ -1,9 +1,16 @@
 import { describe, expect, it } from "vitest";
 
 import { summarizeEntry, type ProviderSummary } from "@/features/accounts/provider-summary";
+import type { QuotaResetAnnouncement } from "@/features/accounts/quota-reset-announcements";
 import { summaryContext } from "@/features/accounts/test-utils";
 import { createClaudeAccount, createClaudeQuotaWindow } from "@/features/claude/test-fixtures";
-import { buildUpcomingEvents, UPCOMING_HORIZON_MS, type UpcomingPool, type UpcomingSources } from "@/features/dashboard/upcoming-events";
+import {
+  buildUpcomingEvents,
+  isEstimate,
+  UPCOMING_HORIZON_MS,
+  type UpcomingPool,
+  type UpcomingSources,
+} from "@/features/dashboard/upcoming-events";
 import type { WeeklyCreditPace } from "@/features/dashboard/utils";
 import { createAccountSummary } from "@/test/mocks/factories";
 
@@ -55,6 +62,7 @@ function build(sources: Partial<UpcomingSources>) {
   return buildUpcomingEvents({
     summaries: [],
     subscriptionEnds: [],
+    announcement: null,
     pools: [],
     now: NOW,
     horizonMs: UPCOMING_HORIZON_MS["24h"],
@@ -64,7 +72,80 @@ function build(sources: Partial<UpcomingSources>) {
 
 const codexPool = (overrides: Partial<WeeklyCreditPace>): UpcomingPool => ({ provider: "codex", family: null, pace: pace(overrides) });
 
+/** An announced reset; the listed accounts have already reset. */
+function announced(resetsAt: string, resetAccountIds: string[] = []): QuotaResetAnnouncement {
+  return {
+    id: "announcement-1",
+    resetsAt,
+    comment: "Limits reset for everyone",
+    url: null,
+    state: resetAccountIds.length > 0 ? "rolling" : "upcoming",
+    accountsTotal: 4,
+    accountsReset: resetAccountIds.length,
+    observations: resetAccountIds.map((accountId) => ({
+      accountId,
+      window: "secondary",
+      windowMinutes: 10_080,
+      observedAt: inHours(-0.5),
+    })),
+  };
+}
+
+/** An active Codex account whose 5h window is nearly used up and refills after the given hours. */
+const lowFiveHour = (id: string, hours: number) =>
+  codex(id, {
+    usage: { primaryRemainingPercent: 5, secondaryRemainingPercent: 50, monthlyRemainingPercent: null },
+    resetAtPrimary: inHours(hours),
+    resetAtSecondary: inHours(100),
+  });
+
 describe("buildUpcomingEvents", () => {
+  it("shows an announced reset as one row in place of the later rows of accounts waiting for it", () => {
+    const limited = codex("limited", {
+      status: "rate_limited",
+      usage: { primaryRemainingPercent: 40, secondaryRemainingPercent: 0, monthlyRemainingPercent: null },
+      resetAtSecondary: inHours(20),
+    });
+    const early = lowFiveHour("early", 3);
+    const late = lowFiveHour("late", 9);
+    const done = lowFiveHour("done", 9);
+    const announcement = announced(inHours(6), ["done"]);
+
+    const events = build({
+      summaries: [limited, early, late, done],
+      announcement,
+      pools: [codexPool({ announcedReset: { at: inHours(6), creditsReturned: 40_000, unusedCredits: 8_000 } })],
+    });
+
+    expect(events.map((row) => [row.kind, row.accounts.map((account) => account.id)])).toEqual([
+      ["refill", ["early"]],
+      ["announcedReset", []],
+      ["refill", ["done"]],
+    ]);
+    expect(events[1]).toMatchObject({
+      at: Date.parse(inHours(6)),
+      announcement,
+      amount: { value: 40_000, unit: "credits" },
+      poolPercent: 50,
+      unused: { value: 8_000, unit: "credits" },
+    });
+    expect(isEstimate(events[1], NOW)).toBe(true);
+  });
+
+  it("keeps an announced reset that has passed until it closes, with the accounts' own rows back", () => {
+    const late = lowFiveHour("late", 9);
+
+    const events = build({ summaries: [late], announcement: announced(inHours(-30)) });
+
+    expect(events.map((row) => row.kind)).toEqual(["announcedReset", "refill"]);
+    expect(events[0]).toMatchObject({ at: Date.parse(inHours(-30)), amount: null, unused: null });
+    expect(isEstimate(events[0], NOW)).toBe(false);
+  });
+
+  it("leaves out an announced reset beyond the horizon", () => {
+    expect(build({ announcement: announced(inHours(30)) })).toEqual([]);
+  });
+
   it("gives a limited account's return the credits its weekly reset returns", () => {
     const limited = codex("plus-2", {
       status: "rate_limited",

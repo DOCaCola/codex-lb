@@ -9,6 +9,7 @@ import {
   summarizeSources,
   type ProviderSummary,
 } from "@/features/accounts/provider-summary";
+import type { QuotaResetAnnouncement } from "@/features/accounts/quota-reset-announcements";
 import { providerSources, summaryContext } from "@/features/accounts/test-utils";
 import { createAntigravityAccount } from "@/features/antigravity/test-fixtures";
 import { createClaudeAccount } from "@/features/claude/test-fixtures";
@@ -117,6 +118,50 @@ describe("provider summaries", () => {
     expect(linearPacePercent(null, 10_080, NOW)).toBeNull();
     const weekly = codex({ resetAtSecondary: inHours(84) }).limits.find((limit) => limit.key === "weekly");
     expect(weekly?.pacePercent).toBe(50);
+  });
+
+  describe("announced reset", () => {
+    const announcement = (resetsAt: string, resetAccountIds: string[] = []): QuotaResetAnnouncement => ({
+      id: "announcement-1",
+      resetsAt,
+      comment: null,
+      url: null,
+      state: "upcoming",
+      accountsTotal: 1,
+      accountsReset: resetAccountIds.length,
+      observations: resetAccountIds.map((accountId) => ({ accountId, window: "secondary", windowMinutes: 10_080, observedAt: inHours(-1) })),
+    });
+    const limits = (entry: QuotaResetAnnouncement, status: "active" | "deactivated" = "active") =>
+      summarizeEntry(
+        {
+          kind: "codex",
+          account: createAccountSummary({ accountId: "acc", status, resetAtPrimary: inHours(2), resetAtSecondary: inHours(84) }),
+        },
+        summaryContext({ now: NOW, announcement: entry }),
+      ).limits;
+    const announcedOf = (entry: QuotaResetAnnouncement, key: string) => limits(entry).find((limit) => limit.key === key)?.announced;
+
+    it("marks the limits it resets before their own reset and ends the weekly plan at it", () => {
+      const ahead = announcement(inHours(30));
+
+      expect(announcedOf(ahead, "weekly")).toEqual({ at: inHours(30), passed: false });
+      expect(announcedOf(ahead, "5h")).toBeNull();
+      // The week began 84 hours ago and its plan now ends in 30 hours.
+      expect(limits(ahead).find((limit) => limit.key === "weekly")?.pacePercent).toBeCloseTo((30 / 114) * 100, 5);
+    });
+
+    it("keeps the weekly limit marked once the time has passed, back on its own plan", () => {
+      const passed = announcement(inHours(-1));
+
+      expect(announcedOf(passed, "weekly")).toEqual({ at: inHours(-1), passed: true });
+      expect(announcedOf(passed, "5h")).toBeNull();
+      expect(limits(passed).find((limit) => limit.key === "weekly")?.pacePercent).toBe(50);
+    });
+
+    it("leaves accounts that have reset, or cannot be observed, unmarked", () => {
+      expect(announcedOf(announcement(inHours(30), ["acc"]), "weekly")).toBeNull();
+      expect(limits(announcement(inHours(30)), "deactivated").every((limit) => limit.announced === null)).toBe(true);
+    });
   });
 
   it("explains why an account needs attention", () => {
