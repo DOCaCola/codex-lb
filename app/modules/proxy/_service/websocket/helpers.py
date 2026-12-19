@@ -297,6 +297,7 @@ from app.modules.proxy._service.support import (
     _request_body_account_neutral_refusal,
     _request_body_is_account_neutral_fresh_replay,
     _split_account_neutrality_verdict,
+    _take_websocket_held_prelude,
     _websocket_request_can_replay_before_visible_output,
     _WebSocketContinuityAnchor,
     _WebSocketContinuityState,
@@ -465,12 +466,11 @@ def _prepare_websocket_request_state_for_visible_output_replay(
     # An identity captured by an earlier replay (or staged by the terminal
     # capacity path before ``response_id`` was cleared) outlives this call, so
     # a bounded extra replay keeps rewriting to the id the client is reading.
+    # A prelude that is still held has shown the client nothing: it is
+    # discarded and the replay's own frames reach the client unchanged.
+    accepted = request_state.response_id is not None and not request_state.awaiting_response_created
     downstream_response_id = request_state.replay_downstream_response_id
-    if (
-        downstream_response_id is None
-        and request_state.response_id is not None
-        and not request_state.awaiting_response_created
-    ):
+    if downstream_response_id is None and accepted and not request_state.held_prelude_texts:
         downstream_response_id = request_state.response_id
     suppress_in_progress = request_state.suppress_next_in_progress_downstream or (
         downstream_response_id is not None and request_state.response_event_count >= 2
@@ -494,6 +494,9 @@ def _prepare_websocket_request_state_for_visible_output_replay(
     request_text = request_state.request_text
     if not isinstance(request_text, str):
         return None
+    _take_websocket_held_prelude(request_state)
+    if accepted:
+        request_state.replays_accepted_lifecycle = True
     request_state.replay_count += 1
     request_state.awaiting_response_created = True
     request_state.response_id = None

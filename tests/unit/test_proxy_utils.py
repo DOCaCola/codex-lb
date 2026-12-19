@@ -94,6 +94,7 @@ from app.modules.proxy._service import observability as proxy_observability_modu
 from app.modules.proxy._service import rate_limit as proxy_rate_limit_module
 from app.modules.proxy._service import support as proxy_support
 from app.modules.proxy._service import warmup as proxy_warmup_service
+from app.modules.proxy._service.http_bridge import accepted_replay as http_bridge_accepted_replay_module
 from app.modules.proxy._service.http_bridge import helpers as http_bridge_helpers_module
 from app.modules.proxy._service.http_bridge import owner_forwarding as http_bridge_owner_forwarding
 from app.modules.proxy._service.http_bridge import request_submit as proxy_http_bridge_request_submit
@@ -60352,6 +60353,7 @@ def test_prepare_visible_output_replay_arms_prelude_suppression_for_accepted_sta
 
     assert replay_text == request_state.request_text
     assert request_state.replay_downstream_response_id == "resp_accepted_visible"
+    assert request_state.replays_accepted_lifecycle is True
     assert request_state.suppress_next_created_downstream is True
     assert request_state.suppress_next_in_progress_downstream is expect_in_progress_suppressed
     assert request_state.awaiting_response_created is True
@@ -60363,7 +60365,7 @@ def test_prepare_visible_output_replay_arms_prelude_suppression_for_accepted_sta
 def test_prepare_visible_output_replay_preserves_staged_identity_across_bounded_extra_replay():
     """The bridge no longer grants an accepted lifecycle the bounded clean-close
     extra replay (``_websocket_request_can_replay_before_visible_output`` gates
-    it on ``replay_downstream_response_id``), but the prepare step stays
+    it on ``replays_accepted_lifecycle``), but the prepare step stays
     identity-stable regardless: a captured identity must survive a second
     prepare so no path can leak a second ``response.created``."""
     request_state = _accepted_lifecycle_request_state(
@@ -60418,10 +60420,9 @@ async def test_process_upstream_websocket_text_replays_accepted_capacity_error_w
     monkeypatch: pytest.MonkeyPatch,
 ):
     """Direct websocket surface: created(X) and in_progress(X) are held, the
-    output-free capacity error stages a replay on another account with that
-    prelude still held, and the replay's created(Y)/in_progress(Y) are
-    suppressed while its completion is rewritten to X and commits the held
-    prelude ahead of it."""
+    output-free capacity error discards them and stages a replay on another
+    account, and the replay's created(Y), in_progress(Y) and completion reach
+    the client unchanged as the only lifecycle it reads."""
     request_logs = _RequestLogsRecorder()
     service = proxy_service.ProxyService(_repo_factory(request_logs))
     handle_stream_error = AsyncMock()
@@ -60470,14 +60471,15 @@ async def test_process_upstream_websocket_text_replays_accepted_capacity_error_w
     assert upstream_control.reconnect_requested is True
     assert upstream_control.replay_request_state is pending_request
     assert pending_requests == deque()
-    assert pending_request.replay_downstream_response_id == "resp_x"
-    assert pending_request.suppress_next_created_downstream is True
-    assert pending_request.suppress_next_in_progress_downstream is True
+    assert pending_request.replays_accepted_lifecycle is True
+    assert pending_request.replay_downstream_response_id is None
+    assert pending_request.suppress_next_created_downstream is False
+    assert pending_request.suppress_next_in_progress_downstream is False
     assert pending_request.awaiting_response_created is True
     assert pending_request.response_id is None
     assert pending_request.response_event_count == 0
     assert pending_request.replay_count == 1
-    assert pending_request.held_prelude_texts == [created_text, in_progress_text]
+    assert pending_request.held_prelude_texts == []
     assert pending_request.excluded_account_ids == {account.id}
     assert pending_request.affinity_policy.reallocate_sticky is True
     handle_stream_error.assert_awaited_once()
@@ -60493,13 +60495,11 @@ async def test_process_upstream_websocket_text_replays_accepted_capacity_error_w
     replay_created_text = await process(
         {"type": "response.created", "response": {"id": "resp_y", "status": "in_progress"}}
     )
-    assert upstream_control.suppress_downstream_event is True
-    assert json.loads(replay_created_text)["response"]["id"] == "resp_x"
+    assert upstream_control.suppress_downstream_event is False
+    assert json.loads(replay_created_text)["response"]["id"] == "resp_y"
     assert pending_request.response_id == "resp_y"
-    upstream_control.suppress_downstream_event = False
     await process({"type": "response.in_progress", "response": {"id": "resp_y", "status": "in_progress"}})
-    assert upstream_control.suppress_downstream_event is True
-    upstream_control.suppress_downstream_event = False
+    assert upstream_control.suppress_downstream_event is False
     completed_text = await process(
         {
             "type": "response.completed",
@@ -60514,9 +60514,9 @@ async def test_process_upstream_websocket_text_replays_accepted_capacity_error_w
     )
 
     assert upstream_control.suppress_downstream_event is False
-    assert json.loads(completed_text)["response"]["id"] == "resp_x"
+    assert json.loads(completed_text)["response"]["id"] == "resp_y"
     assert upstream_control.downstream_request_state is pending_request
-    assert pending_request.held_prelude_texts == [created_text, in_progress_text]
+    assert pending_request.held_prelude_texts == []
     assert pending_requests == deque()
 
 
@@ -60868,6 +60868,52 @@ def _held_prelude_request_state(**overrides: Any) -> proxy_service._WebSocketReq
         now=100.0,
     )
     return request_state
+
+
+def test_prepare_visible_output_replay_discards_a_held_prelude():
+    """The client has read nothing of a lifecycle whose prelude is still held,
+    so the transport-close replay drops those frames and captures no visible
+    identity: the replay's own frames reach the client unchanged. Acceptance is
+    still recorded, which keeps the replay at a single re-send."""
+    request_state = _held_prelude_request_state()
+
+    replay_text = proxy_service._prepare_websocket_request_state_for_visible_output_replay(request_state)
+
+    assert replay_text == request_state.request_text
+    assert request_state.held_prelude_texts == []
+    assert request_state.held_prelude_sequence_number is None
+    assert request_state.held_prelude_deadline is None
+    assert request_state.replay_downstream_response_id is None
+    assert request_state.suppress_next_created_downstream is False
+    assert request_state.suppress_next_in_progress_downstream is False
+    assert request_state.replays_accepted_lifecycle is True
+    assert request_state.replay_count == 1
+    assert (
+        proxy_service._websocket_request_can_replay_before_visible_output(request_state, allow_clean_close_retry=True)
+        is False
+    )
+
+
+@pytest.mark.asyncio
+async def test_stage_websocket_request_state_for_replay_discards_a_held_prelude():
+    request_state = _held_prelude_request_state()
+
+    assert await http_bridge_accepted_replay_module._stage_websocket_request_state_for_replay(
+        request_state,
+        create_gate=None,
+        surface="websocket",
+        trigger="capacity_error",
+    )
+
+    assert request_state.held_prelude_texts == []
+    assert request_state.held_prelude_sequence_number is None
+    assert request_state.replay_downstream_response_id is None
+    assert request_state.suppress_next_created_downstream is False
+    assert request_state.suppress_next_in_progress_downstream is False
+    assert request_state.replays_accepted_lifecycle is True
+    assert request_state.response_create_admission_reacquire_required is True
+    assert request_state.awaiting_response_created is True
+    assert request_state.response_id is None
 
 
 @pytest.mark.parametrize(
@@ -61563,9 +61609,9 @@ async def test_process_upstream_websocket_text_replays_a_codex_session_accepted_
     assert upstream_control.reconnect_requested is True
     assert upstream_control.replay_request_state is pending_request
     assert pending_requests == deque()
-    assert pending_request.replay_downstream_response_id == "resp_x"
-    assert pending_request.suppress_next_created_downstream is True
-    assert pending_request.suppress_next_in_progress_downstream is True
+    assert pending_request.replays_accepted_lifecycle is True
+    assert pending_request.replay_downstream_response_id is None
+    assert pending_request.held_prelude_texts == []
     assert pending_request.awaiting_response_created is True
     assert pending_request.response_id is None
     assert pending_request.replay_count == 1
@@ -61634,8 +61680,9 @@ async def test_process_upstream_websocket_text_replays_anchored_accepted_capacit
     assert upstream_control.reconnect_requested is True
     assert upstream_control.replay_request_state is request_state
     assert pending_requests == deque()
-    assert request_state.replay_downstream_response_id == "resp_x"
-    assert request_state.suppress_next_created_downstream is True
+    assert request_state.replays_accepted_lifecycle is True
+    assert request_state.replay_downstream_response_id is None
+    assert request_state.held_prelude_texts == []
     assert request_state.awaiting_response_created is True
     assert request_state.response_id is None
     assert request_state.replay_count == 1
@@ -61752,7 +61799,7 @@ async def test_process_upstream_websocket_text_defers_accepted_replay_health_unt
         },
     )
 
-    assert json.loads(completed_text)["response"]["id"] == "resp_x"
+    assert json.loads(completed_text)["response"]["id"] == "resp_y"
     assert pending_requests == deque()
     assert calls == ["settle", f"health:{failing_account.id}:server_is_overloaded"]
     assert health_errors == [
@@ -62018,14 +62065,14 @@ async def test_process_upstream_websocket_text_precreated_keyed_owner_pinned_con
 
 
 @pytest.mark.parametrize(
-    ("replay_downstream_response_id", "expected"),
+    ("replays_accepted_lifecycle", "expected"),
     [
-        pytest.param(None, True, id="precreated_replay_keeps_bounded_clean_close_retry"),
-        pytest.param("resp_accepted_visible", False, id="accepted_lifecycle_replay_is_sent_exactly_once"),
+        pytest.param(False, True, id="precreated_replay_keeps_bounded_clean_close_retry"),
+        pytest.param(True, False, id="accepted_lifecycle_replay_is_sent_exactly_once"),
     ],
 )
 def test_replay_before_visible_output_clean_close_retry_is_refused_after_an_accepted_lifecycle_replay(
-    replay_downstream_response_id: str | None,
+    replays_accepted_lifecycle: bool,
     expected: bool,
 ):
     """#2127 P3: after an accepted replay (``replay_count == 1``, event count
@@ -62038,7 +62085,7 @@ def test_replay_before_visible_output_clean_close_retry_is_refused_after_an_acce
         response_event_count=0,
         replay_count=1,
         clean_close_replay_count=0,
-        replay_downstream_response_id=replay_downstream_response_id,
+        replays_accepted_lifecycle=replays_accepted_lifecycle,
     )
 
     assert proxy_service._websocket_request_can_replay_before_visible_output(request_state) is False
@@ -62118,14 +62165,15 @@ async def test_process_upstream_websocket_text_replays_an_owner_bound_anchored_a
 
     terminal_text = await process(_accepted_capacity_error_payload())
 
-    # The replay is staged within the single lifecycle the client is reading.
+    # The held prelude is discarded and the replay is staged as the only
+    # lifecycle the client reads.
     assert upstream_control.reconnect_requested is True
     assert upstream_control.suppress_downstream_event is True
     assert upstream_control.replay_request_state is request_state
     assert pending_requests == deque()
-    assert request_state.replay_downstream_response_id == "resp_x"
-    assert request_state.suppress_next_created_downstream is True
-    assert request_state.suppress_next_in_progress_downstream is True
+    assert request_state.replays_accepted_lifecycle is True
+    assert request_state.replay_downstream_response_id is None
+    assert request_state.held_prelude_texts == []
     assert request_state.awaiting_response_created is True
     assert request_state.response_id is None
     assert request_state.response_event_count == 0
@@ -62231,9 +62279,8 @@ async def test_process_upstream_websocket_text_defers_owner_bound_accepted_repla
     replay_created_text = await process(
         {"type": "response.created", "response": {"id": "resp_y", "status": "in_progress"}}
     )
-    assert upstream_control.suppress_downstream_event is True
-    assert json.loads(replay_created_text)["response"]["id"] == "resp_x"
-    upstream_control.suppress_downstream_event = False
+    assert upstream_control.suppress_downstream_event is False
+    assert json.loads(replay_created_text)["response"]["id"] == "resp_y"
     completed_text = await process(
         {
             "type": "response.completed",
@@ -62248,7 +62295,7 @@ async def test_process_upstream_websocket_text_defers_owner_bound_accepted_repla
         }
     )
 
-    assert json.loads(completed_text)["response"]["id"] == "resp_x"
+    assert json.loads(completed_text)["response"]["id"] == "resp_y"
     assert pending_requests == deque()
     assert calls == ["settle", f"health:{owner.id}:server_is_overloaded"]
     assert request_state.deferred_keyed_stream_health == []
@@ -62352,7 +62399,8 @@ async def test_process_upstream_websocket_text_re_sends_a_turn_state_accepted_ca
     assert upstream_control.suppress_downstream_event is True
     assert upstream_control.replay_request_state is request_state
     assert pending_requests == deque()
-    assert request_state.replay_downstream_response_id == "resp_x"
+    assert request_state.replays_accepted_lifecycle is True
+    assert request_state.replay_downstream_response_id is None
     assert request_state.replay_count == 1
     # The fresh body goes to the same owner on a fresh socket.
     assert request_state.request_text == _ANCHORED_ACCEPTED_FRESH_REPLAY_TEXT

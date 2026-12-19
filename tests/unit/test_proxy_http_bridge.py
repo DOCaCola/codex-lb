@@ -58191,6 +58191,7 @@ async def test_retry_http_bridge_precreated_request_refuses_a_third_send_after_a
         response_id=None,
         response_event_count=0,
         replay_count=1,
+        replays_accepted_lifecycle=True,
         replay_downstream_response_id="resp-accepted-visible",
         suppress_next_created_downstream=True,
         response_create_gate_acquired=True,

@@ -1430,7 +1430,7 @@ async def _process_upstream_websocket_transport_end(
         )
         if (
             replay_request_state is not None
-            and replay_request_state.replay_downstream_response_id is not None
+            and replay_request_state.replays_accepted_lifecycle
             and _websocket_accepted_replay_may_exclude_account(replay_request_state)
         ):
             # An accepted turn was lost on this account; move the
@@ -6485,13 +6485,9 @@ class _WebSocketMixin:
                     event_type == "response.created" and request_state.suppress_next_created_downstream
                 ) or (event_type == "response.in_progress" and request_state.suppress_next_in_progress_downstream)
                 sequence_number = parsed_frame.sequence_number
-                # A held prelude is the lifecycle the client will read, so the
-                # replay must advance beyond it exactly as beyond a sent one.
-                downstream_sequence_watermark = (
-                    request_state.last_downstream_sequence_number
-                    if request_state.last_downstream_sequence_number is not None
-                    else request_state.held_prelude_sequence_number
-                )
+                # A replay that continues a lifecycle the client is reading
+                # must advance beyond the last sequence number sent to it.
+                downstream_sequence_watermark = request_state.last_downstream_sequence_number
                 if (
                     request_state.replay_downstream_response_id is not None
                     and downstream_sequence_watermark is not None

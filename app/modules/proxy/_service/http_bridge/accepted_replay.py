@@ -37,6 +37,7 @@ from app.modules.proxy._service.support import (
     _REQUEST_TRANSPORT_WEBSOCKET,
     _affinity_may_resolve_hard_owner,
     _HTTPBridgeSession,
+    _take_websocket_held_prelude,
     _websocket_request_has_replayable_body,
     _websocket_request_is_accepted_lifecycle_only,
     _WebSocketRequestState,
@@ -337,12 +338,16 @@ async def _stage_websocket_request_state_for_replay(
 ) -> bool:
     """Reset a request to the pre-created shape before its replay is prepared.
 
-    For an accepted request this captures the client-visible response id and
-    arms the prelude suppression *before* ``response_id`` is cleared (clearing
-    first is what leaks a second ``response.created``), marks the shared work
-    admission for re-acquisition, and re-claims the session create gate when
-    one is supplied. Returns ``False`` without touching the state when the gate
-    is held by another request. Pre-created requests pass through unchanged.
+    For an accepted request whose prelude reached the client this captures the
+    client-visible response id and arms the prelude suppression *before*
+    ``response_id`` is cleared (clearing first is what leaks a second
+    ``response.created``). A direct WebSocket prelude that is still held has
+    shown the client nothing, so it is discarded and the replay's own frames
+    reach the client unchanged. Either way the request is marked as an
+    accepted-lifecycle replay, the shared work admission is marked for
+    re-acquisition, and the session create gate is re-claimed when one is
+    supplied. Returns ``False`` without touching the state when the gate is
+    held by another request. Pre-created requests pass through unchanged.
 
     ``terminal_settlement_phase`` is deliberately left alone: the settlement
     claim belongs to the bridge terminal bookkeeping, not to staging. The
@@ -360,11 +365,15 @@ async def _stage_websocket_request_state_for_replay(
     if accepted:
         if create_gate is not None and not await _claim_websocket_replay_create_gate(request_state, create_gate):
             return False
-        request_state.replay_downstream_response_id = (
-            request_state.replay_downstream_response_id or request_state.response_id
-        )
-        request_state.suppress_next_created_downstream = True
-        request_state.suppress_next_in_progress_downstream = request_state.response_event_count >= 2
+        request_state.replays_accepted_lifecycle = True
+        if request_state.held_prelude_texts:
+            _take_websocket_held_prelude(request_state)
+        else:
+            request_state.replay_downstream_response_id = (
+                request_state.replay_downstream_response_id or request_state.response_id
+            )
+            request_state.suppress_next_created_downstream = True
+            request_state.suppress_next_in_progress_downstream = request_state.response_event_count >= 2
         request_state.response_create_admission_reacquire_required = True
         logger.info(
             "Accepted output-free replay staged request_id=%s surface=%s trigger=%s visible_response_id=%s events=%d",

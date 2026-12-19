@@ -3895,8 +3895,10 @@ def test_backend_responses_websocket_lite_visible_replay_trusts_downstream_respo
         ]
 
     # The first upstream accepts the Lite request (``response.created`` is
-    # forwarded downstream with the visible id) and then closes before
-    # completing, forcing a transparent replay with a suppressed created.
+    # forwarded downstream with the visible id once the pre-output hold has
+    # expired) and then closes before completing, forcing a transparent replay
+    # with a suppressed created.
+    _expire_prelude_hold(monkeypatch)
     first_upstream = _FakeUpstreamWebSocket(
         [
             _FakeUpstreamMessage(
@@ -10061,8 +10063,8 @@ def test_backend_responses_websocket_logs_native_receive_failure_phase(
     with TestClient(app_instance) as client:
         with client.websocket_connect("/backend-api/codex/responses") as websocket:
             websocket.send_text(json.dumps(request_payload))
-            created = json.loads(websocket.receive_text())
-            assert created["type"] == "response.created", created
+            # The held ``response.created`` is discarded when the replay is
+            # staged, and the replay fails before its own arrives.
             failed_event = json.loads(websocket.receive_text())
 
     assert failed_event["type"] == "response.failed"
@@ -12743,6 +12745,9 @@ def test_backend_responses_websocket_attributes_generated_turns_on_prewarm_conne
 
 
 def test_backend_responses_websocket_emits_response_failed_before_close_on_upstream_eof(app_instance, monkeypatch):
+    # The accepted prelude has reached the client before the transport ends.
+    _expire_prelude_hold(monkeypatch)
+
     def upstream_created_then_eof(
         response_id: str,
         *,
@@ -12850,14 +12855,13 @@ def test_backend_responses_websocket_emits_response_failed_before_close_on_upstr
     assert log_calls[0]["error_code"] == "stream_incomplete"
 
 
-def test_backend_responses_websocket_closes_when_replay_does_not_advance_beyond_held_prelude(
+def test_backend_responses_websocket_replays_a_held_prelude_under_the_replays_own_sequence(
     app_instance,
     monkeypatch,
 ):
-    """The held created(5) is the lifecycle the client will read, so the
-    replay's first unsuppressed frame must advance beyond it. Its delta(1)
-    does not: the request settles as ``stream_incomplete`` and the client,
-    which saw nothing yet, gets the 1011 close."""
+    """The held created(5) never reached the client, so the replay discards it
+    and the client reads only the replay's lifecycle, under the replay's id
+    and its own sequence numbers restarting at 0."""
     first_upstream = _FakeUpstreamWebSocket(
         [
             _FakeUpstreamMessage(
@@ -12898,6 +12902,17 @@ def test_backend_responses_websocket_closes_when_replay_does_not_advance_beyond_
                         "output_index": 0,
                         "content_index": 0,
                         "delta": "replayed output",
+                    },
+                    separators=(",", ":"),
+                ),
+            ),
+            _FakeUpstreamMessage(
+                "text",
+                text=json.dumps(
+                    {
+                        "type": "response.completed",
+                        "sequence_number": 2,
+                        "response": {"id": "resp_ws_sequenced_replay", "status": "completed", "output": []},
                     },
                     separators=(",", ":"),
                 ),
@@ -12945,15 +12960,20 @@ def test_backend_responses_websocket_closes_when_replay_does_not_advance_beyond_
     with TestClient(app_instance) as client:
         with client.websocket_connect("/backend-api/codex/responses") as websocket:
             websocket.send_text(json.dumps(request_payload))
-            with pytest.raises(WebSocketDisconnect) as disconnect:
-                websocket.receive_text()
+            events = [json.loads(websocket.receive_text()) for _ in range(3)]
 
-    assert disconnect.value.code == 1011
+    assert [(event["type"], event["sequence_number"]) for event in events] == [
+        ("response.created", 0),
+        ("response.output_text.delta", 1),
+        ("response.completed", 2),
+    ]
+    assert events[0]["response"]["id"] == "resp_ws_sequenced_replay"
+    assert events[1]["response_id"] == "resp_ws_sequenced_replay"
+    assert events[2]["response"]["id"] == "resp_ws_sequenced_replay"
     assert connect_calls == 2
     assert upstreams == []
     assert len(log_calls) == 1
-    assert log_calls[0]["status"] == "error"
-    assert log_calls[0]["error_code"] == "stream_incomplete"
+    assert log_calls[0]["status"] == "success"
 
 
 @pytest.mark.parametrize(("terminal_sequence", "expect_recovery"), [(1, True), (0, False)])
@@ -16021,7 +16041,7 @@ def test_backend_responses_websocket_replays_an_anchored_encrypted_content_rejec
     )
 
     created_id = _assert_ws_single_response_lifecycle_completed(events, disconnect)
-    assert created_id == "resp_ws_encrypted_anchored_rejected"
+    assert created_id == "resp_ws_encrypted_anchored_recovered"
     _assert_replayed_on_the_same_account_without_penalty(failover)
     anchored_payload = json.loads(first_upstream.sent_text[1])
     assert anchored_payload["previous_response_id"] == "resp_ws_encrypted_anchor_turn_1"
@@ -16037,9 +16057,9 @@ def test_backend_responses_websocket_replays_a_held_sequenced_accepted_capacity_
 ):
     """Native Codex frames carry ``sequence_number``. The direct socket holds
     created(0) and in_progress(1) while the accepted turn is output-free, so
-    the overload that follows is replayed on another account. The client reads
-    the held prelude and then the replay, rewritten to the held id, with
-    sequence numbers that keep advancing."""
+    the overload that follows is replayed on another account. The held prelude
+    is discarded and the client reads only the replay, under the replay's id
+    and its own sequence numbers."""
     first_upstream = _sequenced_accepted_capacity_failure_upstream("resp_ws_seq_accepted_held")
     recovered_upstream = _sequenced_recovered_upstream("resp_ws_seq_accepted_recovered")
     failover = _TwoAccountWebSocketFailover(first_upstream, recovered_upstream)
@@ -16048,7 +16068,7 @@ def test_backend_responses_websocket_replays_a_held_sequenced_accepted_capacity_
     events, disconnect = failover.run(app_instance)
 
     created_id = _assert_ws_single_response_lifecycle_completed(events, disconnect)
-    assert created_id == "resp_ws_seq_accepted_held"
+    assert created_id == "resp_ws_seq_accepted_recovered"
     assert [(event["type"], event["sequence_number"]) for event in events] == [
         ("response.created", 0),
         ("response.in_progress", 1),
@@ -16060,12 +16080,97 @@ def test_backend_responses_websocket_replays_a_held_sequenced_accepted_capacity_
     assert len(recovered_upstream.sent_text) == 1
 
 
+def test_backend_responses_websocket_replays_a_held_prelude_that_includes_response_metadata(
+    app_instance,
+    monkeypatch,
+):
+    """Upstream sends ``response.metadata`` after ``response.in_progress``, and
+    the hold keeps it with the lifecycle frames. The replay sends its own
+    metadata frame under the same sequence number: with the held prelude
+    discarded it is simply the replay's third frame, and the turn completes."""
+
+    def prelude(response_id: str) -> list[_FakeUpstreamMessage]:
+        return [
+            _sequenced_ws_event(
+                {"type": "response.created", "response": {"id": response_id, "status": "in_progress"}}, 0
+            ),
+            _sequenced_ws_event(
+                {"type": "response.in_progress", "response": {"id": response_id, "status": "in_progress"}}, 1
+            ),
+            _sequenced_ws_event({"type": "response.metadata", "response_id": response_id, "metadata": {}}, 2),
+        ]
+
+    message_item = {
+        "type": "message",
+        "id": "msg_ws_seq_metadata_recovered",
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": "OK"}],
+    }
+    first_upstream = _SequencedUpstreamWebSocket(
+        [],
+        deferred_message_batches=[
+            [
+                *prelude("resp_ws_seq_metadata_held"),
+                _sequenced_ws_event(
+                    {
+                        "type": "error",
+                        "error": {
+                            "type": "service_unavailable_error",
+                            "code": "server_is_overloaded",
+                            "message": "Our servers are currently overloaded. Please try again later.",
+                        },
+                    },
+                    3,
+                ),
+            ]
+        ],
+    )
+    recovered_upstream = _SequencedUpstreamWebSocket(
+        [],
+        deferred_message_batches=[
+            [
+                *prelude("resp_ws_seq_metadata_recovered"),
+                _sequenced_ws_event({"type": "response.output_item.added", "output_index": 0, "item": message_item}, 3),
+                _sequenced_ws_event(
+                    {
+                        "type": "response.completed",
+                        "response": {
+                            "id": "resp_ws_seq_metadata_recovered",
+                            "status": "completed",
+                            "output": [message_item],
+                        },
+                    },
+                    4,
+                ),
+            ]
+        ],
+    )
+    failover = _TwoAccountWebSocketFailover(first_upstream, recovered_upstream)
+    failover.install(monkeypatch)
+
+    events, disconnect = failover.run(app_instance)
+
+    created_id = _assert_ws_single_response_lifecycle_completed(events, disconnect)
+    assert created_id == "resp_ws_seq_metadata_recovered"
+    assert [(event["type"], event["sequence_number"]) for event in events] == [
+        ("response.created", 0),
+        ("response.in_progress", 1),
+        ("response.metadata", 2),
+        ("response.output_item.added", 3),
+        ("response.completed", 4),
+    ]
+    assert events[2]["response_id"] == "resp_ws_seq_metadata_recovered"
+    failover.assert_retried_on_another_account()
+    assert len(recovered_upstream.sent_text) == 1
+
+
 def test_backend_responses_websocket_replays_a_held_sequenced_accepted_abrupt_close_within_one_lifecycle(
     app_instance,
     monkeypatch,
 ):
     """Transport-close twin: the held sequenced prelude keeps the accepted
-    output-free close replayable on the direct socket."""
+    output-free close replayable on the direct socket, and the client reads
+    only the replay."""
     first_upstream = _SequencedUpstreamWebSocket(
         [],
         deferred_message_batches=[
@@ -16095,7 +16200,7 @@ def test_backend_responses_websocket_replays_a_held_sequenced_accepted_abrupt_cl
     events, disconnect = failover.run(app_instance)
 
     created_id = _assert_ws_single_response_lifecycle_completed(events, disconnect)
-    assert created_id == "resp_ws_seq_held_closed"
+    assert created_id == "resp_ws_seq_close_recovered"
     assert [event["sequence_number"] for event in events] == [0, 1, 2, 3]
     failover.assert_retried_on_another_account()
     assert len(recovered_upstream.sent_text) == 1
@@ -16930,7 +17035,7 @@ def test_backend_responses_websocket_retries_anchored_accepted_abrupt_close_with
     events, disconnect = failover.run_anchored_follow_up(app_instance)
 
     created_id = _assert_ws_single_response_lifecycle_completed(events, disconnect)
-    assert created_id == "resp_ws_anchored_accepted_closed"
+    assert created_id == "resp_ws_anchored_close_recovered"
     _assert_anchored_follow_up_replayed_with_fresh_body(
         failover,
         first_upstream=first_upstream,
@@ -16984,7 +17089,7 @@ def test_backend_responses_websocket_retries_anchored_accepted_capacity_error_wi
     events, disconnect = failover.run_anchored_follow_up(app_instance)
 
     created_id = _assert_ws_single_response_lifecycle_completed(events, disconnect)
-    assert created_id == "resp_ws_anchored_accepted_capacity_failed"
+    assert created_id == "resp_ws_anchored_capacity_recovered"
     _assert_anchored_follow_up_replayed_with_fresh_body(
         failover,
         first_upstream=first_upstream,
@@ -17047,7 +17152,7 @@ def test_backend_responses_websocket_replays_a_client_anchored_accepted_capacity
     )
 
     created_id = _assert_ws_single_response_lifecycle_completed(events, disconnect)
-    assert created_id == "resp_ws_client_anchored_accepted_capacity_failed"
+    assert created_id == "resp_ws_client_anchored_owner_recovered"
     assert [event["type"] for event in failover.turn_events[0]] == ["response.created", "response.completed"]
     assert not failover.refused_connects, failover.refused_connects
     assert failover.connect_accounts == [failover.FIRST_ACCOUNT_ID, failover.FIRST_ACCOUNT_ID], (
@@ -17080,17 +17185,25 @@ def _completed_turn_batch(response_id: str, text: str) -> list[_FakeUpstreamMess
     ]
 
 
+@pytest.mark.parametrize("prelude_sent", [True, False], ids=["prelude_sent", "prelude_held"])
 def test_backend_responses_websocket_replays_a_codex_delta_follow_up_with_its_recorded_history(
     app_instance,
     monkeypatch,
+    prelude_sent: bool,
 ):
     """Codex anchors each follow-up on the socket to its previous response and
     sends only the new items. When upstream accepts such a turn and refuses it
     output-free for capacity, the replay reconnects, where that
     connection-local anchor does not exist: it re-sends the recorded history
     followed by the delta, to the owner that accepted the turn. The client then
-    anchors its next turn to the id it read, which upstream never issued, so
-    that turn goes upstream as the conversation it represents."""
+    anchors its next turn to the id it read. When the refused prelude had
+    already been sent, that is an id upstream never issued on the replacement
+    connection, so the turn goes upstream as the conversation it represents.
+    When the prelude was still held, the client read the replay's own id and
+    the turn stays an anchored delta."""
+    if prelude_sent:
+        _expire_prelude_hold(monkeypatch)
+    visible_id = "resp_ws_delta_turn_2_refused" if prelude_sent else "resp_ws_delta_turn_2_replayed"
     first_upstream = _SequencedUpstreamWebSocket(
         [],
         deferred_message_batches=[
@@ -17133,7 +17246,7 @@ def test_backend_responses_websocket_replays_a_codex_delta_follow_up_with_its_re
             },
             {
                 **failover.response_create([third_input]),
-                "previous_response_id": "resp_ws_delta_turn_2_refused",
+                "previous_response_id": visible_id,
             },
         ],
         headers={"Authorization": "Bearer external-token"},
@@ -17141,7 +17254,7 @@ def test_backend_responses_websocket_replays_a_codex_delta_follow_up_with_its_re
 
     assert disconnect is None
     replayed_turn = failover.turn_events[1]
-    assert _assert_ws_single_response_lifecycle_completed(replayed_turn, None) == "resp_ws_delta_turn_2_refused"
+    assert _assert_ws_single_response_lifecycle_completed(replayed_turn, None) == visible_id
     assert events[-1]["type"] == "response.completed"
     assert not failover.refused_connects, failover.refused_connects
     assert failover.connect_accounts == [failover.FIRST_ACCOUNT_ID, failover.FIRST_ACCOUNT_ID]
@@ -17157,14 +17270,18 @@ def test_backend_responses_websocket_replays_a_codex_delta_follow_up_with_its_re
     assert "previous_response_id" not in replayed_payload
     assert replayed_payload["input"] == [failover.HISTORICAL_INPUT, first_answer, failover.FOLLOW_UP_INPUT]
     third_payload = json.loads(owner_recovered_upstream.sent_text[1])
-    assert "previous_response_id" not in third_payload
-    assert third_payload["input"] == [
-        failover.HISTORICAL_INPUT,
-        first_answer,
-        failover.FOLLOW_UP_INPUT,
-        replay_answer,
-        third_input,
-    ]
+    if prelude_sent:
+        assert "previous_response_id" not in third_payload
+        assert third_payload["input"] == [
+            failover.HISTORICAL_INPUT,
+            first_answer,
+            failover.FOLLOW_UP_INPUT,
+            replay_answer,
+            third_input,
+        ]
+    else:
+        assert third_payload["previous_response_id"] == "resp_ws_delta_turn_2_replayed"
+        assert third_payload["input"] == [third_input]
     assert (failover.FIRST_ACCOUNT_ID, "server_is_overloaded") in failover.stream_errors
 
 
@@ -17390,7 +17507,7 @@ def test_backend_responses_websocket_re_sends_a_turn_state_accepted_capacity_err
     events, disconnect = failover.run_turn_state_follow_up(app_instance)
 
     created_id = _assert_ws_single_response_lifecycle_completed(events, disconnect)
-    assert created_id == "resp_ws_turn_state_accepted_capacity_failed"
+    assert created_id == "resp_ws_turn_state_owner_recovered"
     _assert_turn_state_follow_up_re_sent_to_its_owner(
         failover,
         accepted_upstream=accepted_upstream,
@@ -17418,7 +17535,7 @@ def test_backend_responses_websocket_re_sends_a_turn_state_accepted_abrupt_close
     events, disconnect = failover.run_turn_state_follow_up(app_instance)
 
     created_id = _assert_ws_single_response_lifecycle_completed(events, disconnect)
-    assert created_id == "resp_ws_turn_state_accepted_closed"
+    assert created_id == "resp_ws_turn_state_owner_recovered"
     _assert_turn_state_follow_up_re_sent_to_its_owner(
         failover,
         accepted_upstream=accepted_upstream,
@@ -17468,7 +17585,7 @@ def test_backend_responses_websocket_reconnects_a_client_anchored_accepted_abrup
     )
 
     created_id = _assert_ws_single_response_lifecycle_completed(events, disconnect)
-    assert created_id == "resp_ws_client_anchored_accepted_closed"
+    assert created_id == "resp_ws_client_anchored_close_owner_recovered"
     assert [event["type"] for event in failover.turn_events[0]] == ["response.created", "response.completed"]
     assert not failover.refused_connects, failover.refused_connects
     assert failover.connect_accounts == [failover.FIRST_ACCOUNT_ID, failover.FIRST_ACCOUNT_ID], (
@@ -17548,7 +17665,7 @@ def test_backend_responses_websocket_re_sends_a_bare_session_accepted_failure_to
     events, disconnect = failover.run(app_instance, headers=failover.BARE_SESSION_HEADERS)
 
     created_id = _assert_ws_single_response_lifecycle_completed(events, disconnect)
-    assert created_id == "resp_ws_bare_session_accepted_failed"
+    assert created_id == "resp_ws_bare_session_owner_recovered"
     failover.assert_re_sent_to_bare_session_hard_owner()
     assert len(first_upstream.sent_text) == 1
     assert len(owner_recovered_upstream.sent_text) == 1
@@ -17587,7 +17704,7 @@ def test_backend_responses_websocket_re_sends_an_anchored_accepted_failure_in_a_
     events, disconnect = failover.run_anchored_follow_up(app_instance, headers=failover.BARE_SESSION_HEADERS)
 
     created_id = _assert_ws_single_response_lifecycle_completed(events, disconnect)
-    assert created_id == "resp_ws_bare_session_anchored_accepted_failed"
+    assert created_id == "resp_ws_bare_session_anchored_owner_recovered"
     assert [event["type"] for event in failover.turn_events[0]] == ["response.created", "response.completed"]
     failover.assert_re_sent_to_bare_session_hard_owner()
     assert len(first_upstream.sent_text) == 2
