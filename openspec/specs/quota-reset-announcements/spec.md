@@ -10,12 +10,17 @@ it causes are attributed to it.
 
 ### Requirement: Operator-entered reset announcement
 
-The service SHALL let an operator record one open announcement of a reset of the weekly and 5h limits of every Codex account. An announcement MUST hold one estimated time, an optional comment of at most 120 characters and an optional `http` or `https` link. Saving while an announcement is open MUST edit it. A new or changed time MUST be in the future.
+The service SHALL let an operator record an announcement of a reset of the weekly and 5h limits of every Codex account. An announcement MUST hold an optional estimated time, an optional comment of at most 120 characters and an optional `http` or `https` link. Saving MUST edit the current announcement, the oldest one still open, and create one when none is open. A new or changed time MUST be in the future.
 
 #### Scenario: Announce a reset
 
 - **WHEN** an operator saves a future time, a comment and a link while no announcement is open
 - **THEN** one open announcement with these values exists
+
+#### Scenario: Announce without a time
+
+- **WHEN** an operator saves an announcement without a time
+- **THEN** one open announcement without a time exists
 
 #### Scenario: Time in the past
 
@@ -38,7 +43,7 @@ Reading announcements MUST require account read access. Saving and removing MUST
 
 ### Requirement: Attribution of observed resets
 
-The service SHALL attribute a quota reset of a Codex account to the open announcement when the reset is classified as unexpected and is observed from 6 hours before to 24 hours after the announced time. Attribution MUST be recorded once per account and window with the observation time, and MUST NOT depend on a configured webhook destination.
+The service SHALL attribute an unexpected reset of a Codex account to the oldest open announcement whose matching window contains it. The window MUST span 6 hours before to 24 hours after the announced time. Without a time it MUST span from the announcement's post time to 7 days later. Attribution MUST be recorded once per account and window of an announcement and MUST NOT depend on a webhook destination. Saving an announcement or learning its time MUST attribute unclaimed resets inside its window.
 
 #### Scenario: Surprise reset inside the tolerance
 
@@ -49,6 +54,16 @@ The service SHALL attribute a quota reset of a Codex account to the open announc
 
 - **WHEN** a surprise reset is observed seven hours before the announced time
 - **THEN** nothing is attributed
+
+#### Scenario: Announcement without a time
+
+- **WHEN** a surprise reset is observed one hour after an announcement without a time was posted
+- **THEN** the reset is attributed to that announcement
+
+#### Scenario: Reset observed before the entry
+
+- **WHEN** an announcement is saved whose window contains an unattributed surprise reset
+- **THEN** that reset is attributed to the announcement
 
 ### Requirement: Only surprise resets are attributed
 
@@ -66,7 +81,7 @@ Scheduled resets and resets from a redeemed reset credit MUST NOT be attributed 
 
 ### Requirement: Announcement states
 
-The service SHALL report each announcement as `upcoming` while its time is ahead and no account has reset, `rolling` once at least one observable Codex account has reset, `overdue` after its time has passed without an observed reset, and `closed` afterwards. An account MUST count as reset once any of its windows has an attributed reset. Accounts whose usage is not refreshed MUST NOT count as waiting.
+The service SHALL report each announcement as `upcoming` while no account has reset and its time is ahead or unknown, `overdue` after its time has passed without a reset or confirmation, `confirmed` once the provider confirmed the rollout and no account has reset, `rolling` once at least one observable Codex account has reset, and `closed` afterwards. An account MUST count as reset once any of its windows has an attributed reset. Accounts whose usage is not refreshed MUST NOT count as waiting.
 
 #### Scenario: Rollout in progress
 
@@ -78,9 +93,14 @@ The service SHALL report each announcement as `upcoming` while its time is ahead
 - **WHEN** the announced time has passed and no reset has been attributed
 - **THEN** the announcement is `overdue`
 
+#### Scenario: Confirmed before any reset is observed
+
+- **WHEN** a confirmation is reported and no account has reset
+- **THEN** the announcement is `confirmed`
+
 ### Requirement: Closing an announcement
 
-An announcement MUST close when every observable Codex account has reset, when the tolerance ends, or when an operator removes it. Removing an announcement with attributed resets MUST keep it and its observations as closed history. Removing one without attributed resets MUST delete it.
+An announcement MUST close when every observable Codex account has reset, when its matching window ends, when a tracker reports it lapsed while it has neither a confirmation nor an attributed reset, or when an operator removes it. Removing an announcement with attributed resets or tracker reports MUST keep it as closed history. Removing one with neither MUST delete it.
 
 #### Scenario: All accounts reset
 
@@ -90,11 +110,16 @@ An announcement MUST close when every observable Codex account has reset, when t
 #### Scenario: Remove after observations
 
 - **WHEN** an operator removes an announcement that has attributed resets
-- **THEN** it is `closed` and its observations remain
+- **THEN** it is `closed` and its resets remain attributed
+
+#### Scenario: Lapsed announcement
+
+- **WHEN** a tracker reports an announcement as expired without confirmation and no reset was attributed
+- **THEN** the announcement is `closed`
 
 ### Requirement: Projection with an announced reset
 
-While an announced time is ahead, the weekly pace SHALL treat it as the reset of every Codex account that has not reset for the announcement and whose own reset comes later: the balance expires, the linear plan ends and the next week starts at the announced time. Accounts that have reset for the announcement, and every account once the time has passed, MUST be projected from their own data.
+While an announced time is ahead, the weekly pace SHALL treat it as the reset of every Codex account that has not reset for the announcement and whose own reset comes later: the balance expires, the linear plan ends and the next week starts at the announced time. Accounts that have reset for the announcement, every account once the time has passed, and every account while the announcement names no time MUST be projected from their own data.
 
 #### Scenario: Announced reset before an account's own reset
 
@@ -111,6 +136,11 @@ While an announced time is ahead, the weekly pace SHALL treat it as the reset of
 - **WHEN** the announced time has passed and an account has not reset
 - **THEN** the pace uses that account's own reset
 
+#### Scenario: No announced time
+
+- **WHEN** the open announcement names no time
+- **THEN** the pace uses every account's own reset
+
 ### Requirement: Announced reset in the weekly pace response
 
 The weekly pace MUST report the announced reset as one event with its time, the credits it returns and, when a recent burn rate is known, the credits that burn leaves unused before it. The accounts waiting for it MUST NOT also be listed with their own reset events.
@@ -122,17 +152,27 @@ The weekly pace MUST report the announced reset as one event with its time, the 
 
 ### Requirement: Announced reset in "Coming up"
 
-The dashboard SHALL offer the announcement entry in the "Coming up" header to users with operations write access, with the time entered in browser local time. "Coming up" MUST show the open announcement as one row for all Codex accounts with its comment and link. While the time is ahead the row MUST replace the later return and refill rows of the accounts waiting for it. The row MUST stay listed after its time has passed until the announcement closes.
+The dashboard SHALL offer the announcement entry in the "Coming up" header to users with operations write access, with the time entered in browser local time or marked as not known yet. "Coming up" MUST show the current announcement as one row for all Codex accounts with its comment, link and the trackers that reported it. While the time is ahead the row MUST replace the later return and refill rows of the accounts waiting for it. The row MUST stay listed until the announcement closes.
 
 #### Scenario: Upcoming announcement
 
 - **WHEN** a reset is announced within the "Coming up" horizon
 - **THEN** one estimated row for all Codex accounts shows its comment, link, returned credits and share of the pool
 
+#### Scenario: Announcement without a time
+
+- **WHEN** the current announcement names no time
+- **THEN** its row shows the time as open with the age of the post, and the 7-day view lists it apart from the days
+
 #### Scenario: Rollout in progress
 
 - **WHEN** resets have been attributed to the open announcement
-- **THEN** the row shows how many accounts have reset and the first observed time
+- **THEN** the row shows how many accounts have reset, the first observed time and the credits still to come
+
+#### Scenario: Confirmed rollout
+
+- **WHEN** the provider confirmed the reset
+- **THEN** the row is marked confirmed at the confirmation time and shows until when it stays open
 
 #### Scenario: Time passed without a reset
 
@@ -141,14 +181,133 @@ The dashboard SHALL offer the announcement entry in the "Coming up" header to us
 
 ### Requirement: Announced reset on account cards and charts
 
-An account card MUST mark a limit that waits for the announced reset and count down to the announced time, as an estimate, while that time is ahead. Once it has passed, the weekly limit MUST stay marked and show the account's own countdown. The weekly pace runway MUST mark the announced reset and name it as the next relief when no account's own reset returns quota before it. The account quota chart MUST mark an attributed reset at its observed time, with the comment and link.
+An account card MUST mark a limit that waits for the announced reset and count down to the announced time, as an estimate, while that time is ahead. Once the reset is rolling out or confirmed, a waiting weekly limit MUST show that the reset can arrive at any moment. Otherwise a marked weekly limit MUST show the account's own countdown. The weekly pace runway MUST mark an announced time that is ahead and name it as the next relief when no account's own reset returns quota before it. The account quota chart MUST mark an attributed reset at its observed time.
 
 #### Scenario: Waiting account card
 
 - **WHEN** an account's weekly limit resets later than an announced reset that is ahead
 - **THEN** the card marks the weekly limit and counts down to the announced time as an estimate
 
+#### Scenario: Rollout reached other accounts
+
+- **WHEN** another account has reset for the announcement and this account has not
+- **THEN** the card marks the weekly limit and shows "any moment" in place of a countdown
+
 #### Scenario: Observed reset on the quota chart
 
 - **WHEN** an account's quota chart covers the time an announced reset was observed on it
-- **THEN** the chart marks that time and shows the comment and link below
+- **THEN** the chart marks that time in the colour of announced resets, and the reset history shows the comment and link
+
+### Requirement: Provider confirmation
+
+A confirmation MUST extend the matching window to span from 6 hours before to 24 hours after the confirmation. For an announcement without a time the window MUST then end 24 hours after the confirmation. A confirmation alone MUST NOT mark any account as reset or close the announcement: only resets observed on the service's own accounts complete it.
+
+#### Scenario: Late account after a confirmation
+
+- **WHEN** a surprise reset is observed 20 hours after the confirmation of an announcement whose time passed 30 hours ago
+- **THEN** the reset is attributed to the announcement
+
+### Requirement: Several open announcements
+
+More than one announcement MAY be open at a time. The current announcement, which the dashboard shows and the weekly pace plans around, MUST be the oldest one still open. A window of an account MUST count once per announcement, so a second surprise reset of the same window goes to the next open announcement or stays unattributed.
+
+#### Scenario: Second announcement during a rollout
+
+- **WHEN** a second reset is announced while the first announcement is still open
+- **THEN** both are stored and the first stays current until it closes
+
+### Requirement: Reset history
+
+The service SHALL list the resets detected on Codex accounts during the last 90 days, newest first and optionally for one account, each with its window, used percentage before and after, observation time and kind: `scheduled`, `unexpected`, `redeemed`, or `announced` for a surprise reset attributed to an announcement, with that announcement's comment and link. Reading the history MUST require account read access.
+
+#### Scenario: Attributed reset in the history
+
+- **WHEN** a surprise reset was attributed to an announcement
+- **THEN** the history lists it as `announced` with the announcement's comment and link
+
+### Requirement: Reset history on the account page
+
+A Codex account page MUST list the account's resets with time, limits, kind, usage before and after, and the reason. Limits that reset in one usage snapshot for the same reason MUST share a row. Scheduled 5h refills MUST be hidden unless the user asks for all resets. The quota chart MUST mark each listed reset at its observed time in the colour of its kind, with a legend entry per kind present.
+
+#### Scenario: Weekly and 5h limit reset together
+
+- **WHEN** an announced reset cleared an account's weekly and 5h limits in one snapshot
+- **THEN** the history shows one row for both limits with the announcement's comment and link
+
+#### Scenario: Routine refills
+
+- **WHEN** an account's 5h limit refilled on schedule
+- **THEN** the history and the chart leave that reset out until all resets are shown
+
+### Requirement: Tracker feeds
+
+The leader replica SHALL read public trackers of the provider's reset announcements: TokenUsage and Codex Reset at most once a minute and NextReset at most once every five minutes, with an identifying User-Agent and conditional requests where the tracker supports them. A tracker that fails MUST keep its last successful check and expose the error. Reading a tracker MUST NOT block or change request routing.
+
+#### Scenario: Tracker unavailable
+
+- **WHEN** a tracker answers with an error
+- **THEN** its status records the failed check and the announcements stay unchanged
+
+### Requirement: Entries from tracker reports
+
+Reports MUST be keyed by the X post they are about, so reports of several trackers about one post share one entry. A report MUST open an entry only while its reset is pending: a post sighted within 24 hours of its publication, a scheduled reset, or one confirmed within the last 24 hours. Codex Reset reports MUST NOT open an entry. Grants of banked reset credits MUST NOT open or change an entry.
+
+#### Scenario: Two trackers report one post
+
+- **WHEN** TokenUsage sights a post and NextReset later reports the same post as scheduled with a deadline
+- **THEN** one entry exists, with that deadline as its time and both trackers as sources
+
+#### Scenario: Backfilled post
+
+- **WHEN** a tracker lists a reset post published three days ago for the first time
+- **THEN** no entry is opened
+
+### Requirement: Entry content from tracker reports
+
+An entry MUST take its time from the newest announcement or detail report that names one, its comment from the post text without links and within the comment length, and its link from the announcing post. Its confirmation time MUST be the earliest reported confirmation. Each tracker's first sighting of each post MUST be stored with its time.
+
+#### Scenario: Deadline arrives later
+
+- **WHEN** an entry was opened without a time and a tracker then reports a deadline
+- **THEN** the entry gets that time and unclaimed resets inside its new window are attributed
+
+### Requirement: Operator precedence over trackers
+
+Once an operator saved an entry, trackers MUST NOT change its time, comment or link, and MUST still record confirmations, lapses and sources. An entry entered by hand before any report MUST be joined by the announcement a tracker then reports. An entry an operator removed MUST stay closed and MUST keep collecting its posts, so they never open a new entry.
+
+#### Scenario: Operator corrects the time
+
+- **WHEN** an operator saves a different time and a tracker reports the original deadline again
+- **THEN** the entry keeps the operator's time
+
+#### Scenario: Removed entry
+
+- **WHEN** an operator removes an entry and a tracker reports a follow-up to its post
+- **THEN** no new entry is opened
+
+### Requirement: Tracker settings
+
+The notification settings SHALL list each tracker with a switch, enabled by default, and its last successful check or failed check. A main switch MUST be on while any tracker is on and MUST switch all of them. Changing a switch MUST require operations write access and MUST be audited. A disabled tracker MUST NOT be read. The settings MUST credit the trackers with links.
+
+#### Scenario: Disable one tracker
+
+- **WHEN** an operator switches NextReset off
+- **THEN** NextReset is no longer read and the other trackers keep creating entries
+
+### Requirement: Entry dialog with tracker sources
+
+The entry dialog MUST let the operator mark the time as not known yet. For an entry with tracker reports it MUST list every tracker with the time it first saw the latest post it reported and what it reported, and MUST state that saving keeps the operator's values and that removing stops the trackers from recreating the entry.
+
+#### Scenario: Give an open entry a time
+
+- **WHEN** an operator unchecks "time not known yet" and saves a future time
+- **THEN** the entry has that time and plans the waiting accounts around it
+
+### Requirement: Announcement on the weekly pace card
+
+The weekly pace card MUST show the current announcement beside its verdict: the estimated time while it is ahead, that the time is open, that it is overdue, or how many accounts have reset once it is rolling out or confirmed.
+
+#### Scenario: Rollout on the pace card
+
+- **WHEN** one of three accounts has reset for the current announcement
+- **THEN** the pace card shows that one of three accounts has reset
