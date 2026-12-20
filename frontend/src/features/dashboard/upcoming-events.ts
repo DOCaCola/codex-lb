@@ -219,6 +219,7 @@ export function buildUpcomingEvents({ summaries, subscriptionEnds, announcement,
     summary.status !== "active"
       ? []
       : summary.limits.flatMap((limit) => {
+          if (summary.kind === "codex" && limit.key === "5h") return [];
           if (limit.resetAt === null || limit.percentLeft === null || limit.percentLeft >= LOW_PERCENT_LEFT) return [];
           const at = Date.parse(limit.resetAt);
           if (!inHorizon(at) || covered.has(windowKey(summary, limit)) || superseded(summary, at)) return [];

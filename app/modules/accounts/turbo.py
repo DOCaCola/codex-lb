@@ -13,13 +13,11 @@ from collections.abc import Collection
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.usage import DEFAULT_WINDOW_MINUTES_SECONDARY
 from app.db.models import Account
 from app.modules.quota_webhook.repository import DetectedReset
 
 logger = logging.getLogger(__name__)
-
-# Windows this long or longer are weekly limits; shorter ones (the 5-hour window) do not end turbo.
-WEEKLY_WINDOW_MINUTES = 7 * 24 * 60
 
 
 async def end_turbo_after_resets(session: AsyncSession, account_id: str, resets: Collection[DetectedReset]) -> bool:
@@ -27,7 +25,7 @@ async def end_turbo_after_resets(session: AsyncSession, account_id: str, resets:
 
     Runs in the caller's transaction. Returns whether turbo was ended.
     """
-    weekly = [reset for reset in resets if (reset.window_minutes or 0) >= WEEKLY_WINDOW_MINUTES]
+    weekly = [reset for reset in resets if (reset.window_minutes or 0) >= DEFAULT_WINDOW_MINUTES_SECONDARY]
     if not weekly:
         return False
     result = await session.execute(

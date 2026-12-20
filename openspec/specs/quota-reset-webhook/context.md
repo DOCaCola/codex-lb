@@ -2,7 +2,7 @@
 
 This opt-in feature reports observed native OpenAI/Codex quota replenishment. It
 does not infer an upstream business reason, monitor OpenRouter balances, or change
-account routing. Each account/window transition produces an independent event.
+account routing. Each weekly or monthly transition produces an independent event.
 
 ## Detection
 
@@ -18,12 +18,11 @@ an ordering watermark. Reappearance and identity, plan, or duration changes star
 fresh comparisons. Disabling or editing configuration clears baselines; historical
 usage is never replayed as notifications.
 
-Known reset-credit consumption records intent before the upstream operation,
-clears affected baselines and suppresses detection for ten minutes. This includes
-all local seats sharing the upstream workspace identity. Failed consumption can
-therefore conservatively suppress a real reset. Out-of-band redemption cannot be
-distinguished from other unexpected replenishment. Polling cannot observe a reset
-that is fully consumed again between observations.
+A redemption records intent before the upstream operation. The first qualifying
+drop after that intent is classified as redeemed, including when a sample
+within the settlement period still showed the previous usage. Out-of-band
+redemption cannot be distinguished from other unexpected replenishment.
+Polling cannot observe a reset fully consumed between observations.
 
 ## Delivery and failure modes
 

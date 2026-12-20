@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { z } from "zod";
 
+import { useDashboardPreferencesStore } from "@/hooks/use-dashboard-preferences";
 import { del, get, put } from "@/lib/api-client";
 
 export const QUOTA_RESET_ANNOUNCEMENTS_QUERY_KEY = ["quota-reset-announcements"] as const;
@@ -131,11 +132,13 @@ export function announcementPhase(announcement: QuotaResetAnnouncement, now: num
 }
 
 export function useQuotaResetAnnouncements() {
+  const refreshSeconds = useDashboardPreferencesStore((state) => state.refreshSeconds);
   return useQuery({
     queryKey: QUOTA_RESET_ANNOUNCEMENTS_QUERY_KEY,
     queryFn: () => get("/api/quota-reset-announcements", AnnouncementsResponseSchema),
     select: (data) => data.announcements,
-    refetchInterval: 60_000,
+    refetchOnWindowFocus: "always",
+    refetchInterval: (query) => openAnnouncement(query.state.data?.announcements) ? Math.min(refreshSeconds, 60) * 1_000 : 60_000,
   });
 }
 
@@ -145,6 +148,7 @@ export function useQuotaResetEvents(accountId: string) {
     queryKey: ["quota-reset-events", accountId],
     queryFn: () => get(`/api/quota-reset-events?accountId=${encodeURIComponent(accountId)}`, ResetEventsResponseSchema),
     select: (data) => data.events,
+    refetchOnWindowFocus: true,
     refetchInterval: 60_000,
   });
 }

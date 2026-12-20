@@ -166,8 +166,8 @@ describe("provider summaries", () => {
     it("expects the reset at any moment once other accounts have it or the provider confirmed it", () => {
       expect(announcedOf(announcement(null, ["other"]), "weekly")).toEqual({ state: "rolling" });
       expect(announcedOf(announcement(inHours(-1), ["other"]), "weekly")).toEqual({ state: "rolling" });
-      // Until the announced time arrives, the countdown to it says more than "any moment".
-      expect(announcedOf(announcement(inHours(30), ["other"]), "weekly")).toEqual({ state: "ahead", at: inHours(30) });
+      expect(announcedOf(announcement(inHours(30), ["other"]), "weekly")).toEqual({ state: "rolling" });
+      expect(announcedOf(announcement(inHours(1)), "5h")).toBeNull();
 
       const confirmed = { ...announcement(inHours(30)), confirmedAt: inHours(-2) };
       expect(announcedOf(confirmed, "weekly")).toEqual({ state: "confirmed", at: inHours(-2) });

@@ -1,0 +1,1 @@
+Keep all usage snapshots for live quota, routing and availability. Select long windows for reset observation and history reads by duration, including primary-only weekly accounts and monthly plans. Exclude old short-window rows from matching without deleting data. Refresh announcements on focus and use the rolling state before the estimate.

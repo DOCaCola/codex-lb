@@ -8,7 +8,7 @@ import { formatCoveredCostShort } from "@/features/dashboard/cost-coverage";
 import { cn } from "@/lib/utils";
 import type { AccountTrendChartProps } from "@/features/accounts/components/account-trend-chart";
 import type { QuotaResetEvent } from "@/features/accounts/quota-reset-announcements";
-import { groupResetEvents, isRoutineRefill, RESET_KIND_COLORS } from "@/features/accounts/reset-events";
+import { RESET_KIND_COLORS } from "@/features/accounts/reset-events";
 import type {
   AccountSummary,
   AccountTrendsResponse,
@@ -222,8 +222,7 @@ function AccountUsagePanelContent({
   const trendTimes = [...primaryTrendPoints, ...secondaryTrendPoints, ...secondaryScheduledTrendPoints].map((point) => Date.parse(point.t));
   const trendStart = Math.min(...trendTimes);
   const trendEnd = Math.max(...trendTimes);
-  // Regular 5h refills happen several times a day and would crowd the chart.
-  const markers = groupResetEvents((resetEvents ?? []).filter((event) => !isRoutineRefill(event))).filter((row) => {
+  const markers = (resetEvents ?? []).filter((row) => {
     const observed = Date.parse(row.observedAt);
     return observed >= trendStart && observed <= trendEnd;
   });

@@ -1,5 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
@@ -10,8 +9,7 @@ import { renderWithProviders } from "@/test/utils";
 
 const EVENTS = [
   createQuotaResetEvent({ id: "redeemed", kind: "redeemed", usedPercentBefore: 26, observedAt: "2026-12-12T20:38:00Z" }),
-  createQuotaResetEvent({ id: "refill", window: "primary", windowMinutes: 300, usedPercentBefore: 4, observedAt: "2026-12-12T18:40:00Z" }),
-  createQuotaResetEvent({ id: "weekly", observedAt: "2026-12-11T23:57:00Z" }),
+  createQuotaResetEvent({ id: "weekly", window: "primary", observedAt: "2026-12-11T23:57:00Z" }),
   createQuotaResetEvent({ id: "surprise", kind: "unexpected", usedPercentBefore: 55, observedAt: "2026-12-08T11:00:00Z" }),
   createQuotaResetEvent({
     id: "announced-weekly",
@@ -22,17 +20,6 @@ const EVENTS = [
     usedPercentBefore: 68,
     observedAt: "2026-12-03T07:38:00Z",
   }),
-  createQuotaResetEvent({
-    id: "announced-5h",
-    kind: "announced",
-    announcementId: "announcement-1",
-    comment: "Tomorrow, we reset again",
-    url: "https://x.com/thsottiaux/status/1",
-    window: "primary",
-    windowMinutes: 300,
-    usedPercentBefore: 12,
-    observedAt: "2026-12-03T07:38:00Z",
-  }),
 ];
 
 function rowTexts() {
@@ -40,20 +27,17 @@ function rowTexts() {
 }
 
 describe("ResetHistoryCard", () => {
-  it("lists the resets by kind and hides regular 5h refills until asked", async () => {
-    const user = userEvent.setup();
+  it("lists weekly resets from either slot without a refill filter", () => {
     renderWithProviders(<ResetHistoryCard events={EVENTS} />);
 
     expect(rowTexts()).toEqual([
       ["redeemed", expect.stringMatching(/WeeklyRedeemed26% → 0%Reset credit redeemed$/)],
       ["scheduled", expect.stringMatching(/WeeklyScheduled100% → 0%Own weekly reset$/)],
       ["unexpected", expect.stringMatching(/WeeklySurprise55% → 0%No announcement or redemption known$/)],
-      ["announced", expect.stringMatching(/Weekly \+ 5hAnnounced68% → 0%Tomorrow, we reset again · x\.com$/)],
+      ["announced", expect.stringMatching(/WeeklyAnnounced68% → 0%Tomorrow, we reset again · x\.com$/)],
     ]);
 
-    await user.click(within(screen.getByRole("group", { name: "Resets shown" })).getByRole("button", { name: "All" }));
-
-    expect(rowTexts()[1]).toEqual(["scheduled", expect.stringMatching(/5hScheduled4% → 0%Regular 5h refill$/)]);
+    expect(screen.queryByRole("group", { name: "Resets shown" })).not.toBeInTheDocument();
   });
 
   it("says how an announced reset arrived relative to its announcement", async () => {

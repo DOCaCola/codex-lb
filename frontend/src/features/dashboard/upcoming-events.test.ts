@@ -90,12 +90,12 @@ function announced(resetsAt: string | null, resetAccountIds: string[] = []): Quo
   });
 }
 
-/** An active Codex account whose 5h window is nearly used up and refills after the given hours. */
-const lowFiveHour = (id: string, hours: number) =>
+/** An active Codex account whose weekly window is nearly used up and refills after the given hours. */
+const lowWeekly = (id: string, hours: number) =>
   codex(id, {
-    usage: { primaryRemainingPercent: 5, secondaryRemainingPercent: 50, monthlyRemainingPercent: null },
-    resetAtPrimary: inHours(hours),
-    resetAtSecondary: inHours(100),
+    usage: { primaryRemainingPercent: 50, secondaryRemainingPercent: 5, monthlyRemainingPercent: null },
+    resetAtPrimary: inHours(1),
+    resetAtSecondary: inHours(hours),
   });
 
 describe("buildUpcomingEvents", () => {
@@ -105,9 +105,9 @@ describe("buildUpcomingEvents", () => {
       usage: { primaryRemainingPercent: 40, secondaryRemainingPercent: 0, monthlyRemainingPercent: null },
       resetAtSecondary: inHours(20),
     });
-    const early = lowFiveHour("early", 3);
-    const late = lowFiveHour("late", 9);
-    const done = lowFiveHour("done", 9);
+    const early = lowWeekly("early", 3);
+    const late = lowWeekly("late", 9);
+    const done = lowWeekly("done", 9);
     const announcement = announced(inHours(6), ["done"]);
 
     const events = build({
@@ -132,7 +132,7 @@ describe("buildUpcomingEvents", () => {
   });
 
   it("keeps an announced reset that has passed until it closes, with the accounts' own rows back", () => {
-    const late = lowFiveHour("late", 9);
+    const late = lowWeekly("late", 9);
 
     const events = build({ summaries: [late], announcement: announced(inHours(-30)) });
 
@@ -146,7 +146,7 @@ describe("buildUpcomingEvents", () => {
   });
 
   it("keeps a reset announced without a time at the time of its post, with every account's own rows", () => {
-    const late = lowFiveHour("late", 9);
+    const late = lowWeekly("late", 9);
 
     const events = build({ summaries: [late], announcement: announced(null) });
 
@@ -267,7 +267,11 @@ describe("buildUpcomingEvents", () => {
       resetAtPrimary: inHours(0.2),
     });
 
-    const events = build({ summaries: [paused, claude] });
+    const active = codex("active", {
+      usage: { primaryRemainingPercent: 5, secondaryRemainingPercent: 50, monthlyRemainingPercent: null },
+      resetAtPrimary: inHours(0.3),
+    });
+    const events = build({ summaries: [paused, active, claude] });
 
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ kind: "refill", provider: "claude", window: "5h", percentLeft: 2 });

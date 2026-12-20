@@ -50,7 +50,7 @@ export function DashboardStatusLine({ summaries }: { summaries: ProviderSummary[
     now,
   );
   const nextFiveHour = earliest(
-    summaries.flatMap((summary) =>
+    summaries.filter((summary) => summary.kind !== "codex").flatMap((summary) =>
       summary.limits
         .filter((limit) => limit.key === "5h" && limit.resetAt && limit.percentLeft !== null && limit.percentLeft < 100)
         .map((limit) => ({ summary, at: limit.resetAt as string })),

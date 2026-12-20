@@ -263,7 +263,7 @@ describe("AccountUsagePanel", () => {
     expect(screen.queryByText("Announced reset")).not.toBeInTheDocument();
   });
 
-  it("marks the resets within the trend's range by kind, without regular 5h refills", () => {
+  it("marks the resets within the trend's range by kind, including weekly-only accounts", () => {
     const account = createAccountSummary();
     const trends = createAccountTrends(account.accountId, {
       secondary: [
@@ -279,13 +279,13 @@ describe("AccountUsagePanel", () => {
         trends={trends}
         resetEvents={[
           createQuotaResetEvent({ id: "announced", kind: "announced", announcementId: "a", observedAt: "2026-01-02T18:20:00Z" }),
-          createQuotaResetEvent({ id: "refill", window: "primary", windowMinutes: 300, observedAt: "2026-01-02T10:00:00Z" }),
+          createQuotaResetEvent({ id: "weekly", window: "primary", windowMinutes: 10_080, observedAt: "2026-01-02T10:00:00Z" }),
           createQuotaResetEvent({ id: "before", kind: "unexpected", observedAt: "2025-12-20T18:20:00Z" }),
         ]}
       />,
     );
 
-    expect(screen.getAllByTestId("reset-marker-legend").map((legend) => legend.textContent)).toEqual(["Announced reset"]);
+    expect(screen.getAllByTestId("reset-marker-legend").map((legend) => legend.textContent)).toEqual(["Announced reset", "Scheduled reset"]);
   });
   it("omits the 5h legend for a monthly-only trend", () => {
     const account = createAccountSummary({

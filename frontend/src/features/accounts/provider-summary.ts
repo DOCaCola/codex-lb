@@ -205,26 +205,20 @@ export function linearPacePercent(resetAt: string | null | undefined, windowMinu
   return Math.max(0, Math.min(100, ((reset - now) / windowMs) * 100));
 }
 
-/**
- * The announced reset a Codex limit is waiting for. While the announced time is ahead it replaces the limit's own
- * reset when it comes first. Without a time, once the time has passed, once other accounts have reset or once the
- * provider confirmed the reset, the weekly limit stays marked until its reset is observed.
- */
-function announcedLimitReset(
+/** Only a weekly limit can be waiting for an announced reset. Observations take precedence over estimates. */
+function announcedWeeklyReset(
   announcement: QuotaResetAnnouncement | null | undefined,
   accountId: string,
   resetAt: string | null | undefined,
-  weekly: boolean,
   now: number,
 ): AnnouncedLimitReset | null {
   if (!announcement || hasAnnouncedReset(announcement, accountId)) return null;
-  if (announcement.confirmedAt !== null) return weekly ? { state: "confirmed", at: announcement.confirmedAt } : null;
+  if (announcement.confirmedAt !== null) return { state: "confirmed", at: announcement.confirmedAt };
+  if (announcement.observations.length > 0) return { state: "rolling" };
   if (announcement.resetsAt !== null && Date.parse(announcement.resetsAt) > now) {
     const own = parseDate(resetAt)?.getTime();
     return own === undefined || Date.parse(announcement.resetsAt) < own ? { state: "ahead", at: announcement.resetsAt } : null;
   }
-  if (!weekly) return null;
-  if (announcement.observations.length > 0) return { state: "rolling" };
   return announcement.resetsAt === null ? { state: "open" } : { state: "passed", at: announcement.resetsAt };
 }
 
@@ -331,7 +325,7 @@ function codexSummary(account: AccountSummary, context: SummaryContext, now: num
   const status = normalizeStatus(account.status);
   // Usage of these accounts is not refreshed, so a reset on them cannot be observed.
   const announcement = status === "reauth" || status === "deactivated" ? null : context.announcement;
-  const weeklyAnnounced = announcedLimitReset(announcement, account.accountId, account.resetAtSecondary, true, now);
+  const weeklyAnnounced = announcedWeeklyReset(announcement, account.accountId, account.resetAtSecondary, now);
   const weeklyMinutes = account.windowMinutesSecondary ?? WEEK_MINUTES;
   const weekly = hasSecondary
     ? {
@@ -350,10 +344,7 @@ function codexSummary(account: AccountSummary, context: SummaryContext, now: num
       }
     : null;
   const fiveHour = hasPrimary
-    ? {
-        ...percentLimit("5h", "5h", "5h", usage?.primaryRemainingPercent, account.resetAtPrimary, null, recentUsage(usage?.primaryRecentUsedPercent, "short")),
-        announced: announcedLimitReset(announcement, account.accountId, account.resetAtPrimary, false, now),
-      }
+    ? percentLimit("5h", "5h", "5h", usage?.primaryRemainingPercent, account.resetAtPrimary, null, recentUsage(usage?.primaryRecentUsedPercent, "short"))
     : null;
   const limits =
     hasMonthly && !hasPrimary && !hasSecondary

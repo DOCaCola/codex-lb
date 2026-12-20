@@ -1,13 +1,23 @@
 # Quota reset webhook
 
 Configure the optional webhook in **Settings → Notifications → Quota reset webhook**. Choose
-scheduled and/or unexpected resets, enter an HTTP or HTTPS destination (including internal addresses), and optionally
+scheduled, unexpected or redeemed resets, enter an HTTP or HTTPS destination (including internal addresses), and optionally
 set a signing secret. The feature is disabled by default. Use **Test delivery** and
 the displayed delivery status to verify the destination.
 
 The [quota-reset-webhook specification](../openspec/specs/quota-reset-webhook/spec.md)
 defines the contract; [operational context](../openspec/specs/quota-reset-webhook/context.md)
 describes detection limits and delivery behavior.
+
+Codex tracks weekly and monthly resets by window duration. On weekly-only
+plans the weekly limit can occupy the primary slot. A 5h refill still updates
+the live quota bar and account availability. It produces no reset history,
+chart marker or webhook, even when it coincides with a global reset.
+
+For [announced resets](../openspec/specs/quota-reset-announcements/spec.md),
+the weekly timer uses the estimate until rollout starts. Accounts still
+waiting then show “any moment”. Each account returns to its regular timer
+after its own reset. The 5h timer always uses the account's own reading.
 
 Example JSON body (percentages represent quota **used**, not remaining):
 

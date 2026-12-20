@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.usage import DEFAULT_WINDOW_MINUTES_SECONDARY
 from app.db.models import (
     Account,
     AccountStatus,
@@ -22,6 +23,9 @@ from app.db.models import (
     QuotaResetEvent,
 )
 from app.modules.quota_reset_announcements.schemas import AnnouncementState
+
+# Older databases can contain 5h events, including ones already linked to a rollout.
+_TRACKED_RESET = QuotaResetEvent.window_minutes >= DEFAULT_WINDOW_MINUTES_SECONDARY
 
 # A surprise reset this long before or after the announced or confirmed time belongs to the announcement.
 MATCH_BEFORE = timedelta(hours=6)
@@ -100,7 +104,7 @@ def _awaiting(now: datetime):
 async def _claimed_windows(session: AsyncSession, announcement_id: str) -> set[tuple[str, str]]:
     rows = await session.execute(
         select(QuotaResetEvent.account_id, QuotaResetEvent.window).where(
-            QuotaResetEvent.announcement_id == announcement_id
+            _TRACKED_RESET, QuotaResetEvent.announcement_id == announcement_id
         )
     )
     return {(account_id, window) for account_id, window in rows}
@@ -141,6 +145,7 @@ async def attribute_unclaimed_resets(session: AsyncSession, announcement: QuotaR
     events = await session.scalars(
         select(QuotaResetEvent)
         .where(
+            _TRACKED_RESET,
             QuotaResetEvent.kind == "unexpected",
             QuotaResetEvent.announcement_id.is_(None),
             QuotaResetEvent.observed_at >= start,
@@ -164,7 +169,7 @@ async def statuses_of(
     events = list(
         await session.scalars(
             select(QuotaResetEvent)
-            .where(QuotaResetEvent.announcement_id.in_(ids))
+            .where(_TRACKED_RESET, QuotaResetEvent.announcement_id.in_(ids))
             .order_by(QuotaResetEvent.observed_at)
         )
     )
@@ -234,7 +239,7 @@ async def reset_events(
     statement = (
         select(QuotaResetEvent, QuotaResetAnnouncement)
         .outerjoin(QuotaResetAnnouncement, QuotaResetAnnouncement.id == QuotaResetEvent.announcement_id)
-        .where(QuotaResetEvent.observed_at >= since)
+        .where(_TRACKED_RESET, QuotaResetEvent.observed_at >= since)
         .order_by(QuotaResetEvent.observed_at.desc())
     )
     if account_id is not None:

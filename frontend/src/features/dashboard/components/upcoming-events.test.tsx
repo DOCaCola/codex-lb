@@ -123,7 +123,7 @@ describe("UpcomingEventsSection", () => {
       const row = screen.getByTestId("upcoming-event");
       expect(row).toHaveAttribute("data-announced", "upcoming");
       expect(row).toHaveTextContent("Announced");
-      expect(row).toHaveTextContent("All Codex accounts announced reset of weekly and 5h limits");
+      expect(row).toHaveTextContent("All Codex accounts announced reset of weekly limits");
       expect(within(row).getByTitle("Announced time, an estimate")).toHaveTextContent("~");
       expect(within(row).getByTestId("announced-reset-note")).toHaveTextContent("Limits reset for everyone · example.com");
       expect(within(row).getByRole("link", { name: "example.com" })).toHaveAttribute("href", "https://example.com/status/1");
@@ -179,7 +179,7 @@ describe("UpcomingEventsSection", () => {
 
       expect(screen.getByRole("heading", { name: "Announced" })).toBeInTheDocument();
       const row = screen.getAllByTestId("upcoming-event")[0];
-      expect(row).toHaveTextContent("announced reset of weekly and 5h limits, time open");
+      expect(row).toHaveTextContent("announced reset of weekly limits, time open");
       expect(within(row).getByTestId("announced-reset-feeds")).toHaveTextContent(/^· via TokenUsage, NextReset$/);
     });
 

@@ -13,6 +13,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crypto import TokenEncryptor
+from app.core.usage import DEFAULT_WINDOW_MINUTES_SECONDARY
 from app.db.models import (
     Account,
     QuotaResetEvent,
@@ -148,7 +149,7 @@ async def observe(
     *,
     observed_at: datetime,
 ) -> ResetObservation:
-    """Compare each window with its baseline and report the resets the samples show.
+    """Track only long quotas. Weekly-only plans report the week in the primary slot.
 
     Baselines are kept whether or not webhook delivery is enabled, because turbo mode also ends on detected
     resets. Only delivery depends on the webhook configuration.
@@ -167,7 +168,12 @@ async def observe(
     now = now_utc()
     # An omitted window is unknown, not zero. Reappearance starts a new
     # baseline rather than interpreting a degraded snapshot as a reset.
-    present = [window for window, _ in windows]
+    tracked = [
+        (window, sample)
+        for window, sample in windows
+        if sample.window_minutes is not None and sample.window_minutes >= DEFAULT_WINDOW_MINUTES_SECONDARY
+    ]
+    present = [window for window, _ in tracked]
     await session.execute(
         update(QuotaWebhookBaseline)
         .where(
@@ -177,7 +183,7 @@ async def observe(
         )
         .values(snapshot="null", observed_at=observed_at)
     )
-    for window, sample in windows:
+    for window, sample in tracked:
         observed_at = sample.observed_at.astimezone(UTC).replace(tzinfo=None)
         if observed_at <= config.changed_at:
             continue

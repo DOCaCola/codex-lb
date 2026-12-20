@@ -87,7 +87,7 @@ export function QuotaResetWebhookSettings({ disabled = false }: { disabled?: boo
     <div className="flex items-center gap-2.5">
       <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10"><Webhook className="h-4 w-4 text-primary" aria-hidden="true" /></div>
       <div><h3 className="text-sm font-semibold">{t("settings.quotaWebhook.title", "Quota reset webhook")}</h3>
-        <p className="text-xs text-muted-foreground">{t("settings.quotaWebhook.description", "Receive JSON notifications via HTTP POST when OpenAI account quotas reset. Delivery may retry with the same event ID.")}</p></div>
+        <p className="text-xs text-muted-foreground">{t("settings.quotaWebhook.description", "Receive JSON notifications via HTTP POST when weekly or monthly Codex quotas reset. Delivery may retry with the same event ID.")}</p></div>
     </div>
     <label className="flex items-center justify-between gap-3 text-sm">{t("settings.quotaWebhook.enabled", "Enable notifications")}
       <Switch aria-label={t("settings.quotaWebhook.enabled", "Enable notifications")} checked={enabled} disabled={busy || clearUrl}

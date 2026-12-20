@@ -10,7 +10,7 @@ it causes are attributed to it.
 
 ### Requirement: Operator-entered reset announcement
 
-The service SHALL let an operator record an announcement of a reset of the weekly and 5h limits of every Codex account. An announcement MUST hold an optional estimated time, an optional comment of at most 120 characters and an optional `http` or `https` link. Saving MUST edit the current announcement, the oldest one still open, and create one when none is open. A new or changed time MUST be in the future.
+The service SHALL let an operator record an announcement of a reset of the weekly limits of every Codex account. An announcement MUST hold an optional estimated time, an optional comment of at most 120 characters and an optional `http` or `https` link. Saving MUST edit the current announcement, the oldest one still open, and create one when none is open. A new or changed time MUST be in the future.
 
 #### Scenario: Announce a reset
 
@@ -43,7 +43,7 @@ Reading announcements MUST require account read access. Saving and removing MUST
 
 ### Requirement: Attribution of observed resets
 
-The service SHALL attribute an unexpected reset of a Codex account to the oldest open announcement whose matching window contains it. The window MUST span 6 hours before to 24 hours after the announced time. Without a time it MUST span from the announcement's post time to 7 days later. Attribution MUST be recorded once per account and window of an announcement and MUST NOT depend on a webhook destination. Saving an announcement or learning its time MUST attribute unclaimed resets inside its window.
+The service SHALL match each unexpected long-window reset to the oldest eligible open announcement, once per account and window regardless of webhook configuration. Match from 6 hours before to 24 hours after the estimate. Without an estimate, match from the announcement post through 7 days later. Saving an announcement or learning its time MUST match previously unclaimed resets in that period.
 
 #### Scenario: Surprise reset inside the tolerance
 
@@ -81,7 +81,7 @@ Scheduled resets and resets from a redeemed reset credit MUST NOT be attributed 
 
 ### Requirement: Announcement states
 
-The service SHALL report each announcement as `upcoming` while no account has reset and its time is ahead or unknown, `overdue` after its time has passed without a reset or confirmation, `confirmed` once the provider confirmed the rollout and no account has reset, `rolling` once at least one observable Codex account has reset, and `closed` afterwards. An account MUST count as reset once any of its windows has an attributed reset. Accounts whose usage is not refreshed MUST NOT count as waiting.
+The service SHALL report each announcement as `upcoming` while no account has reset and its time is ahead or unknown, `overdue` after its time has passed without a reset or confirmation, `confirmed` once the provider confirmed the rollout and no account has reset, `rolling` once at least one observable Codex account has reset, and `closed` afterwards. An account MUST count as reset once a tracked reset is attributed to it. Accounts whose usage is not refreshed MUST NOT count as waiting.
 
 #### Scenario: Rollout in progress
 
@@ -181,7 +181,7 @@ The dashboard SHALL offer the announcement entry in the "Coming up" header to us
 
 ### Requirement: Announced reset on account cards and charts
 
-An account card MUST mark a limit that waits for the announced reset and count down to the announced time, as an estimate, while that time is ahead. Once the reset is rolling out or confirmed, a waiting weekly limit MUST show that the reset can arrive at any moment. Otherwise a marked weekly limit MUST show the account's own countdown. The weekly pace runway MUST mark an announced time that is ahead and name it as the next relief when no account's own reset returns quota before it. The account quota chart MUST mark an attributed reset at its observed time.
+While waiting, the weekly card MUST show the estimated deadline when it precedes the regular reset. Rollout or confirmation MUST replace the estimate with “any moment”. Otherwise the regular countdown applies. The weekly pace runway MUST mark the future estimate and name it as the next relief when it comes first. The quota chart MUST mark an attributed reset at its observed time.
 
 #### Scenario: Waiting account card
 
@@ -227,17 +227,17 @@ The service SHALL list the resets detected on Codex accounts during the last 90 
 
 ### Requirement: Reset history on the account page
 
-A Codex account page MUST list the account's resets with time, limits, kind, usage before and after, and the reason. Limits that reset in one usage snapshot for the same reason MUST share a row. Scheduled 5h refills MUST be hidden unless the user asks for all resets. The quota chart MUST mark each listed reset at its observed time in the colour of its kind, with a legend entry per kind present.
+A Codex account page MUST list each tracked reset with time, limit, kind, usage before and after, and the reason. The chart MUST mark each reset at its observed time with a colour and legend per kind. Both views exclude 5h refills without a filter.
 
 #### Scenario: Weekly and 5h limit reset together
 
 - **WHEN** an announced reset cleared an account's weekly and 5h limits in one snapshot
-- **THEN** the history shows one row for both limits with the announcement's comment and link
+- **THEN** the history shows one weekly row with the announcement's comment and link
 
 #### Scenario: Routine refills
 
 - **WHEN** an account's 5h limit refilled on schedule
-- **THEN** the history and the chart leave that reset out until all resets are shown
+- **THEN** the history and the chart omit that reset
 
 ### Requirement: Tracker feeds
 
@@ -311,3 +311,12 @@ The weekly pace card MUST show the current announcement beside its verdict: the 
 
 - **WHEN** one of three accounts has reset for the current announcement
 - **THEN** the pace card shows that one of three accounts has reset
+
+### Requirement: Rollout countdown freshness
+
+The dashboard MUST refresh stale announcement data on return to the tab and during active polling. Only long-window resets MUST contribute to matching, progress and chart history. Waiting cards MUST stop estimating the deadline once rollout begins. The 5h limit MUST retain its individual timer.
+
+#### Scenario: Returning to the dashboard
+- **WHEN** a weekly reset occurred in the background
+- **THEN** the account's card resumes its own countdown on refresh
+- **AND** other accounts still waiting show rollout progress even before the estimated time

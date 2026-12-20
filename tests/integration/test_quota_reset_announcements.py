@@ -6,7 +6,13 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import select, update
 
-from app.db.models import QuotaResetEvent, QuotaWebhookDelivery, QuotaWebhookRedemption
+from app.db.models import (
+    QuotaResetEvent,
+    QuotaWebhookBaseline,
+    QuotaWebhookDelivery,
+    QuotaWebhookRedemption,
+    UsageHistory,
+)
 from app.db.session import SessionLocal
 from app.modules.accounts.repository import AccountsRepository
 from app.modules.quota_webhook.repository import now_utc, redemption_intent
@@ -114,6 +120,105 @@ async def test_time_must_be_ahead_and_link_must_be_http(async_client, accounts):
             PATH + "/current", json={"resetsAt": _iso(accounts + timedelta(hours=1)), **payload}
         )
         assert invalid.status_code == 422
+
+
+@pytest.mark.parametrize("kind", ["scheduled", "unexpected", "redeemed"])
+async def test_short_refill_never_tracks_or_claims_an_announcement(async_client, accounts, kind):
+    await _announce(async_client, accounts + timedelta(hours=2))
+    start = int(accounts.replace(tzinfo=UTC).timestamp())
+    async with SessionLocal() as session:
+        repo = UsageRepository(session)
+        if kind == "redeemed":
+            await redemption_intent(session, "upstream-announce-a")
+        for seconds, used in [(0, 90), (60, 0)]:
+            await repo.add_account_snapshot(
+                "announce-a",
+                [
+                    UsageWindowWrite(
+                        window="primary",
+                        used_percent=used,
+                        reset_at=start + (30 if kind == "scheduled" else 3600),
+                        window_minutes=300,
+                    )
+                ],
+                recorded_at=accounts + timedelta(seconds=seconds),
+            )
+        assert await session.scalar(select(QuotaWebhookBaseline)) is None
+        assert await session.scalar(select(QuotaResetEvent)) is None
+        assert list(await session.scalars(select(UsageHistory.used_percent).order_by(UsageHistory.id))) == [90, 0]
+    assert (await _current(async_client))["state"] == "upcoming"
+    assert await _payloads() == []
+
+
+@pytest.mark.parametrize("weekly_only", [False, True])
+async def test_rollout_tracks_the_week_regardless_of_slot(async_client, accounts, weekly_only):
+    await _announce(async_client, accounts + timedelta(hours=2))
+    start = int(accounts.replace(tzinfo=UTC).timestamp())
+    async with SessionLocal() as session:
+        for seconds, used in [(0, 85), (60, 0)]:
+            windows = [
+                UsageWindowWrite(
+                    window="primary" if weekly_only else "secondary",
+                    used_percent=used,
+                    reset_at=start + 86400,
+                    window_minutes=10080,
+                )
+            ]
+            if not weekly_only:
+                windows.append(
+                    UsageWindowWrite(window="primary", used_percent=used, reset_at=start + 3600, window_minutes=300)
+                )
+            await UsageRepository(session).add_account_snapshot(
+                "announce-a", windows, recorded_at=accounts + timedelta(seconds=seconds)
+            )
+    (event,) = await _events(async_client)
+    assert (event["kind"], event["windowMinutes"]) == ("announced", 10080)
+    (payload,) = await _payloads()
+    assert payload["window_minutes"] == 10080
+    (observation,) = (await _current(async_client))["observations"]
+    assert observation["windowMinutes"] == 10080
+
+
+@pytest.mark.parametrize(("window", "minutes"), [("primary", 10080), ("monthly", 43200)])
+async def test_scheduled_long_reset_keeps_its_history_and_webhook(async_client, accounts, window, minutes):
+    start = int(accounts.replace(tzinfo=UTC).timestamp())
+    async with SessionLocal() as session:
+        for seconds, used, deadline in [(0, 90, start + 30), (60, 0, start + 30 + minutes * 60)]:
+            await UsageRepository(session).add_account_snapshot(
+                "announce-a",
+                [UsageWindowWrite(window=window, used_percent=used, reset_at=deadline, window_minutes=minutes)],
+                recorded_at=accounts + timedelta(seconds=seconds),
+            )
+    (event,) = await _events(async_client)
+    assert (event["kind"], event["windowMinutes"]) == ("scheduled", minutes)
+    (payload,) = await _payloads()
+    assert (payload["kind"], payload["window_minutes"]) == ("scheduled", minutes)
+
+
+async def test_existing_short_events_neither_count_nor_get_backfilled(async_client, accounts):
+    announcement = await _announce(async_client, accounts + timedelta(hours=2))
+    async with SessionLocal() as session:
+        for account, link in [("announce-a", announcement["id"]), ("announce-b", None)]:
+            session.add(
+                QuotaResetEvent(
+                    id=account,
+                    account_id=account,
+                    window="primary",
+                    window_minutes=300,
+                    kind="unexpected",
+                    announcement_id=link,
+                    used_percent_before=80,
+                    used_percent_after=0,
+                    observed_at=accounts,
+                )
+            )
+        await session.commit()
+    await _announce(async_client, accounts + timedelta(hours=1))
+    assert (await _current(async_client))["observations"] == []
+    assert await _events(async_client) == []
+    async with SessionLocal() as session:
+        old_event = await session.get(QuotaResetEvent, "announce-b")
+        assert old_event is not None and old_event.announcement_id is None
 
 
 async def test_surprise_resets_resolve_each_account_and_close_the_entry(async_client, accounts):
