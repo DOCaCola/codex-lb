@@ -376,6 +376,8 @@ from app.modules.proxy._service.support import (
     _inherit_stamped_request_body_account_neutrality,
     _InputFingerprints,
     _PreparedWebSocketRequest,
+    _record_completed_output_item_done,
+    _record_completed_output_items_from_response_payload,
     _record_response_event,
     _record_websocket_route_metadata,
     _request_body_is_account_neutral_fresh_replay,
@@ -384,6 +386,7 @@ from app.modules.proxy._service.support import (
     _stream_settlement_error_payload,
     _StreamSettlement,
     _take_websocket_held_prelude,
+    _trim_replayed_completed_output_prefix,
     _wait_for_websocket_continuity_gap,
     _websocket_full_replay_should_wait_for_continuity,
     _websocket_prelude_hold_accepts,
@@ -4042,6 +4045,19 @@ class _WebSocketMixin:
                     "input": original_input_items[session_anchor.stored_input_item_count :],
                 }
             )
+        if session_anchor is not None and isinstance(responses_payload.input, list):
+            trimmed_suffix = cast(list[JsonValue], responses_payload.input)
+            if (
+                continuity_state is not None
+                and continuity_state.last_completed_output_items
+                and responses_payload.previous_response_id == continuity_state.last_completed_response_id
+            ):
+                trimmed_suffix = _trim_replayed_completed_output_prefix(
+                    trimmed_suffix,
+                    continuity_state.last_completed_output_items,
+                )
+            if trimmed_suffix != responses_payload.input:
+                responses_payload = responses_payload.model_copy(update={"input": trimmed_suffix})
         if (
             continuity_state is not None
             and responses_payload.previous_response_id is not None
@@ -6612,8 +6628,10 @@ class _WebSocketMixin:
                 elapsed_ms = int((clock.monotonic() - request_state.started_at) * 1000)
                 if request_state.latency_first_upstream_event_ms is None:
                     request_state.latency_first_upstream_event_ms = elapsed_ms
-                if event_type == "response.created" and request_state.latency_response_created_ms is None:
-                    request_state.latency_response_created_ms = elapsed_ms
+                if event_type == "response.created":
+                    request_state.completed_output_items.clear()
+                    if request_state.latency_response_created_ms is None:
+                        request_state.latency_response_created_ms = elapsed_ms
                 if request_state.latency_first_token_ms is None:
                     ttft_visible_at = _facade()._ttft_event_visible_at(
                         event_type, payload, request_state.ttft_reasoning_deltas, now=clock.monotonic()
@@ -6653,6 +6671,8 @@ class _WebSocketMixin:
                     and payload is not None
                 ):
                     request_state.http_replay_output.retain(payload)
+                if event_type == "response.output_item.done":
+                    _record_completed_output_item_done(request_state, payload)
                 if event_type in _facade()._TEXT_DELTA_EVENT_TYPES:
                     request_state.downstream_visible = True
                 if event_type in _MODEL_OUTPUT_EVENT_TYPES:
@@ -7343,6 +7363,8 @@ class _WebSocketMixin:
                             if event_type == "response.completed"
                             else None,
                         )
+            if not request_state.completed_output_items:
+                _record_completed_output_items_from_response_payload(request_state, payload)
             _record_websocket_continuity_completion(
                 continuity_state,
                 request_state=request_state,

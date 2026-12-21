@@ -249,7 +249,7 @@ async def test_adding_limit_backfills_current_window_usage(async_client, monkeyp
 
     assert response.status_code == 200
     limit = _only_limit(response.json())
-    assert limit["currentValue"] == 10_000
+    assert limit["currentValue"] == 60_000  # Includes the 50k tokens reported by the incomplete turn.
     assert limit["maxValue"] == 100_000
 
 

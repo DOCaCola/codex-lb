@@ -179,7 +179,9 @@ async def test_usage_reservation_creation_and_settlement_keep_full_commit_durabi
         coalescer = ApiKeyLastUsedCoalescer()
         await coalescer.record(key_id, used_at)
         with _captured_statements() as statements:
-            await repo.create_usage_reservation(reservation_id, key_id=key_id, model="gpt-5", items=[])
+            await repo.create_usage_reservation(
+                reservation_id, key_id=key_id, model="gpt-5", items=[], created_at=utcnow()
+            )
             await repo.commit()
         _assert_executed_without_relaxation(statements, "INSERT INTO api_key_usage_reservations")
 
@@ -215,7 +217,7 @@ async def test_stale_usage_reservation_release_keeps_full_commit_durability(db_s
         await repo.create(_make_api_key(key_id))
 
         reservation_id = f"res-{uuid4().hex[:8]}"
-        await repo.create_usage_reservation(reservation_id, key_id=key_id, model="gpt-5", items=[])
+        await repo.create_usage_reservation(reservation_id, key_id=key_id, model="gpt-5", items=[], created_at=utcnow())
         await repo.commit()
 
         # A cutoff in the future makes the freshly created reservation stale.

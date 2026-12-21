@@ -21,7 +21,9 @@ PREVIOUS_OIDC_MERGE = "20260916_000000_merge_context_oidc_heads"
 SCIM_HEAD = "20260914_000000_add_scim_tokens"
 OVERFLOW_WITHDRAWAL_HEAD = "20260914_000000_drop_subscription_overflow_schema"
 PREVIOUS_TELEMETRY_MERGE = "20261213_000000_merge_context_and_telemetry_heads"
-CURRENT_HEAD = "20261220_010000_merge_upstream_codex_context_heads"
+FORK_HEAD = "20261220_010000_merge_upstream_codex_context_heads"
+CREDIT_HEAD = "20261219_000000_scale_api_key_credit_counters"
+CURRENT_HEAD = "20261220_020000_merge_credit_and_quota_heads"
 
 
 @pytest.mark.parametrize(
@@ -39,6 +41,8 @@ CURRENT_HEAD = "20261220_010000_merge_upstream_codex_context_heads"
         SCIM_HEAD,
         OVERFLOW_WITHDRAWAL_HEAD,
         PREVIOUS_TELEMETRY_MERGE,
+        FORK_HEAD,
+        CREDIT_HEAD,
     ],
 )
 async def test_deployed_context_and_fresh_upstream_upgrade_to_single_head(tmp_path, starting_revision):
@@ -60,6 +64,8 @@ async def test_deployed_context_and_fresh_upstream_upgrade_to_single_head(tmp_pa
             PREVIOUS_AUTH_MERGE,
             PREVIOUS_OIDC_MERGE,
             PREVIOUS_TELEMETRY_MERGE,
+            FORK_HEAD,
+            CREDIT_HEAD,
         }:
             db.execute(
                 "INSERT INTO codex_context_sessions VALUES ('00000000-0000-4000-8000-000000000011','key','owner')"
@@ -81,6 +87,8 @@ async def test_deployed_context_and_fresh_upstream_upgrade_to_single_head(tmp_pa
             SCIM_HEAD,
             OVERFLOW_WITHDRAWAL_HEAD,
             PREVIOUS_TELEMETRY_MERGE,
+            FORK_HEAD,
+            CREDIT_HEAD,
         }:
             db.execute(
                 "UPDATE dashboard_settings SET password_hash = ?, totp_secret_encrypted = ?, "
@@ -97,6 +105,8 @@ async def test_deployed_context_and_fresh_upstream_upgrade_to_single_head(tmp_pa
             SCIM_HEAD,
             OVERFLOW_WITHDRAWAL_HEAD,
             PREVIOUS_TELEMETRY_MERGE,
+            FORK_HEAD,
+            CREDIT_HEAD,
         }:
             db.execute(
                 "INSERT INTO dashboard_users "
@@ -130,6 +140,8 @@ async def test_deployed_context_and_fresh_upstream_upgrade_to_single_head(tmp_pa
             SCIM_HEAD,
             OVERFLOW_WITHDRAWAL_HEAD,
             PREVIOUS_TELEMETRY_MERGE,
+            FORK_HEAD,
+            CREDIT_HEAD,
         }:
             assert db.execute("SELECT id FROM dashboard_users WHERE username = 'admin'").fetchone() == (
                 "existing-admin",

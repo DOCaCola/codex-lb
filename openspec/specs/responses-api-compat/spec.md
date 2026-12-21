@@ -14036,3 +14036,30 @@ The HTTP Responses bridge SHALL send eligible screenshots within the final seria
 #### Scenario: New screenshot exceeds the bridge budget
 - **WHEN** an unanchored portable request exceeds the bridge budget within the ingress limit
 - **THEN** one HTTP send preserves the full history and images
+
+### Requirement: Session-anchored prefix trimming strips only recorded completed outputs
+
+When HTTP bridge or WebSocket session continuity injects `previous_response_id` and trims a verified prefix, it MUST strip only leading items matching that response's recorded completed outputs without emptying `input`, splitting `tool_search` pairs, or altering stored retry counts. It MUST NOT run heuristic `id` trimming on unmatched trailing items or suffixes without recorded outputs.
+
+#### Scenario: Recorded completed outputs trim replayed items and preserve trailing new tool calls
+
+- **WHEN** a session-anchored HTTP bridge or WebSocket follow-up matches the stored input prefix and its suffix begins with outputs completed by the anchored response followed by a new `id`-bearing tool call and output
+- **THEN** the service strips only the matching completed output items before interrupted-output injection and preserves the new tool call and matching output subject to stateless lookup ID removal
+
+#### Scenario: Unmatched synthetic assistant messages, unproven suffixes, and empty-only suffixes are preserved
+
+- **WHEN** the post-prefix suffix begins with an unmatched synthetic assistant message, reattaches through durable state without recorded in-memory completed outputs, or consists solely of completed outputs that would trim `input` to empty
+- **THEN** the service preserves the unmatched synthetic message, unproven suffix items, or non-empty input subject to stateless lookup ID removal
+
+#### Scenario: Normalized assistant content matches id-less replay without empty annotations
+
+- **WHEN** an upstream assistant message `output_text` part is recorded with `"annotations": []` and the client replays the id-less assistant message after request normalization strips empty annotations
+- **THEN** the recorded content fingerprint matches the normalized replay item and strips it as a completed output
+
+### Requirement: Completed output ownership on a replaced connection
+
+The proxy MUST discard completed-output signatures together with connection-local anchors on reconnect, including reconnects to the same account. Trimming a proven echo from an anchored request MUST preserve the complete history for a fresh replay.
+
+#### Scenario: Same account with a new connection
+- **WHEN** a session replaces its connection and the client resends a prior response's outputs
+- **THEN** the old connection's signatures cannot remove those outputs from a fresh request

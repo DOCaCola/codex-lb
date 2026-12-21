@@ -1147,6 +1147,8 @@ async def _finalize_http_bridge_reconnect(
         session.last_completed_response_id = None
         session.last_completed_input_count = 0
         session.last_completed_input_prefix_fingerprint = None
+        session.last_completed_output_items = ()
+        session.last_completed_output_response_id = None
         session.last_pending_tool_calls.clear()
         if account_changed:
             session.affinity = _persistent_http_bridge_affinity(selection_affinity or session.affinity)
