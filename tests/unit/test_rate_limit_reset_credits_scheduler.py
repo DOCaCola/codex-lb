@@ -68,6 +68,12 @@ async def _always_enabled() -> bool:
     return True
 
 
+@pytest.fixture(autouse=True)
+def _automatic_redemption_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sweep rechecks the dashboard opt-in before each redeem; these tests opt in."""
+    monkeypatch.setattr(scheduler_module, "automatic_reset_redemption_enabled", _always_enabled)
+
+
 def _make_account(
     account_id: str,
     *,
@@ -602,6 +608,52 @@ async def test_auto_redeem_reloads_account_and_skips_if_no_longer_eligible(
     snapshot = store.get(stale_account.id)
     assert snapshot is not None
     assert snapshot.available_count == 1
+
+
+@pytest.mark.asyncio
+async def test_auto_redeem_rechecks_opt_in_before_each_redeem(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.modules.rate_limit_reset_credits.redeem_coordination as redeem_coordination
+
+    store = RateLimitResetCreditsStore()
+    accounts = [_make_account("acc_first"), _make_account("acc_second")]
+    redeemed: list[str] = []
+    opted_in = True
+
+    class _FakeLockSession:
+        async def get(self, model: Any, account_id: str) -> Account | None:
+            return next(account for account in accounts if account.id == account_id)
+
+    @asynccontextmanager
+    async def _fake_background_session():
+        yield _FakeLockSession()
+
+    async def fetch_fn(access_token: str, account_id: str | None, **kwargs: Any) -> ResetCreditsResponse:
+        return _response_expiring_in(240)
+
+    async def redeem_fn(**kwargs: Any) -> None:
+        nonlocal opted_in
+        redeemed.append(kwargs["account"].id)
+        # The operator switches automatic redemption off while the sweep is still running.
+        opted_in = False
+
+    async def _opt_in() -> bool:
+        return opted_in
+
+    monkeypatch.setattr(scheduler_module, "get_background_session", _fake_background_session)
+    monkeypatch.setattr(scheduler_module, "automatic_reset_redemption_enabled", _opt_in)
+    monkeypatch.setattr(redeem_coordination, "get_pinned_redeem_credit_id", AsyncMock(return_value=None))
+
+    await refresh_reset_credits_for_accounts(
+        accounts=accounts,
+        encryptor=StubEncryptor(),
+        store=store,
+        fetch_fn=fetch_fn,
+        redeem_fn=redeem_fn,
+        auto_redeem_before_expiry=True,
+        auto_redeem_window_seconds=300,
+    )
+
+    assert redeemed == ["acc_first"]
 
 
 @pytest.mark.asyncio

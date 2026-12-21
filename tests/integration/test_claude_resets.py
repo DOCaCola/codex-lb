@@ -415,9 +415,11 @@ async def test_usage_read_summarises_banked_grants(async_client, reset_account, 
 
 
 async def test_auto_redeem_spends_an_expiring_grant_once(async_client, reset_account, monkeypatch):
+    from app.modules.claude import reset_auto
     from app.modules.claude.reset_auto import redeem_expiring_grants
 
     source, claim = reset_account
+    monkeypatch.setattr(reset_auto, "automatic_reset_redemption_enabled", AsyncMock(return_value=True))
     later, _ = expiring_usage(60)
     monkeypatch.setattr(ClaudeClient, "usage", AsyncMock(return_value=later))
     assert (await async_client.post(f"/api/claude-accounts/{source}/refresh")).status_code == 200
@@ -435,17 +437,32 @@ async def test_auto_redeem_spends_an_expiring_grant_once(async_client, reset_acc
     assert len(rows) == 1 and rows[0].grant_id == "test-grant"
 
 
-async def test_auto_redeem_follows_the_codex_setting_and_polling_toggle(async_client, monkeypatch):
+async def test_auto_redeem_spends_nothing_once_the_setting_is_off(async_client, reset_account, monkeypatch):
     from app.modules.claude import reset_auto
 
-    settings = SimpleNamespace(auto_redeem_reset_credits_before_expiry=True)
-    monkeypatch.setattr(reset_auto, "get_settings_cache", lambda: SimpleNamespace(get=AsyncMock(return_value=settings)))
-    polling = AsyncMock(return_value=True)
-    monkeypatch.setattr(reset_auto, "background_job_enabled", polling)
-    assert await reset_auto.auto_redeem_enabled()
+    source, claim = reset_account
+    soon, _ = expiring_usage(3)
+    monkeypatch.setattr(ClaudeClient, "usage", AsyncMock(return_value=soon))
+    assert (await async_client.post(f"/api/claude-accounts/{source}/refresh")).status_code == 200
+    # The scheduler saw the setting on; it was switched off before the sweep reached this grant.
+    monkeypatch.setattr(reset_auto, "automatic_reset_redemption_enabled", AsyncMock(return_value=False))
+    await reset_auto.redeem_expiring_grants([source])
+    assert claim.await_count == 0
+
+
+async def test_auto_redeem_follows_the_codex_setting_and_polling_toggle(async_client, monkeypatch):
+    import app.core.config.settings_cache as settings_cache_module
+    from app.core.config.background_jobs import automatic_reset_redemption_enabled
+
+    settings = SimpleNamespace(
+        auto_redeem_reset_credits_before_expiry=True, rate_limit_reset_credits_refresh_enabled=True
+    )
+    monkeypatch.setattr(
+        settings_cache_module, "get_settings_cache", lambda: SimpleNamespace(get=AsyncMock(return_value=settings))
+    )
+    assert await automatic_reset_redemption_enabled()
     settings.auto_redeem_reset_credits_before_expiry = False
-    assert not await reset_auto.auto_redeem_enabled()
+    assert not await automatic_reset_redemption_enabled()
     settings.auto_redeem_reset_credits_before_expiry = True
-    polling.return_value = False
-    assert not await reset_auto.auto_redeem_enabled()
-    polling.assert_awaited_with("rate_limit_reset_credits_refresh_enabled")
+    settings.rate_limit_reset_credits_refresh_enabled = False
+    assert not await automatic_reset_redemption_enabled()

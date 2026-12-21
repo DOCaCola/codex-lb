@@ -9,7 +9,9 @@ The schedulers always start their loop; each cycle reads the ``SettingsCache``
 snapshot at its entry and skips the pass while the effective value is False, so
 a dashboard change takes effect on the next tick without a restart. Nothing
 here reads the database inside a runtime lock or per-item loop: the snapshot is
-taken once per cycle, before the scheduler's lock.
+taken once per cycle, before the scheduler's lock. The one exception is
+:func:`automatic_reset_redemption_enabled`, which spending sweeps read again
+before each redemption.
 """
 
 from __future__ import annotations
@@ -57,6 +59,22 @@ async def background_job_enabled(name: str, *, startup_settings: object | None =
     from app.core.config.settings_cache import get_settings_cache
 
     return resolve_background_job_toggle(await get_settings_cache().get(), name, startup_settings=startup_settings)
+
+
+async def automatic_reset_redemption_enabled() -> bool:
+    """Whether an automatic sweep may redeem a Codex reset credit or a Claude reset grant now.
+
+    Redemption is driven by reset-credit polling, so it stops with that job too. A redeemed reset
+    cannot be undone, so each sweep asks again right before every redemption instead of trusting
+    the value it read when it started (sub2api b34b484). Every dashboard change invalidates the
+    settings cache on all replicas, so this read reflects a change made during the sweep.
+    """
+    from app.core.config.settings_cache import get_settings_cache
+
+    dashboard_settings = await get_settings_cache().get()
+    return bool(dashboard_settings.auto_redeem_reset_credits_before_expiry) and resolve_background_job_toggle(
+        dashboard_settings, "rate_limit_reset_credits_refresh_enabled"
+    )
 
 
 def auth_guardian_blocked_by_topology(settings: Settings | None = None) -> bool:

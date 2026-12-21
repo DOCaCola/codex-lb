@@ -18,7 +18,11 @@ from app.core.clients.rate_limit_reset_credits import (
     build_snapshot,
     fetch_reset_credits,
 )
-from app.core.config.background_jobs import background_job_enabled, resolve_background_job_toggle
+from app.core.config.background_jobs import (
+    automatic_reset_redemption_enabled,
+    background_job_enabled,
+    resolve_background_job_toggle,
+)
 from app.core.crypto import TokenEncryptor
 from app.core.upstream_proxy import ResolvedUpstreamRoute, UpstreamProxyRouteError
 from app.db.models import Account, AccountStatus
@@ -354,6 +358,12 @@ async def _auto_redeem_reset_credit(
                 latest_account.id,
                 latest_account.status.value,
                 bool(latest_account.chatgpt_account_id),
+            )
+            return
+        if not await automatic_reset_redemption_enabled():
+            logger.info(
+                "Skipping automatic reset credit redeem because automatic redemption was disabled account_id=%s",
+                latest_account.id,
             )
             return
         try:

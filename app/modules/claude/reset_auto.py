@@ -5,8 +5,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid5
 
-from app.core.config.background_jobs import background_job_enabled
-from app.core.config.settings_cache import get_settings_cache
+from app.core.config.background_jobs import automatic_reset_redemption_enabled
 from app.db.models import ClaudeResetOperation
 from app.db.session import get_background_session
 from app.modules.claude.credentials import ClaudeError
@@ -40,13 +39,6 @@ def automatic_operation_id(identity: str, grant: Grant) -> UUID:
     return uuid5(_OPERATION_NAMESPACE, f"{identity}:{grant.id}:{grant.ends_at.astimezone(UTC).isoformat()}")
 
 
-async def auto_redeem_enabled() -> bool:
-    """The Codex auto-redeem setting, which also stops with reset-credit polling."""
-    if not await background_job_enabled("rate_limit_reset_credits_refresh_enabled"):
-        return False
-    return bool((await get_settings_cache().get()).auto_redeem_reset_credits_before_expiry)
-
-
 async def redeem_expiring_grants(source_ids: Iterable[str]) -> None:
     for source_id in source_ids:
         async with get_background_session() as session:
@@ -68,6 +60,9 @@ async def redeem_expiring_grants(source_ids: Iterable[str]) -> None:
             settled = await session.get(ClaudeResetOperation, str(operation_id))
             if settled is not None and settled.result_json is not None:
                 continue
+            if not await automatic_reset_redemption_enabled():
+                logger.info("claude_reset_auto_redeem_stopped source_id=%s reason=disabled", source_id)
+                return
             try:
                 result = await ClaudeResets(repository).consume(
                     source_id, ConsumeGrant(grant_id=grant.id, operation_id=operation_id, confirmed=True)

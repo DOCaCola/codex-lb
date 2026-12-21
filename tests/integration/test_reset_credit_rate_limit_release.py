@@ -35,6 +35,11 @@ def _jwt(payload: dict[str, object]) -> str:
     return f"header.{encoded}.sig"
 
 
+async def _opted_in() -> bool:
+    """Automatic redemption enabled for the sweep's per-redeem recheck."""
+    return True
+
+
 async def _blocked_account(
     async_client,
     name: str,
@@ -258,6 +263,7 @@ async def test_scheduler_auto_redeem_releases_weekly_primary_account(
 
     monkeypatch.setattr("app.modules.usage.updater.fetch_usage", fetch_usage)
     monkeypatch.setattr("app.modules.usage.updater.send_usage_probe", wake)
+    monkeypatch.setattr(reset_credits_scheduler, "automatic_reset_redemption_enabled", _opted_in)
     await _patch_dashboard_redeem(monkeypatch, code="reset", windows_reset=1)
     expires_at = (datetime.now(timezone.utc) + timedelta(seconds=240)).isoformat().replace("+00:00", "Z")
 
@@ -403,6 +409,7 @@ async def test_429_recorded_during_scheduler_auto_redeem_is_not_released(async_c
         )
 
     monkeypatch.setattr(reset_credits_api, "consume_reset_credit", _consume_with_crossing_429)
+    monkeypatch.setattr(reset_credits_scheduler, "automatic_reset_redemption_enabled", _opted_in)
     async with SessionLocal() as session:
         account = await session.get(Account, account_id)
         assert account is not None
