@@ -3,7 +3,14 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from app.modules.antigravity.quota import current_buckets, family_quota, parse_summary, plan_type, window_status
+from app.modules.antigravity.quota import (
+    current_buckets,
+    family_quota,
+    parse_summary,
+    plan_type,
+    quota_weight,
+    window_status,
+)
 from app.modules.antigravity.schemas import AccountState, MetadataState, QuotaBucket, Subscription, Tier
 from app.modules.antigravity.service import _due
 
@@ -63,6 +70,8 @@ def test_plan_types() -> None:
     assert plan_type(subscription("free-tier", "free-tier")) == "free"
     assert plan_type(subscription(None, "enterprise-tier")) == "unknown"
     assert plan_type(subscription("g1-pro-tier")) == "pro"
+    assert plan_type(subscription("g1-plus-tier")) == "plus"
+    assert quota_weight("plus") is None
     assert plan_type(subscription("g1-ultra-lite-tier")) == "ultra_5x"
     assert plan_type(subscription("g1-ultra-tier")) == "ultra_20x"
 

@@ -107,6 +107,9 @@ def plan_type(subscription: Subscription | None) -> PlanType:
     tier = reported.id if reported else ""
     if tier in ("free-tier", "standard-tier", "legacy-tier"):
         return "free"
+    # Google AI Plus (sub2api #9585); Google publishes no quota size for it, so it carries no weight.
+    if tier.startswith("g1-plus"):
+        return "plus"
     if tier.startswith("g1-pro"):
         return "pro"
     if tier.startswith("g1-ultra-lite"):

@@ -12,7 +12,7 @@ Effort = Literal["low", "medium", "high"]
 EFFORTS: tuple[Effort, ...] = ("low", "medium", "high")
 QuotaFamily = Literal["gemini", "argon", "claude"]
 QuotaWindowName = Literal["five_hour", "weekly"]
-PlanType = Literal["free", "pro", "ultra_5x", "ultra_20x", "unknown"]
+PlanType = Literal["free", "plus", "pro", "ultra_5x", "ultra_20x", "unknown"]
 # Lasting account states that need the operator; verification is a short cooldown instead (OmniRoute).
 Hold = Literal["banned", "misconfigured", "location_unsupported"]
 

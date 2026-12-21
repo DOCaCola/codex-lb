@@ -37,7 +37,7 @@ export const AntigravityAccountSchema = z.object({
   holdReason: z.string().nullable(),
   holdAt: z.string().nullable(),
   expiresAt: z.string(),
-  planType: z.enum(["free", "pro", "ultra_5x", "ultra_20x", "unknown"]),
+  planType: z.enum(["free", "plus", "pro", "ultra_5x", "ultra_20x", "unknown"]),
   /** Pro-unit weight for pooled quota display; null when the plan has no known multiplier. */
   quotaWeight: z.number().int().positive().nullable(),
   state: z.object({
