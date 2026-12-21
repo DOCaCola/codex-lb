@@ -61,6 +61,34 @@ async def test_v1_chat_completions_stream(async_client, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["presence_penalty", "frequency_penalty"])
+async def test_v1_chat_completions_codex_rejects_penalties_and_drops_defaults(async_client, monkeypatch, field):
+    auth_json = _make_auth_json(f"acc_chat_{field}", f"chat-{field}@example.com")
+    files = {"auth_json": ("auth.json", json.dumps(auth_json), "application/json")}
+    assert (await async_client.post("/api/accounts/import", files=files)).status_code == 200
+    forwarded: list[dict] = []
+
+    async def fake_stream(payload, headers, access_token, account_id, base_url=None, raise_for_status=False):
+        forwarded.append(payload.to_payload())
+        yield 'data: {"type":"response.output_text.delta","delta":"hi"}\n\n'
+        yield 'data: {"type":"response.completed","response":{"id":"resp_1"}}\n\n'
+
+    monkeypatch.setattr(proxy_module, "core_stream_responses", fake_stream)
+    base = {"model": "gpt-5.2", "messages": [{"role": "user", "content": "hi"}], "stream": True}
+
+    rejected = await async_client.post("/v1/chat/completions", json={**base, field: 0.1})
+    assert rejected.status_code == 400
+    assert rejected.json()["error"]["param"] == field
+    assert forwarded == []
+
+    async with async_client.stream("POST", "/v1/chat/completions", json={**base, field: 0}) as resp:
+        assert resp.status_code == 200
+        [line async for line in resp.aiter_lines()]
+    assert len(forwarded) == 1
+    assert field not in forwarded[0]
+
+
+@pytest.mark.asyncio
 async def test_v1_chat_completions_stream_truncated_eof_emits_error_and_done(async_client, monkeypatch):
     # #given
     email = "chat-stream-truncated@example.com"

@@ -158,6 +158,10 @@ class ChatCompletionsRequest(BaseModel):
         data.pop("n", None)
         data.pop("max_tokens", None)
         data.pop("max_completion_tokens", None)
+        # Responses has no penalty controls. Each translated destination rules on them
+        # (``reject_penalties``); direct Chat sources forward the original Chat payload.
+        data.pop("presence_penalty", None)
+        data.pop("frequency_penalty", None)
         limit = self.max_completion_tokens if self.max_completion_tokens is not None else self.max_tokens
         if limit is not None:
             if limit <= 0:
@@ -206,14 +210,19 @@ class ChatCompletionsRequest(BaseModel):
             data["tool_choice"] = tool_choice
         return ResponsesRequest.model_validate(data)
 
+    def reject_penalties(self, *, provider: str) -> None:
+        """Refuse penalties a Responses destination cannot apply; zero equals the default and is accepted."""
+
+        for field in ("presence_penalty", "frequency_penalty"):
+            if getattr(self, field) not in (None, 0):
+                raise ClientPayloadError(f"{provider} Chat does not support {field}", param=field)
+
     def apply_adapter_controls(self, responses: ResponsesRequest, *, provider: str) -> None:
         """Apply Chat-only controls after routing selects a translating Responses adapter (Claude, Antigravity)."""
 
         if self.seed is not None:
             raise ClientPayloadError(f"{provider} Chat does not support seed", param="seed")
-        for field in ("presence_penalty", "frequency_penalty"):
-            if getattr(self, field) not in (None, 0):
-                raise ClientPayloadError(f"{provider} Chat does not support {field}", param=field)
+        self.reject_penalties(provider=provider)
         if self.logprobs not in (None, False):
             raise ClientPayloadError(f"{provider} Chat does not support logprobs", param="logprobs")
         if self.top_logprobs not in (None, 0):

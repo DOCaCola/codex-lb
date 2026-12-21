@@ -4896,6 +4896,13 @@ async def v1_chat_completions(
                 headers=rate_limit_headers,
             )
     if source is None:
+        # The Codex backend rejects Chat penalty controls (opencodex #9975).
+        try:
+            payload.reject_penalties(provider="Codex")
+        except ClientPayloadError as exc:
+            return _logged_error_json_response(
+                request, 400, openai_client_payload_error(exc), headers=rate_limit_headers
+            )
         apply_enforced_service_tier_model_fallback(
             responses_payload,
             service_tier_was_enforced=service_tier_was_enforced,
