@@ -416,7 +416,7 @@ def dedupe_replayed_side_effect_input_items(
 
     kept = [True] * len(input_items)
     rewritten: dict[int, JsonValue] = {}
-    first_call_id_by_key: dict[ReplayedSideEffectToolCallKey, str | None] = {}
+    call_ids_by_key: dict[ReplayedSideEffectToolCallKey, set[str | None]] = {}
     first_call_index_by_key: dict[ReplayedSideEffectToolCallKey, int] = {}
     output_index_by_call_index: dict[int, int | None] = {}
     next_output_cursor_by_call_id: dict[str, int] = {}
@@ -424,7 +424,7 @@ def dedupe_replayed_side_effect_input_items(
     removed_count = 0
     for index, item in enumerate(input_items):
         if isinstance(item, dict) and replayed_input_segment_boundary(item):
-            first_call_id_by_key.clear()
+            call_ids_by_key.clear()
             first_call_index_by_key.clear()
             last_side_effect_key = None
         key = call_keys.get(index)
@@ -433,17 +433,17 @@ def dedupe_replayed_side_effect_input_items(
             if (
                 last_side_effect_key is not None
                 and output_call_id is not None
-                and first_call_id_by_key.get(last_side_effect_key) == output_call_id
+                and output_call_id in call_ids_by_key.get(last_side_effect_key, ())
             ):
                 continue
             if isinstance(item, dict) and replayed_tool_call_segment_boundary(item):
-                _clear_legacy_replayed_side_effect_keys(first_call_id_by_key, first_call_index_by_key)
+                _clear_legacy_replayed_side_effect_keys(call_ids_by_key, first_call_index_by_key)
                 continue
             if output_call_id is not None:
-                _clear_legacy_replayed_side_effect_keys(first_call_id_by_key, first_call_index_by_key)
+                _clear_legacy_replayed_side_effect_keys(call_ids_by_key, first_call_index_by_key)
             continue
         if last_side_effect_key is not None and key != last_side_effect_key:
-            _clear_legacy_replayed_side_effect_keys(first_call_id_by_key, first_call_index_by_key)
+            _clear_legacy_replayed_side_effect_keys(call_ids_by_key, first_call_index_by_key)
         last_side_effect_key = key
         call_id = call_ids.get(index)
         output_index = (
@@ -457,16 +457,25 @@ def dedupe_replayed_side_effect_input_items(
             else None
         )
         output_index_by_call_index[index] = output_index
-        if key not in first_call_id_by_key:
-            first_call_id_by_key[key] = call_id
+        seen_call_ids = call_ids_by_key.get(key)
+        if seen_call_ids is None:
+            call_ids_by_key[key] = {call_id}
             first_call_index_by_key[key] = index
             continue
 
-        first_call_index = first_call_index_by_key.get(key)
+        first_call_index = first_call_index_by_key.pop(key, None)
+        first_call_rewritten = False
         if first_call_index is not None and output_index_by_call_index.get(first_call_index) is None:
             rewritten[first_call_index] = replayed_tool_call_without_output_as_assistant_message(
                 cast(Mapping[str, JsonValue], input_items[first_call_index])
             )
+            first_call_rewritten = True
+        if output_index is not None and call_id not in seen_call_ids:
+            # A repeat with its own ID and its own output really ran again. Keeping
+            # both native preserves which call produced which result.
+            seen_call_ids.add(call_id)
+            removed_count += first_call_rewritten
+            continue
         removed_count += 1
         kept[index] = False
         if output_index is not None:
@@ -549,13 +558,13 @@ def _replayed_side_effect_key_has_stable_identity(key: ReplayedSideEffectToolCal
 
 
 def _clear_legacy_replayed_side_effect_keys(
-    first_call_id_by_key: dict[ReplayedSideEffectToolCallKey, str | None],
+    call_ids_by_key: dict[ReplayedSideEffectToolCallKey, set[str | None]],
     first_call_index_by_key: dict[ReplayedSideEffectToolCallKey, int],
 ) -> None:
-    for key in tuple(first_call_id_by_key):
+    for key in tuple(call_ids_by_key):
         if _replayed_side_effect_key_has_stable_identity(key):
             continue
-        first_call_id_by_key.pop(key, None)
+        call_ids_by_key.pop(key, None)
         first_call_index_by_key.pop(key, None)
 
 

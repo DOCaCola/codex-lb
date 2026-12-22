@@ -29,7 +29,7 @@ def _service() -> Any:
 
 
 def _replayed_side_effect_input() -> list[JsonValue]:
-    """Two replays of one ``write_stdin`` call: the dedupe branch removes the second call."""
+    """One answered ``write_stdin`` call and an unanswered repeat: the dedupe branch removes the repeat."""
     arguments = json.dumps({"session_id": 75180, "chars": "", "yield_time_ms": 30000, "max_output_tokens": 22000})
     return [
         {"type": "function_call", "name": "write_stdin", "arguments": arguments, "call_id": "call_first"},
@@ -43,7 +43,6 @@ def _replayed_side_effect_input() -> list[JsonValue]:
             ),
             "call_id": "call_replay",
         },
-        {"type": "function_call_output", "call_id": "call_replay", "output": "Process exited with code 0"},
     ]
 
 

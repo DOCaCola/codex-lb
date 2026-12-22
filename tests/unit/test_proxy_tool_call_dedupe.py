@@ -1439,7 +1439,7 @@ def test_mark_duplicate_tool_call_downstream_event_bounds_side_effect_history():
     assert len(upstream_control.seen_tool_call_keys) == tool_call_dedupe._TOOL_CALL_DEDUPE_CACHE_LIMIT
 
 
-def test_dedupe_replayed_side_effect_input_items_removes_duplicate_call_but_preserves_outputs():
+def test_dedupe_replayed_side_effect_input_items_keeps_an_answered_repeat():
     input_items: list[JsonValue] = [
         {
             "type": "function_call",
@@ -1472,20 +1472,58 @@ def test_dedupe_replayed_side_effect_input_items_removes_duplicate_call_but_pres
 
     deduped_items, removed_count = tool_call_dedupe.dedupe_replayed_side_effect_input_items(input_items)
 
+    assert removed_count == 0
+    assert deduped_items == input_items
+
+
+def _patch_call(call_id: str) -> JsonValue:
+    return {"type": "custom_tool_call", "name": "apply_patch", "input": "*** Begin Patch", "call_id": call_id}
+
+
+def _patch_output(call_id: str) -> JsonValue:
+    return {"type": "custom_tool_call_output", "call_id": call_id, "output": f"result of {call_id}"}
+
+
+@pytest.mark.parametrize("sanitize", [False, True])
+@pytest.mark.parametrize(
+    "input_items",
+    [
+        [_patch_call("a"), _patch_output("a"), _patch_call("b"), _patch_output("b")],
+        [_patch_call("a"), _patch_call("b"), _patch_output("a"), _patch_output("b")],
+        [
+            _patch_call("a"),
+            _patch_call("b"),
+            _patch_call("c"),
+            _patch_output("c"),
+            _patch_output("a"),
+            _patch_output("b"),
+        ],
+    ],
+    ids=["sequential", "parallel", "three-out-of-order"],
+)
+def test_dedupe_replayed_side_effect_input_items_keeps_every_answered_repeat(
+    input_items: list[JsonValue], sanitize: bool
+):
+    assert tool_call_dedupe.dedupe_replayed_side_effect_input_items(input_items, sanitize_missing_outputs=sanitize) == (
+        input_items,
+        0,
+    )
+
+
+def test_dedupe_replayed_side_effect_input_items_rewrites_only_the_unanswered_original():
+    repeat: list[JsonValue] = [_patch_call("b"), _patch_output("b")]
+
+    deduped_items, removed_count = tool_call_dedupe.dedupe_replayed_side_effect_input_items([_patch_call("a"), *repeat])
+
     assert removed_count == 1
-    assert [item.get("type") for item in deduped_items if isinstance(item, dict)] == [
-        "function_call",
-        "function_call_output",
-        "reasoning",
-        "message",
-    ]
-    first_call = cast(dict[str, JsonValue], deduped_items[0])
-    first_output = cast(dict[str, JsonValue], deduped_items[1])
-    replay_output_message = cast(dict[str, JsonValue], deduped_items[-1])
-    assert first_call["call_id"] == "call_first"
-    assert first_output["output"] == "Process running with session ID 75180"
-    assert replay_output_message["role"] == "assistant"
-    assert replay_output_message["content"] == [{"type": "output_text", "text": "Process exited with code 0"}]
+    assert cast(dict[str, JsonValue], deduped_items[0])["role"] == "assistant"
+    assert deduped_items[1:] == repeat
+
+
+def test_dedupe_replayed_side_effect_input_items_removes_an_unanswered_repeat():
+    answered: list[JsonValue] = [_patch_call("a"), _patch_output("a")]
+
+    assert tool_call_dedupe.dedupe_replayed_side_effect_input_items([*answered, _patch_call("b")]) == (answered, 1)
 
 
 def test_dedupe_replayed_side_effect_input_items_keeps_distinct_write_payloads():
@@ -1746,7 +1784,7 @@ def test_dedupe_replayed_side_effect_input_items_keeps_distinct_parallel_code_mo
     assert deduped_items == input_items
 
 
-def test_dedupe_replayed_side_effect_input_items_suppresses_ordinary_parallel_replay_with_new_outer_id():
+def test_dedupe_replayed_side_effect_input_items_suppresses_unanswered_parallel_replay_with_new_outer_id():
     arguments = json.dumps(
         {
             "tool_uses": [
@@ -1774,7 +1812,6 @@ def test_dedupe_replayed_side_effect_input_items_suppresses_ordinary_parallel_re
             "arguments": arguments,
             "call_id": "call_parallel_replayed",
         },
-        {"type": "function_call_output", "call_id": "call_parallel_replayed", "output": "replayed"},
     ]
 
     deduped_items, removed_count = tool_call_dedupe.dedupe_replayed_side_effect_input_items(input_items)
@@ -1784,7 +1821,7 @@ def test_dedupe_replayed_side_effect_input_items_suppresses_ordinary_parallel_re
     assert not any(isinstance(item, dict) and item.get("call_id") == "call_parallel_replayed" for item in deduped_items)
 
 
-def test_dedupe_replayed_side_effect_input_items_scopes_mixed_parallel_by_arguments():
+def test_dedupe_replayed_side_effect_input_items_scopes_unanswered_mixed_parallel_by_arguments():
     arguments = json.dumps(
         {
             "tool_uses": [
@@ -1798,7 +1835,6 @@ def test_dedupe_replayed_side_effect_input_items_scopes_mixed_parallel_by_argume
         {"type": "function_call", "name": "multi_tool_use.parallel", "arguments": arguments, "call_id": "first"},
         {"type": "function_call_output", "call_id": "first", "output": "first"},
         {"type": "function_call", "name": "multi_tool_use.parallel", "arguments": arguments, "call_id": "second"},
-        {"type": "function_call_output", "call_id": "second", "output": "second"},
     ]
     deduped_items, removed_count = tool_call_dedupe.dedupe_replayed_side_effect_input_items(input_items)
     assert removed_count == 1

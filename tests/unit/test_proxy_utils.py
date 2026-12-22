@@ -55578,7 +55578,7 @@ async def test_files_finalize_pinned_initial_selection_does_not_fall_back(
     assert request_logs.calls[0]["account_id"] is None
 
 
-def test_prepare_response_bridge_request_state_dedupes_replayed_previous_response_tool_calls_before_serializing():
+def test_prepare_response_bridge_request_state_keeps_answered_repeats_with_their_own_call_ids():
     request_logs = _RequestLogsRecorder()
     service = proxy_service.ProxyService(_repo_factory(request_logs))
     input_items: list[JsonValue] = [
@@ -55622,12 +55622,7 @@ def test_prepare_response_bridge_request_state_dedupes_replayed_previous_respons
     upstream_payload = json.loads(text_data)
     upstream_input = upstream_payload["input"]
     assert request_state.input_item_count == 4
-    assert len(upstream_input) == 3
-    assert upstream_input[0]["call_id"] == "call_first"
-    assert upstream_input[1]["call_id"] == "call_first"
-    assert upstream_input[1]["output"] == "Process running with session ID 75180"
-    assert upstream_input[2]["role"] == "assistant"
-    assert upstream_input[2]["content"] == [{"type": "output_text", "text": "Process exited with code 0"}]
+    assert upstream_input == input_items
 
 
 def test_prepare_response_bridge_request_state_keeps_unconfirmed_missing_tool_output_history():
@@ -55701,12 +55696,10 @@ def test_prepare_response_bridge_request_state_rewrites_first_duplicate_when_onl
     upstream_payload = json.loads(text_data)
     upstream_input = upstream_payload["input"]
     assert request_state.input_item_count == 3
-    assert len(upstream_input) == 2
+    assert len(upstream_input) == 3
     assert upstream_input[0]["type"] == "message"
     assert "without matching output: exec_command" in upstream_input[0]["content"][0]["text"]
-    assert upstream_input[1]["type"] == "message"
-    assert upstream_input[1]["content"] == [{"type": "output_text", "text": "needle found"}]
-    assert "function_call" not in json.dumps(upstream_input)
+    assert upstream_input[1:] == input_items[1:]
 
 
 def test_prepare_response_bridge_request_state_keeps_repeated_first_attempt_tool_calls():
