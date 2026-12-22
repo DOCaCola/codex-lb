@@ -1986,9 +1986,10 @@ The dashboard top navigation SHALL render the total available reset-credit count
 ### Requirement: Reset actions display a single-unit expiry countdown
 
 Every "Reset" button SHALL display a small countdown label of the soonest-expiring credit's expiry, formatted with the
-countdown rule: days only from three days left, days and hours from one day, hours and minutes below one day, minutes
-below one hour, and `"now"` for durations under one minute. The label SHALL render in the destructive/red color when
-the remaining duration is strictly less than 7 days, and in the default muted color otherwise.
+countdown rule for reset credits: days only above seven days left, days and hours from seven days down to one day, hours
+and minutes below one day, minutes below one hour, and `"now"` for durations under one minute. The label SHALL render in
+the destructive/red color when the remaining duration is strictly less than 7 days, and in the default muted color
+otherwise.
 
 #### Scenario: Days format for duration at or above one day
 - **WHEN** a Reset button renders for a credit whose `expires_at` is 12 days away
@@ -1996,8 +1997,8 @@ the remaining duration is strictly less than 7 days, and in the default muted co
 - **AND** the label uses the default muted color
 
 #### Scenario: Red color under seven days
-- **WHEN** a Reset button renders for a credit whose `expires_at` is 6 days away
-- **THEN** the countdown label reads `6d`
+- **WHEN** a Reset button renders for a credit whose `expires_at` is 6 days 6 hours away
+- **THEN** the countdown label reads `6d 6h`
 - **AND** the label uses the destructive/red color
 
 #### Scenario: Hours and minutes use the smaller unit
@@ -4870,14 +4871,21 @@ their quota families. An account without a known future cycle end SHALL use only
 Every reset and expiry countdown SHALL round down and show at least one minute. It SHALL show minutes only below one
 hour, hours and minutes below one day, also when the minutes are zero, and days and hours from one day on, also when
 the hours are zero. Cooldowns, the 5-hour, weekly and API key limit windows coming back, SHALL keep days and hours
-however far away. Expiries, a subscription end or a reset credit running out, SHALL show days only from three days
-left. Elapsed durations, such as a conversation's Lasted value, are not countdowns.
+however far away. A subscription end and other expiries SHALL show days only from three days left. A reset credit or
+reset grant running out SHALL show days only above seven days left. Elapsed durations, such as a conversation's Lasted
+value, are not countdowns.
 
 #### Scenario: Three days or more
 - **WHEN** a weekly quota resets in 6 days 13 hours
 - **THEN** its countdown reads `in 6d 13h`
 - **WHEN** a subscription ends in 6 days 13 hours
 - **THEN** its countdown reads `in 6d`
+
+#### Scenario: Reset credit around seven days
+- **WHEN** a reset credit expires in exactly 7 days
+- **THEN** its countdown reads `7d 0h`
+- **WHEN** a reset credit expires in 7 days 5 hours
+- **THEN** its countdown reads `7d`
 
 #### Scenario: Between one and three days
 - **WHEN** a quota resets in 2 days 23 hours
@@ -5117,3 +5125,19 @@ The response SHALL list an automatic reset that is the account's next one among 
 
 - **WHEN** a Claude grant clears only the five-hour and Fable windows
 - **THEN** it does not change the weekly pace
+
+### Requirement: Planned marker with automatically redeemed resets
+
+Codex and Claude account responses SHALL report when automatic redemption next resets the account's weekly window, by the
+same rule as the weekly pace, and null while automatic redemption or reset-credit polling is off or no banked reset will
+be spent. The planned marker on an account's weekly bar SHALL plan from the start of the window to the earliest of the
+own, announced and automatic reset still ahead. The bar's countdown SHALL keep naming the account's own reset.
+
+#### Scenario: Automatic reset before the own reset
+- **GIVEN** an account's week began 84 hours ago and resets on its own in 84 hours
+- **WHEN** a banked reset will be redeemed automatically in 30 hours
+- **THEN** the marker stands at 26% remaining instead of 50%
+
+#### Scenario: Automatic redemption off
+- **WHEN** automatic redemption is off
+- **THEN** the response reports no automatic reset and the marker plans up to the account's own reset
