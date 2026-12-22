@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from app.core.openai.exceptions import ClientPayloadError
 from app.core.openai.reasoning import CLAUDE_REASONING_PREFIX
 from app.core.types import JsonValue
-from app.modules.claude.capabilities import account_bound_thinking
+from app.modules.claude.capabilities import account_bound_thinking, reads_thinking
 from app.modules.claude.opaque import ClaudeOpaqueState, SignedBlock
 from app.modules.claude.search import (
     assistant_history_message,
@@ -287,10 +287,12 @@ class ClaudeReplay:
                 continue
             # Anthropic accepts signed thinking from any Claude model or account and drops
             # blocks the target cannot read, so forwarding it keeps the history append-only.
-            # Only a summarizer must read completed thinking the target would drop: another
-            # model's, or an account-bound model's from another account. Converting readable
-            # thinking would rewrite the cached prefix and unbind the signed blocks after it.
-            readable = envelope.model == model and (same_account or not account_bound_thinking(model))
+            # Only a summarizer must read completed thinking the target would drop: that of a
+            # model it cannot read, or an account-bound model's from another account. Converting
+            # readable thinking would rewrite the cached prefix and unbind the signed blocks after it.
+            readable = reads_thinking(model, envelope.model) and (
+                same_account or not account_bound_thinking(envelope.model)
+            )
             copy = _presented_copy(items, block)
             if readable or block.strict or not self.readable_history:
                 if copy is not None:
@@ -394,7 +396,7 @@ def authenticate_replay(
                 )
             owner = envelope.source_id
         else:
-            # Sonnet and Haiku 5.5 thinking is readable only on its own account; it also holds the cache.
+            # Some models' thinking is readable only on its own account; it also holds the cache.
             preferred = envelope.source_id
         blocks.append(ReplayBlock(index, envelope, strict))
     return ClaudeReplay(tuple(blocks), owner, preferred, require_complete_history)

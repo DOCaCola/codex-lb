@@ -20,7 +20,12 @@ EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 # Budget-thinking models map these onto ``budget_tokens`` (see protocol).
 BUDGET_LEVELS = ("low", "medium", "high", "max")
 # Claude's API default effort is ``high`` except where listed here.
-_API_DEFAULT_EFFORT = {"claude-opus-5-5": "medium"}
+_API_DEFAULT_EFFORT = {
+    "claude-opus-5-6": "medium",
+    "claude-opus-5-5": "medium",
+    "claude-sonnet-5-6": "medium",
+    "claude-haiku-5-5": "medium",
+}
 
 
 @dataclass(frozen=True)
@@ -34,6 +39,8 @@ class ModelPolicy:
 
 
 _POLICIES = {
+    "claude-opus-5-6": ModelPolicy(adaptive_reasoning=True),
+    "claude-sonnet-5-6": ModelPolicy(adaptive_reasoning=True),
     "claude-opus-5-5": ModelPolicy(adaptive_reasoning=True),
     "claude-sonnet-5-5": ModelPolicy(adaptive_reasoning=True),
     "claude-opus-5": ModelPolicy(adaptive_reasoning=True),
@@ -67,22 +74,65 @@ _LEGACY_SYSTEM_REMINDER_MODELS = frozenset(
 # Models whose signed thinking Anthropic binds to the conversation prefix and
 # tool list it was created under (CLIProxyAPI isClaudePreservedThinkingModel, 6db7d4b).
 _PRESERVED_THINKING_MODELS = frozenset(
-    {"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1", "claude-fable-5-2"}
+    {
+        "claude-opus-5-6",
+        "claude-opus-5-5",
+        "claude-sonnet-5-6",
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5",
+        "claude-fable-5-1",
+        "claude-fable-5-2",
+    }
 )
 # These accept a block binding only with adaptive thinking; the others also with manual budgets.
-_ADAPTIVE_ONLY_BINDING_MODELS = frozenset({"claude-sonnet-5-5", "claude-haiku-5-5"})
+_ADAPTIVE_ONLY_BINDING_MODELS = frozenset(
+    {"claude-opus-5-6", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"}
+)
+# Models without an off switch for thinking: ``disabled``, ``enabled`` and ``between_tools`` are HTTP 400
+# (Anthropic's thinking guide, read 2026-12-22; OpenCodex 39e39c7e5).
+_ALWAYS_THINKING_MODELS = frozenset({"claude-opus-5-6", "claude-sonnet-5-6"})
 # Models whose signed thinking Anthropic reads only on the producing account and drops silently elsewhere;
-# thinking from every other model is readable on any account (preserved-thinking guide, read 2026-10-16).
-_ACCOUNT_BOUND_THINKING_MODELS = frozenset({"claude-sonnet-5-5", "claude-haiku-5-5"})
+# thinking from every other model is readable on any account (preserved-thinking guide, read 2026-12-22).
+_ACCOUNT_BOUND_THINKING_MODELS = frozenset(
+    {
+        "claude-fable-5-2",
+        "claude-mythos-5-2",
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5",
+    }
+)
+# Which other models read a model's signed thinking (same guide); Anthropic drops the block for every
+# model not listed here. A model always reads its own.
+_FABLE_5_2 = frozenset({"claude-fable-5-2", "claude-mythos-5-2"})
+_FABLE_5_1 = frozenset({"claude-fable-5-1", "claude-mythos-5-1"})
+_FABLE_5 = frozenset({"claude-fable-5", "claude-mythos-5"})
+_OPUS_5_5_READERS = _FABLE_5_2 | _FABLE_5_1 | {"claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6"}
+_SONNET_5_5_READERS = _FABLE_5_2 | {"claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5"}
+_THINKING_READERS = {
+    **dict.fromkeys(_FABLE_5_2, _FABLE_5_2 | {"claude-opus-5-6"}),
+    **dict.fromkeys(_FABLE_5_1, _FABLE_5_2 | _FABLE_5_1),
+    **dict.fromkeys(_FABLE_5, _FABLE_5_2 | _FABLE_5_1 | _FABLE_5),
+    "claude-opus-5-5": _OPUS_5_5_READERS,
+    "claude-opus-5": _OPUS_5_5_READERS | _FABLE_5,
+    "claude-sonnet-5-6": frozenset({"claude-opus-5-6"}),
+    "claude-sonnet-5-5": _SONNET_5_5_READERS,
+    "claude-haiku-5-5": _SONNET_5_5_READERS,
+}
+# Opus 4.8, Sonnet 5 and every earlier model: any model reads their thinking.
+_UNIVERSALLY_READ_THINKING_MODELS = _LEGACY_SYSTEM_REMINDER_MODELS | {"claude-opus-4-8", "claude-sonnet-5"}
 # Models Claude Code asks for progress updates with ``thinking.display: "updates"`` when no display
 # was chosen (CLIProxyAPI claudeModelUsesProgressDisplay, measured on Claude Code 2.1.321 in b4e7dbd).
 _PROGRESS_DISPLAY_MODELS = frozenset(
     {
+        "claude-opus-5-6",
         "claude-opus-5-5",
         "claude-fable-5-1",
         "claude-fable-5-2",
         "claude-mythos-5-1",
         "claude-sonnet-5",
+        "claude-sonnet-5-6",
         "claude-sonnet-5-5",
         "claude-haiku-5-5",
     }
@@ -90,8 +140,16 @@ _PROGRESS_DISPLAY_MODELS = frozenset(
 # Models that reject forced tool use (``tool_choice`` ``any`` or ``tool``) with HTTP 400; ``auto`` and ``none``
 # remain valid (Anthropic's Claude 5.5 migration notes; CLIProxyAPI NormalizeClaudeToolChoice, issue #7000).
 # Fable 5.1 and 5.2 reject it as well, Fable 5 accepts it (CLIProxyAPI PR #7623, live API 2026-11-17).
+# The 5.6 models reject it too (CLIProxyAPI 0a50e349).
 _UNFORCED_TOOL_CHOICE_MODELS = frozenset(
-    {"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1", "claude-fable-5-2"}
+    {
+        "claude-opus-5-6",
+        "claude-opus-5-5",
+        "claude-sonnet-5-6",
+        "claude-sonnet-5-5",
+        "claude-fable-5-1",
+        "claude-fable-5-2",
+    }
 )
 
 
@@ -167,6 +225,21 @@ def accepts_thinking_binding(model: str, thinking_type: object) -> bool:
 def account_bound_thinking(model: str) -> bool:
     """Whether this model's signed thinking is readable only on the account that produced it."""
     return _base_model(model) in _ACCOUNT_BOUND_THINKING_MODELS
+
+
+def reads_thinking(reader: str, producer: str) -> bool:
+    """Whether ``reader`` can read signed thinking that ``producer`` created, on an account that may."""
+    reader, producer = _base_model(reader), _base_model(producer)
+    return (
+        reader == producer
+        or producer in _UNIVERSALLY_READ_THINKING_MODELS
+        or reader in _THINKING_READERS.get(producer, frozenset())
+    )
+
+
+def always_thinks(model: str) -> bool:
+    """Whether thinking cannot be switched off for this model."""
+    return _base_model(model) in _ALWAYS_THINKING_MODELS
 
 
 class CatalogCapabilities(BaseModel):

@@ -13,7 +13,7 @@ from app.db.models import AntigravityClientBuild
 from app.db.session import SessionLocal
 from app.modules.antigravity import oauth
 from app.modules.antigravity.client import CloudCodeClient, LoadCodeAssist
-from app.modules.antigravity.constants import GO_SKIP_AUTO_HEADERS, SKIP_SIGNATURE
+from app.modules.antigravity.constants import GO_SKIP_AUTO_HEADERS, SKIP_SIGNATURE, OAuthClient
 from app.modules.antigravity.schemas import Credentials, UserInfo
 from tests.integration.model_source_helpers import _enable_api_key_auth
 
@@ -99,11 +99,12 @@ async def pool(async_client, monkeypatch):
         build.platform = "linux_arm64"
         await session.commit()
 
-    async def refresh(token: str) -> Credentials:
+    async def refresh(token: str, oauth_client: OAuthClient) -> Credentials:
         return Credentials(
             access_token=SecretStr(f"access-{token}"),
             refresh_token=SecretStr(token),
             expires_at=datetime.now(UTC) + timedelta(hours=1),
+            oauth_client=oauth_client,
         )
 
     async def userinfo(access_token: str) -> UserInfo:

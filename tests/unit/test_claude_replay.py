@@ -4,6 +4,7 @@ from copy import deepcopy
 import pytest
 
 from app.core.openai.exceptions import ClientPayloadError
+from app.modules.claude.capabilities import reads_thinking
 from app.modules.claude.opaque import PREFIX, OpaqueScope
 from app.modules.claude.replay import authenticate_replay
 from app.modules.model_sources.compaction import source_compaction_instruction
@@ -262,6 +263,48 @@ def test_compaction_omits_unreadable_completed_state(block):
     payload["input"][0]["encrypted_content"] = opaque.encode(scope(), block)
     replay = read(payload, opaque, model="other", require_complete_history=True)
     assert replay.project(payload, source_id="source-a", model="other")["input"] == payload["input"][1:]
+
+
+@pytest.mark.parametrize(
+    ("producer", "reader", "reads"),
+    [
+        ("claude-opus-5-5", "claude-opus-5-6", True),
+        ("claude-opus-5-5", "claude-sonnet-5-6", True),
+        ("claude-opus-5-5", "claude-sonnet-5-5", False),
+        ("claude-opus-5-6", "claude-opus-5-5", False),
+        ("claude-opus-5-6", "claude-opus-5-6-20261215", True),
+        ("claude-sonnet-5-6", "claude-opus-5-6", True),
+        ("claude-sonnet-5-5", "claude-opus-5-5", True),
+        ("claude-haiku-5-5", "claude-sonnet-5-5", True),
+        ("claude-sonnet-5-5", "claude-haiku-5-5", False),
+        ("claude-fable-5-1", "claude-opus-5-6", False),
+        ("claude-fable-5-2", "claude-opus-5-6", True),
+        ("claude-sonnet-5", "claude-haiku-5-5", True),
+        ("claude-haiku-4-5-20251001", "claude-opus-5-6", True),
+        ("claude-unknown-9", "claude-opus-5-6", False),
+    ],
+)
+def test_models_read_only_the_thinking_anthropic_lists(producer, reader, reads):
+    assert reads_thinking(reader, producer) is reads
+
+
+@pytest.mark.parametrize(
+    ("producer", "source", "signed"),
+    [
+        ("anthropic/claude-opus-5-5", "source-a", True),
+        ("anthropic/claude-opus-5-5", "source-b", True),
+        ("anthropic/claude-sonnet-5-5", "source-a", True),
+        ("anthropic/claude-sonnet-5-5", "source-b", False),
+    ],
+    ids=["same-account", "portable", "bound-same-account", "bound-other-account"],
+)
+def test_compaction_on_a_newer_model_forwards_the_thinking_it_reads(producer, source, signed):
+    opaque = codec()
+    payload = compact(history(opaque, owner=OpaqueScope("source-a", producer, "key-a")))
+    model = "anthropic/claude-opus-5-6"
+    replay = read(payload, opaque, model=model, require_complete_history=True)
+    projected = replay.project(payload, source_id=source, model=model)["input"]
+    assert projected == (payload["input"] if signed else [READABLE, *payload["input"][1:]])
 
 
 def test_compaction_reads_conflicting_completed_owners():

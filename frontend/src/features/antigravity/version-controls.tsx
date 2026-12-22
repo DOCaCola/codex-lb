@@ -19,8 +19,9 @@ export function AntigravityVersionControls({ readOnly }: { readOnly: boolean }) 
     <div className="space-y-2">
       <p className="text-xs text-muted-foreground">
         Checks the CLI update manifest at startup and every 24 hours. A build is advertised only after its
-        archive verified and its version and build changelist were read from it. Pin a verified build to hold
-        or roll back the advertised identity.
+        archive verified and its version and build changelist were read from it. One that fails verification is
+        downloaded once and then waits for review. Pin a verified build to hold or roll back the advertised
+        identity.
       </p>
       {status && (
         <p className="text-xs">

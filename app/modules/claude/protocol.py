@@ -27,6 +27,7 @@ from app.modules.claude.capabilities import (
     EFFORT_LEVELS,
     REASONING_SUMMARIES,
     ReasoningSpec,
+    always_thinks,
     rejects_forced_tool_choice,
     summary_display,
     supports_inline_tools,
@@ -800,9 +801,12 @@ def project_responses(
         assert isinstance(selected, dict)
         selected["disable_parallel_tool_use"] = True
     requested_reasoning = payload.get("reasoning")
+    requested_effort = requested_reasoning.get("effort") if isinstance(requested_reasoning, dict) else None
+    if requested_effort == "none" and always_thinks(str(payload.get("model"))):
+        # The model has no off switch; its lightest effort comes closest to the request.
+        requested_effort = "low"
     thinking = False
-    if isinstance(requested_reasoning, dict) and requested_reasoning.get("effort") not in (None, "none"):
-        requested_effort = requested_reasoning.get("effort")
+    if isinstance(requested_reasoning, dict) and requested_effort not in (None, "none"):
         if not isinstance(requested_effort, str) or requested_effort not in EFFORT_LEVELS:
             raise invalid("Unsupported Claude reasoning effort", "reasoning")
         if reasoning is None:

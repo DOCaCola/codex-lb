@@ -3,7 +3,7 @@
 Discovery wins. Maintained metadata only fills missing fields for exact known
 models (including their dated snapshots), never inferred future family members.
 Sources: authenticated Models API observed 2026-09-29 and 2026-12-16; OpenCodex 8a005dd98;
-Fable 5.2 from CLIProxyAPI 19a0a85.
+Fable 5.2 from CLIProxyAPI 19a0a85; Opus and Sonnet 5.6 from Anthropic's model docs, read 2026-12-22.
 """
 
 import re
@@ -17,6 +17,8 @@ class ModelTokenLimits(BaseModel):
 
 
 _KNOWN_LIMITS = {
+    "claude-sonnet-5-6": (1_000_000, 128_000),
+    "claude-opus-5-6": (1_000_000, 128_000),
     "claude-sonnet-5-5": (1_000_000, 128_000),
     "claude-opus-5-5": (1_000_000, 128_000),
     "claude-fable-5-1": (1_000_000, 128_000),

@@ -23,7 +23,7 @@ OVERFLOW_WITHDRAWAL_HEAD = "20260914_000000_drop_subscription_overflow_schema"
 PREVIOUS_TELEMETRY_MERGE = "20261213_000000_merge_context_and_telemetry_heads"
 FORK_HEAD = "20261220_010000_merge_upstream_codex_context_heads"
 CREDIT_HEAD = "20261219_000000_scale_api_key_credit_counters"
-CURRENT_HEAD = "20261220_020000_merge_credit_and_quota_heads"
+CURRENT_HEAD = "20261222_000000_rejected_client_releases"
 
 
 @pytest.mark.parametrize(

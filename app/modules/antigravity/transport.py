@@ -60,6 +60,8 @@ KEEPALIVE_SECONDS = 5.0
 # the first event follows OmniRoute's stream readiness budget of 80 s.
 ANTIGRAVITY_HEADER_DEADLINE_SECONDS = 180.0
 ANTIGRAVITY_FIRST_EVENT_DEADLINE_SECONDS = 80.0
+# The body ends right after the finish reason; reading that end returns the connection to the pool.
+STREAM_END_SECONDS = 2.0
 
 
 def _failure(code: str, message: str) -> ModelSourceForwardingError:
@@ -124,6 +126,14 @@ class _Upstream:
         self.stack = stack
         self.status = response.status
         return _iter_sse_events(response, source_stream_idle_seconds(), MAX_EVENT_BYTES)
+
+    async def finish(self, events: AsyncGenerator[str]) -> None:
+        """Read a finished stream to its end so its connection is reused, then close it."""
+        with contextlib.suppress(aiohttp.ClientError, StreamEventTooLargeError, TimeoutError):
+            with self.scheduler.fail_after(STREAM_END_SECONDS):
+                async for _ in events:
+                    pass
+        await self.aclose()
 
     async def aclose(self) -> None:
         stack, self.stack = self.stack, None
@@ -227,6 +237,7 @@ async def open_responses(
                             raise _failure(
                                 "model_source_stream_truncated", "Antigravity stream ended without a finish reason"
                             )
+                    await upstream.finish(events)
                     if not projection.awaiting_search:
                         return
                     context = prepared.search
@@ -241,7 +252,6 @@ async def open_responses(
                         yield encoded
                     if projection.stopped:
                         return
-                    await upstream.aclose()
                     upstream.envelope = attempt.continuation(list(projection.outputs.values()))
                     events = await upstream.open()
                     opening = None
@@ -256,7 +266,7 @@ async def open_responses(
                     )
                     held.clear()
                     discarded = projection.usage
-                    await upstream.aclose()
+                    await upstream.finish(events)
                     events = await upstream.open()
                     opening = None
                     projection = prepared.projection(attempt.opaque)

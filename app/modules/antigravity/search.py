@@ -20,6 +20,7 @@ from app.core.openai.exceptions import ClientPayloadError
 from app.core.types import JsonValue
 from app.modules.antigravity.classify import classify
 from app.modules.antigravity.client import CloudCodeClient
+from app.modules.antigravity.constants import OAuthClient
 from app.modules.antigravity.errors import AntigravityError, MetadataHTTPError
 from app.modules.antigravity.failures import record_rejection
 from app.modules.antigravity.version import ClientIdentity
@@ -130,6 +131,7 @@ class SearchContext:
     model: str
     project_id: str
     access_token: str
+    oauth_client: OAuthClient
     identity: ClientIdentity
     policy: SearchPolicy
     source_id: str
@@ -248,7 +250,7 @@ async def run_search(context: SearchContext, call: SearchCall, *, allowed: bool)
         message = f"web search limit of {context.policy.max_uses} searches reached for this response"
         return SearchOutcome(call, failure(created, created, message), False)
     try:
-        data = await CloudCodeClient(context.identity).call(
+        data = await CloudCodeClient(context.identity, context.oauth_client).call(
             "generateContent", context.access_token, search_envelope(context, call)
         )
         output = summary(call.query, data, created, datetime.now(UTC))

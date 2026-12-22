@@ -11,7 +11,13 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from app.core.clients.http import lease_model_source_session, read_capped
 from app.core.types import JsonValue
-from app.modules.antigravity.constants import API_VERSION, CLOUD_CODE_BASE_URL, GO_SKIP_AUTO_HEADERS
+from app.modules.antigravity.constants import (
+    API_VERSION,
+    CLOUD_CODE_BASE_URL,
+    GO_SKIP_AUTO_HEADERS,
+    OAUTH_CLIENTS,
+    OAuthClient,
+)
 from app.modules.antigravity.errors import AntigravityError, MetadataHTTPError
 from app.modules.antigravity.version import ClientIdentity
 
@@ -20,13 +26,14 @@ ONBOARD_ATTEMPTS = 5
 ONBOARD_INTERVAL_SECONDS = 2.0
 
 
-def native_headers(access_token: str, identity: ClientIdentity) -> dict[str, str]:
+def native_headers(access_token: str, identity: ClientIdentity, oauth_client: OAuthClient) -> dict[str, str]:
     """Exactly the CLI's Cloud Code headers; aiohttp adds Host and the body framing."""
     return {
         "User-Agent": identity.user_agent,
         "Authorization": f"Bearer {access_token}",
         "Content-Type": "application/json",
         "Accept-Encoding": "gzip",
+        **dict(OAUTH_CLIENTS[oauth_client].api_headers),
     }
 
 
@@ -90,8 +97,10 @@ class OnboardOperation(BaseModel):
 
 
 class CloudCodeClient:
-    def __init__(self, identity: ClientIdentity) -> None:
+    def __init__(self, identity: ClientIdentity, oauth_client: OAuthClient) -> None:
         self.identity = identity
+        # The client that issued the access tokens this instance is called with.
+        self.oauth_client: OAuthClient = oauth_client
 
     async def call(self, method: str, access_token: str, body: dict[str, JsonValue]) -> dict[str, JsonValue]:
         try:
@@ -99,7 +108,7 @@ class CloudCodeClient:
                 async with session.post(
                     method_url(method),
                     data=json.dumps(body, separators=(",", ":")).encode(),
-                    headers=native_headers(access_token, self.identity),
+                    headers=native_headers(access_token, self.identity, self.oauth_client),
                     skip_auto_headers=GO_SKIP_AUTO_HEADERS,
                     timeout=aiohttp.ClientTimeout(total=30, connect=10),
                     allow_redirects=False,

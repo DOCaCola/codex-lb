@@ -6,6 +6,9 @@ User-Agent needs. The changelist is stamped into the CLI binary
 version: a rebuilt archive may keep its version string. A new build is therefore
 downloaded, checksum-verified and scanned before it is used, and a version is never
 sent without the changelist of the same build.
+
+An archive is over 100 MB. One whose contents were rejected is never downloaded again,
+and an interrupted download is repeated only at the next daily check.
 """
 
 from __future__ import annotations
@@ -35,11 +38,16 @@ from app.modules.shared.schemas import DashboardModel
 logger = logging.getLogger(__name__)
 
 CHECK_INTERVAL = timedelta(hours=24)
+# For the small manifest, and for a platform that cannot serve until its first build is verified.
 RETRY_INTERVAL = timedelta(minutes=30)
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 VERSION_PATTERN = re.compile(r"^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$")
 STAMP_PATTERN = re.compile(rb"changelist ([0-9]{6,12}) with baseline [0-9]{6,12}")
 ARCHIVE_HOST = "storage.googleapis.com"
+
+
+class RejectedBuild(AntigravityError):
+    """The published contents of an archive cannot be verified, so checking them again cannot succeed."""
 
 
 class Manifest(BaseModel):
@@ -98,20 +106,22 @@ def build_id_from_url(url: str) -> str | None:
 def extract_changelist(archive_path: str) -> str:
     """Scan every regular file in the archive for the build stamp; all stamps must agree."""
     found: set[str] = set()
-    with tarfile.open(archive_path, mode="r|gz") as archive:
-        for member in archive:
-            if not member.isfile():
-                continue
-            handle = archive.extractfile(member)
-            if handle is None:
-                continue
-            tail = b""
-            while chunk := handle.read(1024 * 1024):
-                window = tail + chunk
-                found.update(match.group(1).decode() for match in STAMP_PATTERN.finditer(window))
-                tail = window[-96:]
+    try:
+        with tarfile.open(archive_path, mode="r|gz") as archive:
+            for member in archive:
+                if not member.isfile():
+                    continue
+                handle = archive.extractfile(member)
+                assert handle is not None
+                tail = b""
+                while chunk := handle.read(1024 * 1024):
+                    window = tail + chunk
+                    found.update(match.group(1).decode() for match in STAMP_PATTERN.finditer(window))
+                    tail = window[-96:]
+    except tarfile.TarError as exc:
+        raise RejectedBuild("CLI archive is unreadable") from exc
     if len(found) != 1:
-        raise AntigravityError(
+        raise RejectedBuild(
             "CLI archive has no build changelist stamp" if not found else "CLI archive has conflicting changelists"
         )
     return found.pop()
@@ -188,7 +198,14 @@ class AntigravityVersionService:
                 raise AntigravityError("Unknown Antigravity CLI platform")
             platform = payload.platform
             # Builds are per platform; a pin or current build of another platform cannot apply.
-            values.update(platform=platform, current_sha512=None, pinned_sha512=None, last_checked_at=None)
+            values.update(
+                platform=platform,
+                current_sha512=None,
+                pinned_sha512=None,
+                last_checked_at=None,
+                retry_at=None,
+                error=None,
+            )
         if payload.clear_pin:
             values["pinned_sha512"] = None
         elif payload.pinned_sha512 is not None:
@@ -212,13 +229,41 @@ class AntigravityVersionService:
             if state.last_checked_at is not None and now - state.last_checked_at < CHECK_INTERVAL:
                 return
         platform = state.platform
+        rejected_sha512 = state.rejected_sha512
+        retry_interval = RETRY_INTERVAL
+        # A concurrent platform change wins: only this platform's state is updated.
+        own_state = update(AntigravityVersionState).where(
+            AntigravityVersionState.id == 1, AntigravityVersionState.platform == platform
+        )
         try:
             manifest = await _fetch_manifest(platform)
             if not VERSION_PATTERN.fullmatch(manifest.version):
                 raise AntigravityError("CLI manifest returned an invalid version")
+            if manifest.sha512 == rejected_sha512:
+                # Its rejection and the reported error stand until another build is published.
+                await self.session.execute(own_state.values(last_checked_at=now, retry_at=None))
+                await self.session.commit()
+                return
             build = await self.session.get(AntigravityClientBuild, manifest.sha512)
             if build is None:
-                changelist = await _verified_changelist(manifest)
+                if await self._builds(platform):
+                    retry_interval = CHECK_INTERVAL
+                try:
+                    changelist = await _verified_changelist(manifest)
+                except RejectedBuild as exc:
+                    logger.warning(
+                        "antigravity_build_rejected platform=%s version=%s error=%s", platform, manifest.version, exc
+                    )
+                    await self.session.execute(
+                        own_state.values(
+                            rejected_sha512=manifest.sha512,
+                            last_checked_at=now,
+                            retry_at=None,
+                            error=f"CLI {manifest.version} needs review: {exc}; keeping the last verified build",
+                        )
+                    )
+                    await self.session.commit()
+                    return
                 build = AntigravityClientBuild(
                     sha512=manifest.sha512,
                     platform=platform,
@@ -238,22 +283,23 @@ class AntigravityVersionService:
                 )
             elif build.platform != platform:
                 raise AntigravityError("CLI manifest archive belongs to another platform")
-            # A concurrent platform change wins: only this platform's state is updated.
             await self.session.execute(
-                update(AntigravityVersionState)
-                .where(AntigravityVersionState.id == 1, AntigravityVersionState.platform == platform)
-                .values(current_sha512=build.sha512, last_checked_at=now, retry_at=None, error=None)
+                own_state.values(
+                    current_sha512=build.sha512,
+                    rejected_sha512=None,
+                    last_checked_at=now,
+                    retry_at=None,
+                    error=None,
+                )
             )
-        except (aiohttp.ClientError, TimeoutError, ValueError, OSError, tarfile.TarError) as exc:
+        except (aiohttp.ClientError, TimeoutError, ValueError, OSError) as exc:
             await self.session.rollback()
             message = (
                 str(exc) if isinstance(exc, AntigravityError) else f"CLI version check failed: {type(exc).__name__}"
             )
             logger.warning("antigravity_version_check_failed platform=%s error=%s", platform, message)
             await self.session.execute(
-                update(AntigravityVersionState)
-                .where(AntigravityVersionState.id == 1)
-                .values(error=message + "; keeping the last verified build", retry_at=now + RETRY_INTERVAL)
+                own_state.values(error=message + "; keeping the last verified build", retry_at=now + retry_interval)
             )
         await self.session.commit()
 
@@ -297,7 +343,7 @@ async def _verified_changelist(manifest: Manifest) -> str:
                 async for chunk in response.content.iter_chunked(1024 * 1024):
                     size += len(chunk)
                     if size > MAX_ARCHIVE_BYTES:
-                        raise AntigravityError("CLI archive exceeded its size limit")
+                        raise RejectedBuild("CLI archive exceeded its size limit")
                     digest.update(chunk)
                     archive.write(chunk)
         archive.flush()

@@ -24,6 +24,7 @@ from app.db.session import detach_session_objects, get_background_session
 from app.modules.antigravity.auth import AntigravityAuth
 from app.modules.antigravity.catalog import wire_model
 from app.modules.antigravity.client import native_headers
+from app.modules.antigravity.constants import OAuthClient
 from app.modules.antigravity.errors import AntigravityError
 from app.modules.antigravity.opaque import AntigravityOpaqueState, ThoughtScope
 from app.modules.antigravity.protocol import project_responses
@@ -59,6 +60,7 @@ class PreparedAntigravityRequest:
     project_id: str
     credential_generation: int
     access_token: str = field(repr=False)
+    oauth_client: OAuthClient
     identity: ClientIdentity
     envelope: dict[str, JsonValue]
     scope: ThoughtScope
@@ -76,7 +78,7 @@ class PreparedAntigravityRequest:
 
     @property
     def headers(self) -> dict[str, str]:
-        return native_headers(self.access_token, self.identity)
+        return native_headers(self.access_token, self.identity, self.oauth_client)
 
     def projection(self, opaque: AntigravityOpaqueState) -> GeminiProjection:
         return GeminiProjection(self.model, self.scope, self.tools, opaque, self.show_summary)
@@ -273,6 +275,7 @@ async def prepare_responses(
             model=state.search_model,
             project_id=snapshot.project_id,
             access_token=snapshot.access_token,
+            oauth_client=snapshot.credentials.oauth_client,
             identity=identity,
             policy=projection.search,
             source_id=source.id,
@@ -292,6 +295,7 @@ async def prepare_responses(
             project_id=snapshot.project_id,
             credential_generation=snapshot.generation,
             access_token=snapshot.access_token,
+            oauth_client=snapshot.credentials.oauth_client,
             identity=identity,
             envelope=body,
             scope=scope,

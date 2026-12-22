@@ -51,9 +51,10 @@ export function ClaudeVersionControls({ readOnly }: { readOnly: boolean }) {
     <div className="space-y-2">
       <p className="text-xs text-muted-foreground">
         Checks stable releases at startup and every 24 hours. A release is
-        advertised only after its published build was verified and its SDK and
-        runtime versions were read from it. Pin a verified build to hold or roll
-        back the advertised identity.
+        advertised only after its published build was verified, including its SDK
+        and runtime versions. One that fails verification is downloaded once and
+        then waits for review. Pin a verified build to hold or roll back the
+        advertised identity.
       </p>
       {status && (
         <p className="text-xs">

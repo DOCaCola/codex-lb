@@ -123,8 +123,9 @@ class AntigravityService:
             raise ModelSourceNotFoundError("Antigravity account not found")
         return row
 
-    async def _client(self) -> CloudCodeClient:
-        return CloudCodeClient(await AntigravityVersionService(self.repository.session).snapshot())
+    async def _client(self, credentials: Credentials) -> CloudCodeClient:
+        identity = await AntigravityVersionService(self.repository.session).snapshot()
+        return CloudCodeClient(identity, credentials.oauth_client)
 
     async def list_accounts(self, lookbacks: RecentLookbacks) -> list[AntigravityAccountResponse]:
         return await self._responses(await self.repository.list_accounts(), lookbacks)
@@ -186,17 +187,19 @@ class AntigravityService:
 
     async def import_account(self, payload: AntigravityImport) -> AntigravityAccountResponse:
         # Only the refresh token is trusted; it must refresh before anything is stored.
-        credentials = await oauth.refresh(oauth.imported_refresh_token(payload.credentials))
+        grant = oauth.imported_grant(payload.credentials)
+        credentials = await oauth.refresh(grant.refresh_token, grant.oauth_client)
         return await self._create(payload.name, credentials)
 
     async def reconnect(self, source_id: str, payload: AntigravityReconnect) -> AntigravityAccountResponse:
         await self._get(source_id)
-        credentials = await oauth.refresh(oauth.imported_refresh_token(payload.credentials))
+        grant = oauth.imported_grant(payload.credentials)
+        credentials = await oauth.refresh(grant.refresh_token, grant.oauth_client)
         return await self._replace(source_id, credentials)
 
     async def _bootstrap(self, credentials: Credentials) -> tuple[str, LoadCodeAssist]:
         """loadCodeAssist and, for a new Google account, onboarding to its managed project."""
-        client = await self._client()
+        client = await self._client(credentials)
         token = credentials.access_token.get_secret_value()
         try:
             load = await client.load_code_assist(token)
@@ -345,7 +348,7 @@ class AntigravityService:
         if not due or row.hold == "banned" or row.credential_status != "ready":
             return await self.response(source_id)
         snapshot = await self.auth.snapshot(source_id)
-        client = await self._client()
+        client = await self._client(snapshot.credentials)
         generation = snapshot.generation
         project = snapshot.project_id
         for endpoint in due:

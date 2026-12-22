@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 from app.db.models import AccountRoutingPolicy
+from app.modules.antigravity.constants import OAuthClient
 from app.modules.shared.schemas import DashboardModel
 
 Effort = Literal["low", "medium", "high"]
@@ -22,6 +23,8 @@ class Credentials(BaseModel):
     access_token: SecretStr = Field(min_length=1)
     refresh_token: SecretStr = Field(min_length=1)
     expires_at: datetime
+    # The client that issued the grant; credentials stored before the unified client are consumer grants.
+    oauth_client: OAuthClient = "consumer"
 
     @field_validator("expires_at")
     @classmethod

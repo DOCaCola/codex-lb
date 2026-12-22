@@ -570,36 +570,38 @@ def project_responses(
     choice = payload.get("tool_choice", "auto")
     if isinstance(choice, dict) and choice.get("type") in ("auto", "none", "required") and len(choice) == 1:
         choice = choice["type"]
-    if choice != "none":
-        config: dict[str, JsonValue] | None = None
-        if choice == "required":
-            if not declarations:
-                raise invalid("Tool choice requires a declared tool", "tool_choice")
-            config = {"functionCallingConfig": {"mode": "ANY"}}
-        elif isinstance(choice, dict) and choice.get("type") == "web_search":
-            if policy is None:
-                raise invalid("Web search is not offered for this Antigravity request", "tool_choice")
-            config = {"functionCallingConfig": {"mode": "ANY", "allowedFunctionNames": [SEARCH_TOOL_NAME]}}
-        elif isinstance(choice, dict) and choice.get("type") in ("function", "custom"):
-            identity = next(
-                (
-                    identity
-                    for identity in tools.by_wire.values()
-                    if identity.name == choice.get("name") and identity.namespace == choice.get("namespace")
-                ),
-                None,
-            )
-            if identity is None:
-                raise invalid("Unknown tool choice", "tool_choice")
-            config = {"functionCallingConfig": {"mode": "ANY", "allowedFunctionNames": [tools.wire_name(identity)]}}
-        elif choice != "auto":
-            raise invalid("Unsupported tool choice", "tool_choice")
-        if declarations:
-            request["tools"] = [{"functionDeclarations": declarations}]
-            if config is not None:
-                request["toolConfig"] = config
-            if payload.get("parallel_tool_calls") is False:
-                raise invalid("Antigravity cannot guarantee serial tool calls", "parallel_tool_calls")
+    calling: dict[str, JsonValue] | None = None
+    if choice == "none":
+        # The declarations stay: Gemini caches the prompt from its first byte, tools included.
+        calling = {"mode": "NONE"}
+    elif choice == "required":
+        if not declarations:
+            raise invalid("Tool choice requires a declared tool", "tool_choice")
+        calling = {"mode": "ANY"}
+    elif isinstance(choice, dict) and choice.get("type") == "web_search":
+        if policy is None:
+            raise invalid("Web search is not offered for this Antigravity request", "tool_choice")
+        calling = {"mode": "ANY", "allowedFunctionNames": [SEARCH_TOOL_NAME]}
+    elif isinstance(choice, dict) and choice.get("type") in ("function", "custom"):
+        identity = next(
+            (
+                identity
+                for identity in tools.by_wire.values()
+                if identity.name == choice.get("name") and identity.namespace == choice.get("namespace")
+            ),
+            None,
+        )
+        if identity is None:
+            raise invalid("Unknown tool choice", "tool_choice")
+        calling = {"mode": "ANY", "allowedFunctionNames": [tools.wire_name(identity)]}
+    elif choice != "auto":
+        raise invalid("Unsupported tool choice", "tool_choice")
+    if declarations:
+        request["tools"] = [{"functionDeclarations": declarations}]
+        if calling is not None:
+            request["toolConfig"] = {"functionCallingConfig": calling}
+        if payload.get("parallel_tool_calls") is False and choice != "none":
+            raise invalid("Antigravity cannot guarantee serial tool calls", "parallel_tool_calls")
     limit = payload.get("max_output_tokens", max_output_tokens)
     if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0 or limit > max_output_tokens:
         raise invalid("Requested output limit exceeds the Antigravity model capability", "max_output_tokens")

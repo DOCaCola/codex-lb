@@ -61,7 +61,7 @@ async def split_upstream(unused_tcp_port, monkeypatch) -> AsyncIterator[dict[str
 
 @pytest.mark.asyncio
 async def test_metadata_reply_split_across_reads_is_read_whole(split_upstream) -> None:
-    data = await client.CloudCodeClient(IDENTITY).available_models("token", "project-1")
+    data = await client.CloudCodeClient(IDENTITY, "consumer").available_models("token", "project-1")
     assert data == json.loads(CATALOG)
 
 
@@ -69,12 +69,12 @@ async def test_metadata_reply_split_across_reads_is_read_whole(split_upstream) -
 async def test_metadata_reply_over_the_cap_is_rejected(split_upstream, monkeypatch) -> None:
     monkeypatch.setattr(client, "MAX_METADATA_BYTES", len(CATALOG) - 1)
     with pytest.raises(AntigravityError, match="exceeded the size limit"):
-        await client.CloudCodeClient(IDENTITY).available_models("token", "project-1")
+        await client.CloudCodeClient(IDENTITY, "consumer").available_models("token", "project-1")
 
 
 @pytest.mark.asyncio
 async def test_token_reply_split_across_reads_is_read_whole(split_upstream) -> None:
-    credentials = await oauth.refresh("refresh")
+    credentials = await oauth.refresh("refresh", "consumer")
     assert credentials.access_token.get_secret_value() == "access"
 
 

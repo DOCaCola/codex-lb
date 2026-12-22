@@ -57,6 +57,7 @@ CONTEXT = SearchContext(
     project_id="project-1",
     access_token="token",
     identity=ClientIdentity("1.4.10", "123", "darwin_arm64"),
+    oauth_client="consumer",
     policy=SearchPolicy(),
     source_id="src-1",
     credential_generation=1,

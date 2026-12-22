@@ -87,6 +87,9 @@ def test_discovery_limits_override_registry_without_persisted_client_budgets():
 def test_missing_fields_use_only_exact_maintained_models():
     known = CatalogModel(id="claude-haiku-4-5-20251001", display_name="Haiku", max_tokens=32000)
     assert known.max_input_tokens == 200000 and known.max_tokens == 32000
+    for model in ("claude-opus-5-6", "claude-sonnet-5-6-20261215"):
+        latest = CatalogModel(id=model, display_name=model)
+        assert latest.max_input_tokens == 1_000_000 and latest.max_tokens == 128_000
     unknown = CatalogModel(id="claude-opus-5-99", display_name="Unknown", max_input_tokens=1000000)
     assert unknown.token_limits is None
     state = AccountState(catalog=[unknown], selections=[ModelSelection(model=unknown.id)])
@@ -130,6 +133,9 @@ FULL = ("low", "medium", "high", "xhigh", "max")
     "model_id,capabilities,levels,default",
     [
         ("claude-opus-5-5", _caps(FULL, adaptive=True, budget=False), list(FULL), "medium"),
+        ("claude-opus-5-6", _caps(FULL, adaptive=True, budget=False), list(FULL), "medium"),
+        ("claude-sonnet-5-6", _caps(FULL, adaptive=True, budget=False), list(FULL), "medium"),
+        ("claude-haiku-5-5", _caps(FULL, adaptive=True, budget=False), list(FULL), "medium"),
         ("claude-sonnet-5-5", _caps(FULL, adaptive=True, budget=False), list(FULL), "high"),
         (
             "claude-opus-4-6",

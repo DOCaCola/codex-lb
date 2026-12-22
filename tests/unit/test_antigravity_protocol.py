@@ -210,8 +210,16 @@ def test_tool_choice_projection() -> None:
     assert required.request["toolConfig"] == {"functionCallingConfig": {"mode": "ANY"}}
     named = _project({"input": "x", "tools": [SHELL], "tool_choice": {"type": "function", "name": "shell"}})
     assert named.request["toolConfig"] == {"functionCallingConfig": {"mode": "ANY", "allowedFunctionNames": ["shell"]}}
-    none = _project({"input": "x", "tools": [SHELL], "tool_choice": "none"})
-    assert "tools" not in none.request
+
+
+def test_forbidden_tool_calls_keep_the_cached_declarations() -> None:
+    auto = _project({"input": "x", "tools": [SHELL]})
+    none = _project({"input": "x", "tools": [SHELL], "tool_choice": "none", "parallel_tool_calls": False})
+    assert none.request["tools"] == auto.request["tools"]
+    assert none.request["toolConfig"] == {"functionCallingConfig": {"mode": "NONE"}}
+    toolless = _project({"input": "x", "tool_choice": "none"})
+    assert "tools" not in toolless.request
+    assert "toolConfig" not in toolless.request
 
 
 def test_namespaced_tools_get_reversible_wire_names() -> None:

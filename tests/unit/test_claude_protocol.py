@@ -308,6 +308,8 @@ def test_forced_tool_choice_with_thinking_is_accepted_where_dispatch_unforces_it
         ),
         ("claude-fable-5", {"type": "tool", "name": "lookup"}, False, {"type": "tool", "name": "lookup"}),
         ("claude-opus-5-5", {"type": "none"}, False, {"type": "none"}),
+        ("claude-opus-5-6", {"type": "any"}, True, {"type": "auto"}),
+        ("claude-sonnet-5-6", {"type": "tool", "name": "lookup"}, True, {"type": "auto"}),
         ("claude-haiku-5-5", {"type": "any"}, False, {"type": "any"}),
         ("claude-opus-5", {"type": "tool", "name": "lookup"}, False, {"type": "tool", "name": "lookup"}),
     ],
@@ -1721,6 +1723,8 @@ def _thinking(model, reasoning):
     [
         "anthropic/claude-opus-5-5",
         "anthropic/claude-opus-5-5-20260901",
+        "anthropic/claude-opus-5-6",
+        "anthropic/claude-sonnet-5-6",
         "anthropic/claude-fable-5-1",
         "anthropic/claude-fable-5-2",
         "anthropic/claude-mythos-5-1",
@@ -1749,6 +1753,14 @@ def test_progress_display_models_ask_for_updates_without_a_caller_display(model)
 )
 def test_progress_display_is_not_added_otherwise(model, reasoning, thinking):
     assert _thinking(model, reasoning) == thinking
+
+
+@pytest.mark.parametrize("model", ["anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6-20261215"])
+def test_disabled_reasoning_becomes_the_lightest_effort_where_thinking_cannot_be_switched_off(model):
+    payload = request(model=model, reasoning={"effort": "none"})
+    body = project_responses(payload, max_output_tokens=64000, reasoning=ADAPTIVE).body
+    assert at(body, "thinking", "type") == "adaptive"
+    assert at(body, "output_config", "effort") == "low"
 
 
 @pytest.mark.parametrize(

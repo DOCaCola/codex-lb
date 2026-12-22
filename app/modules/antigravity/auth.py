@@ -65,7 +65,7 @@ class AntigravityAuth:
             )
         generation = row.generation
         try:
-            updated = await oauth.refresh(credentials.refresh_token.get_secret_value())
+            updated = await oauth.refresh(credentials.refresh_token.get_secret_value(), credentials.oauth_client)
         except TokenRejected as exc:
             await self.repository.update_account(
                 source_id,

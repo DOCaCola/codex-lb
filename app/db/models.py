@@ -2359,6 +2359,8 @@ class ClaudeVersionState(Base):
     # The newest verified release (a claude_client_builds version); it advances only after verification.
     discovered_version: Mapped[str] = mapped_column(String, nullable=False)
     pinned_version: Mapped[str | None] = mapped_column(String, nullable=True)
+    # The newest release if its package could not be verified; it is not downloaded again.
+    rejected_version: Mapped[str | None] = mapped_column(String, nullable=True)
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_changed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     retry_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -2497,6 +2499,8 @@ class AntigravityVersionState(Base):
     platform: Mapped[str] = mapped_column(String, nullable=False)
     current_sha512: Mapped[str | None] = mapped_column(String, nullable=True)
     pinned_sha512: Mapped[str | None] = mapped_column(String, nullable=True)
+    # The published archive if it could not be verified; it is not downloaded again.
+    rejected_sha512: Mapped[str | None] = mapped_column(String, nullable=True)
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     retry_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     error: Mapped[str | None] = mapped_column(String, nullable=True)
