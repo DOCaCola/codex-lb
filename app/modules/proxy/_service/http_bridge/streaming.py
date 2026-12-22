@@ -563,6 +563,7 @@ class _VerifiedDurableFullResend:
             replay_projection = project_responses_input_for_account_neutral_fresh_replay(
                 input_items,
                 stored_count=stored_count,
+                strip_encrypted_client_tool_calls=True,
                 # Classification only, mirroring classify_durable_full_resend:
                 # inline Responses-Lite developer IDs must remain visible until
                 # the exact-manifest check rejects response-owned messages.
@@ -2022,6 +2023,7 @@ class _HTTPBridgeStreamingMixin:
             replay_projection = project_responses_input_for_account_neutral_fresh_replay(
                 raw_input_items,
                 stored_count=stored_count,
+                strip_encrypted_client_tool_calls=True,
                 # Classification only: inline Responses-Lite developer IDs
                 # must remain visible until the exact-manifest check rejects
                 # response-owned messages. Cross-account replay uses the
@@ -2049,6 +2051,7 @@ class _HTTPBridgeStreamingMixin:
             replay_projection = project_responses_input_for_account_neutral_fresh_replay(
                 cast(list[JsonValue], payload.input),
                 stored_count=durable_full_resend_anchor_count,
+                strip_encrypted_client_tool_calls=True,
             )
             if replay_projection is not None:
                 durable_full_resend_fresh_payload = _http_bridge_payload_without_previous_response_id(
@@ -2665,6 +2668,7 @@ class _HTTPBridgeStreamingMixin:
                 eligibility_projection = project_responses_input_for_account_neutral_fresh_replay(
                     cast(list[JsonValue], payload.input),
                     stored_count=durable_full_resend_anchor_count,
+                    strip_encrypted_client_tool_calls=True,
                     preserve_developer_message_ids=True,
                 )
                 if eligibility_projection is None or durable_lookup is None:
@@ -2705,6 +2709,7 @@ class _HTTPBridgeStreamingMixin:
                 replay_projection = project_responses_input_for_account_neutral_fresh_replay(
                     cast(list[JsonValue], payload.input),
                     stored_count=durable_full_resend_anchor_count,
+                    strip_encrypted_client_tool_calls=True,
                 )
                 if replay_projection is None:
                     return "account_scoped_input"
@@ -2905,30 +2910,7 @@ class _HTTPBridgeStreamingMixin:
             return True
 
         async def retire_dead_client_anchor(exc: ProxyResponseError) -> ProxyResponseError | None:
-            """Tell the client its anchor is gone instead of asking it to retry forever.
-
-            ``retire_unavailable_continuity_owner`` handles the anchor the proxy
-            injected: it can drop that anchor itself and rebind. A
-            client-supplied ``previous_response_id`` is different — it names
-            upstream state that lived on the unavailable account, and when the
-            body also carries account-scoped state there is no replacement that
-            can serve this turn. Today that returns 502 "retry later", which is
-            untrue for an owner that is not coming back, and production shows
-            clients answering it with a retry burst (nine in five seconds on one
-            thread) that can never succeed.
-
-            So retire the owner and report the anchor as explicitly rejected,
-            reusing ``bridge_previous_response_not_found`` — the code this
-            module already uses for a proven-dead anchor that will not be
-            retried. The bare ``previous_response_not_found`` is deliberately
-            masked into a retryable ``stream_incomplete`` by the API layer,
-            because an anonymous stale anchor is usually the proxy's own
-            bookkeeping and must not be blamed on the client; this rejection is
-            attributable to the anchor the client itself sent, which is exactly
-            the case that code exists for. Its message tells the client to
-            resend the history or start fresh, and an anchor-free resend is
-            what the retirement above lets bind to a healthy account.
-            """
+            """Retire a dead client anchor when the request lacks a verified owner-bound resend."""
             nonlocal owner_retirement_attempted
 
             if owner_retirement_attempted:
@@ -2943,6 +2925,10 @@ class _HTTPBridgeStreamingMixin:
             if anchor_lookup is None or retiring_account_id is None:
                 return None
             if anchor_lookup.account_id != retiring_account_id:
+                return None
+            if classify_account_neutral_replay_rejection() == "account_scoped_input":
+                # This verified resend can only continue on its original owner.
+                # Keep the anchor usable when that account becomes available.
                 return None
             owner_retirement_attempted = True
             # Same horizon rule as the proxy-injected path: an owner returning
@@ -2975,6 +2961,18 @@ class _HTTPBridgeStreamingMixin:
             if rejection is None:
                 return True
             record_account_neutral_replay_rejection(rejection)
+            anchor_lookup = durable_lookup or durable_model_transition_lookup
+            if (
+                rejection == "account_scoped_input"
+                and anchor_lookup is not None
+                and anchor_lookup.account_id is not None
+                and anchor_lookup.account_id == request_state.preferred_account_id
+            ):
+                exc.payload["error"]["message"] = (
+                    "The previous response owner is unavailable and this turn cannot be moved. "
+                    "Wait for the owner to become available (for example, after a quota reset), "
+                    "or start a new thread by forking the conversation."
+                )
             return False
 
         def switch_to_account_neutral_replay(

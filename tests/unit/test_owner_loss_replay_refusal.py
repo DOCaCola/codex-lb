@@ -42,6 +42,9 @@ def _request_state(request_body: dict[str, JsonValue]) -> _WebSocketRequestState
     [
         (_body(), None),
         (_body(previous_response_id="resp_1"), "previous_response_id"),
+        (_body(stream_options={"reasoning_summary_delivery": "sequential_cutoff"}), None),
+        (_body(stream_options={"include_obfuscation": False}), None),
+        (_body(stream_options={"resume_from": "resp_1"}), "stream_options"),
         (_body({"type": "configuration_update"}), "input_type:configuration_update"),
         (
             _body({**_USER, "internal_chat_message_metadata_passthrough": {"turn_id": "t", "create_time": 1}}),

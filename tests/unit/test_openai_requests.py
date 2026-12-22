@@ -105,6 +105,7 @@ def test_known_unsupported_upstream_fields_are_stripped():
         "instructions": "hi",
         "input": [],
         "metadata": {"client": "cursor"},
+        "max_tool_calls": 3,
         "prompt_cache_retention": "4h",
         "safety_identifier": "safe_123",
         "temperature": 0.2,
@@ -117,6 +118,7 @@ def test_known_unsupported_upstream_fields_are_stripped():
 
     dumped = request.to_payload()
     assert "metadata" not in dumped
+    assert "max_tool_calls" not in dumped
     assert "prompt_cache_retention" not in dumped
     assert "safety_identifier" not in dumped
     assert "temperature" not in dumped

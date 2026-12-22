@@ -918,6 +918,8 @@ class ResponsesCompactRequest(BaseModel):
 
 
 _UNSUPPORTED_UPSTREAM_FIELDS = {
+    # The backend rejects it with HTTP 400 (sub2api #9622); model sources still receive it.
+    "max_tool_calls",
     "metadata",
     "prompt_cache_retention",
     "safety_identifier",
