@@ -38,3 +38,36 @@ def is_external_task_input(item: dict[str, JsonValue]) -> bool:
         else:
             return False
     return meaningful
+
+
+def _task_input_as_user_message(item: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    output = item["output"]
+    if isinstance(output, str):
+        content: list[JsonValue] = [{"type": "input_text", "text": output}]
+    else:
+        assert isinstance(output, list)
+        content = [
+            {"type": "input_text", "text": part["text"]}
+            if isinstance(part, dict) and part["type"] in ("text", "output_text")
+            else part
+            for part in output
+        ]
+    return {"type": "message", "role": "user", "content": content}
+
+
+def lower_external_task_inputs(payload: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """Return ``payload`` with every scheduled run or thread handoff as the user message it stands for.
+
+    Codex sends these as a tool output without a call, which only the ChatGPT backend accepts
+    (OmniRoute #23741). Recognition needs the item ID, so this runs before IDs are stripped.
+    """
+    items = payload.get("input")
+    if not isinstance(items, list):
+        return payload
+    return {
+        **payload,
+        "input": [
+            _task_input_as_user_message(item) if isinstance(item, dict) and is_external_task_input(item) else item
+            for item in items
+        ],
+    }

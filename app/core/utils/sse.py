@@ -354,6 +354,32 @@ def _extract_sse_data_lines(event_block: str) -> list[str] | None:
     return data_lines
 
 
+_SSE_FIELD_NAMES = frozenset({"", "data", "event", "id", "retry"})
+
+
+def frame_bare_json_error(event_block: str) -> str:
+    """Frame a JSON error object that a provider wrote into its stream without a ``data:`` field.
+
+    SSE ignores such lines, which would drop the only explanation of the failure
+    (OmniRoute #23772). Any other block is returned unchanged.
+    """
+    if not event_block.lstrip().startswith("{") or extract_sse_data(event_block) is not None:
+        return event_block
+    lines = [line for line in split_sse_lines(event_block) if parse_sse_field(line)[0] not in _SSE_FIELD_NAMES]
+    try:
+        payload = json.loads("\n".join(lines))
+    except json.JSONDecodeError:
+        return event_block
+    if not is_json_dict(payload):
+        return event_block
+    error = payload.get("error")
+    if isinstance(error, str) and error.strip():
+        error = {"message": error}
+    if not is_json_dict(error) or not error:
+        return event_block
+    return format_sse_event({**payload, "type": "error", "error": error})
+
+
 def parse_sse_field(line: str) -> tuple[str, str]:
     """Split an SSE field at the first colon and skip its optional space."""
     if ":" not in line:

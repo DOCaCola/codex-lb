@@ -1346,8 +1346,8 @@ _RELAYED_COMPLETED = (
 async def test_settlement_stream_cancel_after_a_relayed_typeless_error_record_releases_not_estimates(
     recorder: _Recorder,
 ) -> None:
-    """Native mode relays a source's typeless ``{"error": {...}}`` record verbatim; the public wrapper classifies it as
-    the ``error`` terminal, so a client that tears down on it received a failure: released, never the estimate."""
+    """A typeless ``{"error": {...}}`` record that reaches the settlement stream unframed is classified as the
+    ``error`` terminal, so a client that tears down on it received a failure: released, never the estimate."""
 
     owner = _owner(recorder, reservation=_reservation(limited=True))
     holder = SourceUsageHolder(first_content_seen=True, first_output_item_seen=True, delta_chars=400)

@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass
 
 from app.core.openai.exceptions import ClientPayloadError
+from app.core.openai.external_task_input import is_external_task_input
 from app.core.openai.reasoning import CLAUDE_REASONING_PREFIX
 from app.core.types import JsonValue
 from app.modules.claude.capabilities import account_bound_thinking, reads_thinking
@@ -17,7 +18,6 @@ from app.modules.claude.search import (
     openai_search_text,
     search_replay,
 )
-from app.modules.claude.task_input import is_external_task_input
 from app.modules.model_sources.compaction import source_compaction_history
 
 logger = logging.getLogger(__name__)

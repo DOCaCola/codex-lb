@@ -23,6 +23,7 @@ from app.core.openai.additional_tools import (
     collect_responses_tools,
 )
 from app.core.openai.exceptions import ClientPayloadError
+from app.core.openai.external_task_input import is_external_task_input
 from app.core.types import JsonValue
 from app.core.utils.request_id import get_request_id
 from app.modules.antigravity.constants import SKIP_SIGNATURE
@@ -39,7 +40,6 @@ from app.modules.antigravity.tool_names import GoogleToolNames
 from app.modules.antigravity.tool_schema import ReferenceCopyBudget, compile_tool_schema
 from app.modules.claude.code_mode import code_mode_contract
 from app.modules.claude.protocol import _custom_tool_input_schema as custom_tool_input_schema
-from app.modules.claude.task_input import is_external_task_input
 from app.modules.claude.tool_names import ToolIdentity
 
 logger = logging.getLogger(__name__)

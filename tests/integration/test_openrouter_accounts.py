@@ -297,6 +297,78 @@ async def test_websocket_parameter_rejection_is_terminal(async_client, provider,
                 await asyncio.gather(task, return_exceptions=True)
 
 
+async def test_websocket_turn_ends_with_the_providers_mid_stream_error(async_client, provider):
+    """Codex waits for its idle timeout on an ``error`` event it does not recognize, so the turn must fail."""
+    bodies = []
+
+    async def upstream(request):
+        bodies.append(await request.json())
+        return web.Response(
+            body=b'data: {"type":"response.created","response":{"id":"resp_1"}}\n\n'
+            b'{"error":{"code":502,"message":"Provider overloaded"}}\n\n',
+            content_type="text/event-stream",
+        )
+
+    async with stub_source_upstreams() as start:
+        url = await start(upstream)
+        created = await async_client.post("/api/openrouter-accounts", json={"name": "WS", "apiKey": "secret-test"})
+        account_id = created.json()["id"]
+        await async_client.patch(
+            f"/api/openrouter-accounts/{account_id}", json={"selections": [{"model": "vendor/test"}]}
+        )
+        async with SessionLocal() as session:
+            source = await session.get(ModelSource, account_id)
+            source.base_url = url
+            await session.commit()
+        incoming, outgoing = asyncio.Queue(), asyncio.Queue()
+        path = "/backend-api/codex/responses"
+        scope = {
+            "type": "websocket",
+            "asgi": {"version": "3.0"},
+            "scheme": "ws",
+            "path": path,
+            "raw_path": path.encode(),
+            "query_string": b"",
+            "root_path": "",
+            "headers": [(b"user-agent", b"codex_cli_rs/0.179.0"), (b"originator", b"codex_cli_rs")],
+            "client": ("127.0.0.1", 12345),
+            "server": ("testserver", 80),
+            "subprotocols": [],
+        }
+        task = asyncio.create_task(async_client._transport.app(scope, incoming.get, outgoing.put))
+        try:
+            await incoming.put({"type": "websocket.connect"})
+            assert (await asyncio.wait_for(outgoing.get(), 5))["type"] == "websocket.accept"
+            task_input = {
+                "type": "function_call_output",
+                "id": "fc_task",
+                "name": "create_thread",
+                "namespace": "codex",
+                "output": "Delegated task",
+            }
+            await incoming.put(
+                {
+                    "type": "websocket.receive",
+                    "text": json.dumps(
+                        {"type": "response.create", "model": "openrouter/vendor/test", "input": [task_input]}
+                    ),
+                }
+            )
+            event = {"type": ""}
+            while event["type"] not in ("error", "response.failed", "response.completed"):
+                message = await asyncio.wait_for(outgoing.get(), 5)
+                assert message["type"] == "websocket.send", message
+                event = json.loads(message["text"])
+            assert event["type"] == "response.failed"
+            assert event["response"]["error"]["message"] == "Provider overloaded"
+            assert bodies[0]["input"] == [
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Delegated task"}]}
+            ]
+        finally:
+            await incoming.put({"type": "websocket.disconnect", "code": 1000})
+            await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 5)
+
+
 async def test_account_lifecycle_selection_and_disappearance(async_client, provider):
     created = await async_client.post("/api/openrouter-accounts", json={"name": "Native", "apiKey": "secret-test"})
     assert created.status_code == 200, created.text

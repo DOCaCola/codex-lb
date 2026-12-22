@@ -31,7 +31,7 @@ from app.core.utils.shared_future import (
     _await_cleanup_deferring_cancellation as _shared_await_cleanup_deferring_cancellation,
 )
 from app.core.utils.shared_future import _await_task_deferring_cancellation
-from app.core.utils.sse import extract_sse_data
+from app.core.utils.sse import extract_sse_data, frame_bare_json_error
 from app.db.models import ModelSource
 from app.modules.model_sources.pooled_accounts import BILLING_EXHAUSTION_CODES, POOLED_KINDS
 from app.modules.openrouter.phase import assign_phases, project_phases
@@ -1762,6 +1762,8 @@ class SourceStreamUsageParser:
         # lines (legal SSE) must still set the holder observations the branch's
         # billing and continuity decisions key on (I11), not parse only the
         # first line into a ``ValueError`` and observe nothing.
+        if self._response_shape == "responses":
+            frame = frame_bare_json_error(frame)
         data = extract_sse_data(frame, include_done=True)
         if data is None:
             return

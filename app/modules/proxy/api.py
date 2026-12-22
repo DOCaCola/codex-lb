@@ -172,6 +172,7 @@ from app.core.openai.compaction import (
 )
 from app.core.openai.compaction_routes import compaction_routes_for
 from app.core.openai.exceptions import ClientPayloadError
+from app.core.openai.external_task_input import lower_external_task_inputs
 from app.core.openai.hidden_models import get_hidden_models_cache
 from app.core.openai.model_display_names import get_model_display_names_cache, named_by_slug, named_models
 from app.core.openai.model_redirects import (
@@ -253,6 +254,7 @@ from app.core.utils.sse import (
     CODEX_KEEPALIVE_FRAME,
     SSE_KEEPALIVE_FRAME,
     format_sse_event,
+    frame_bare_json_error,
     inject_sse_keepalives,
     parse_sse_data_json,
 )
@@ -6908,6 +6910,8 @@ def _shape_source_responses_payload(
             | (_ANTIGRAVITY_TOOL_TYPES if source.kind == "antigravity" else frozenset()),
         )
     if source.kind not in _TRANSLATING_ADAPTER_KINDS:
+        if source.kind in _STATELESS_ADAPTER_KINDS:
+            source_payload = lower_external_task_inputs(source_payload)
         # Claude item IDs link local authenticated search replay, not OpenAI
         # store lookups. Its adapter never forwards these IDs to Anthropic.
         source_payload = strip_unstored_lookup_item_ids(source_payload)
@@ -7634,6 +7638,7 @@ async def _iter_source_sse_event_blocks(
 
     Framing is ``SseEventFramer``'s, the same the source usage parser applies
     to these bytes, bounded by ``MAX_SSE_EVENT_BYTES`` unless overridden.
+    A bare JSON error is framed as an event, as the usage parser reads it.
     """
     framer = SseEventFramer(max_event_bytes if max_event_bytes is not None else MAX_SSE_EVENT_BYTES)
     iterator: AsyncIterator[bytes | str | memoryview[int]] | None = None
@@ -7649,10 +7654,10 @@ async def _iter_source_sse_event_blocks(
             else:
                 raw = chunk
             for event in framer.feed(raw):
-                yield event.decode("utf-8", errors="replace")
+                yield frame_bare_json_error(event.decode("utf-8", errors="replace"))
         tail = framer.finish()
         if tail is not None:
-            yield tail.decode("utf-8", errors="replace")
+            yield frame_bare_json_error(tail.decode("utf-8", errors="replace"))
     finally:
         try:
             if iterator is not None:
@@ -7688,6 +7693,24 @@ async def _withhold_source_rate_limit_event(_payload: dict[str, JsonValue]) -> d
     return None
 
 
+async def _source_errors_as_failures(stream: AsyncIterator[str]) -> AsyncIterator[str]:
+    """Give native Codex a source's stream error as ``response.failed``.
+
+    The Codex client ignores a stream ``error`` event whose code it does not recognize and skips a typeless
+    one, so over WebSocket the turn would wait for its idle timeout without ever showing the reason.
+    """
+    try:
+        async for event_block in stream:
+            if '"error"' in event_block:
+                payload = _parse_sse_payload(event_block)
+                if payload is not None and classify_event_type(payload) == "error":
+                    yield format_sse_event(_public_response_failed_payload_from_error(payload))
+                    continue
+            yield event_block
+    finally:
+        await _close_responses_stream_best_effort(stream, action="source error projection")
+
+
 def _source_keepalive_frame(*, enforce_openai_sdk_contract: bool, native_codex_heartbeat: bool) -> str:
     """Native Codex clients get the typed ``codex.keepalive`` event (their idle timer ignores SSE comments)."""
 
@@ -7720,8 +7743,11 @@ async def _wrap_source_responses_public_stream(
     use_codex_keepalive = keepalive_frame == CODEX_KEEPALIVE_FRAME
     settings = with_dashboard_overrides(get_settings())
     event_blocks = _iter_source_sse_event_blocks(stream)
+    source_events = _replace_rate_limit_events(event_blocks, _withhold_source_rate_limit_event)
+    if not enforce_openai_sdk_contract:
+        source_events = _source_errors_as_failures(source_events)
     normalized = _normalize_public_responses_stream(
-        _replace_rate_limit_events(event_blocks, _withhold_source_rate_limit_event),
+        source_events,
         enforce_openai_sdk_contract=enforce_openai_sdk_contract,
         forward_unparseable_data=True,
         preserve_native_failure_lifecycle=preserve_native_failure_lifecycle,

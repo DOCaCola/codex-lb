@@ -20,6 +20,7 @@ from app.core.openai.additional_tools import (
     split_responses_tools,
 )
 from app.core.openai.exceptions import ClientPayloadError
+from app.core.openai.external_task_input import is_external_task_input, task_metadata_complete
 from app.core.openai.tool_argument_encryption import declares_encrypted_arguments
 from app.core.types import JsonValue
 from app.core.utils.request_id import get_request_id
@@ -35,7 +36,6 @@ from app.modules.claude.capabilities import (
 )
 from app.modules.claude.code_mode import CODE_MODE_EXEC, code_mode_contract
 from app.modules.claude.search import deferred_search, search_replay, search_tool
-from app.modules.claude.task_input import is_external_task_input, task_metadata_complete
 from app.modules.claude.tool_names import ClaudeToolNames, ToolIdentity
 from app.modules.claude.tool_schema import adapt_tool_schema
 

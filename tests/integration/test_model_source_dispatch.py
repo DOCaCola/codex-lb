@@ -1310,8 +1310,8 @@ async def test_typeless_error_record_is_a_failure_terminal_for_the_settlement(as
 async def test_native_client_tearing_down_on_a_typeless_error_record_is_an_error_not_a_cancel(
     async_client, source_upstream
 ) -> None:
-    """Native Codex receives the typeless ``{"error": {...}}`` record verbatim and tears the stream down on it while
-    the source still holds the connection: the client received a failure, so the attempt is
+    """Native Codex receives the typeless ``{"error": {...}}`` record as ``response.failed`` and tears the stream down
+    on it while the source still holds the connection: the client received a failure, so the attempt is
     an ``error`` row with the source's code and released -- never a ``cancelled`` row settled at the estimate."""
 
     await _enable_api_key_auth(async_client)
