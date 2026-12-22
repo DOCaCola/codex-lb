@@ -390,9 +390,8 @@ async def test_external_image_url_scheme_match_is_case_insensitive(async_client,
 async def test_inline_image_inside_a_tool_output_does_not_pin_http(async_client, promotion_transport):
     # The counterpart that makes the clause above narrow rather than a
     # reinstatement of the old blanket pin: an inline image nested just as
-    # deeply is carried by the websocket unchanged, so it must not pin. With
-    # the inline-image bridge switch off (this fork's default) the request
-    # takes the raw path, whose transport stays unpinned.
+    # deeply is carried by the websocket unchanged, so the request rides the
+    # bridge like any other promoted history.
     upstreams, raw_calls, _ = promotion_transport
     history = _promotion_history()
     history[-1] = {
@@ -402,8 +401,8 @@ async def test_inline_image_inside_a_tool_output_does_not_pin_http(async_client,
     }
     response = await async_client.post("/v1/responses", json={"model": "gpt-5.4", "input": history})
     assert response.status_code == 200, response.text
-    assert not upstreams
-    assert raw_calls[-1]["upstream_transport"] == "auto"
+    assert len(upstreams) == 1
+    assert not raw_calls
 
 
 @pytest.mark.asyncio

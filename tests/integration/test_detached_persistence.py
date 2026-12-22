@@ -94,7 +94,7 @@ async def test_stream_close_does_not_wait_for_request_log_persistence(raw_client
     ("status", "input_tokens", "output_tokens", "expected_status", "expected_value"),
     [
         ("cancelled", 4, 6, "finalized", 10),
-        ("error", 4, 6, "finalized", 10),
+        ("error", 4, 6, "failed", 10),
         ("error", None, None, "released", 0),
     ],
 )
