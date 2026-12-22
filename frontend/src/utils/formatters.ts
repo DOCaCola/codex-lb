@@ -403,15 +403,21 @@ export function formatExpiresIn(iso: string): string | null {
 
 /**
  * What a countdown counts down to. A cooldown is a quota or limit window coming back (5-hour, weekly, API key
- * limits); an expiry is something running out (a subscription, a reset credit), where hours stop mattering early.
+ * limits); an expiry is something running out (a subscription, an API key), where hours stop mattering early; a
+ * reset credit runs out too, but is worth timing within its last week.
  */
-export type CountdownKind = "cooldown" | "expiry";
+export type CountdownKind = "cooldown" | "expiry" | "resetCredit";
 
-const EXPIRY_DAYS_ONLY_FROM = 3;
+/** The first minute count shown in days alone: three days for an expiry, more than seven days for a reset credit. */
+const DAYS_ONLY_FROM_MINUTES: Record<CountdownKind, number> = {
+  cooldown: Infinity,
+  expiry: 3 * 1440,
+  resetCredit: 7 * 1440 + 1,
+};
 
 /**
  * Countdown units, rounded down and at least one minute: minutes alone below one hour, hours and minutes below one
- * day (also "7h 0m"), days and hours from one day on (also "6d 0h"); expiries show days alone from three days on.
+ * day (also "7h 0m"), days and hours from one day on (also "6d 0h"), days alone from the kind's limit on.
  */
 function formatTwoUnits(ms: number, prefix: "formatters.relative" | "formatters.duration", kind: CountdownKind): string {
   const totalMinutes = Math.max(1, Math.floor(ms / 60_000));
@@ -423,7 +429,7 @@ function formatTwoUnits(ms: number, prefix: "formatters.relative" | "formatters.
   }
   const totalHours = Math.floor(totalMinutes / 60);
   const days = Math.floor(totalHours / 24);
-  return kind === "expiry" && days >= EXPIRY_DAYS_ONLY_FROM
+  return totalMinutes >= DAYS_ONLY_FROM_MINUTES[kind]
     ? t(prefix + ".days", { count: days })
     : t(prefix + ".daysHours", { days, hours: totalHours % 24 });
 }
@@ -484,13 +490,13 @@ export type TimeRemaining = {
   expiringSoon: boolean;
 };
 
-/** Two-unit time left until an expiry, flagged when it is less than a week away. */
+/** Time left until a reset credit expires, flagged when it is less than a week away. */
 export function formatTimeRemaining(expiresAtIso: string): TimeRemaining {
   const ms = new Date(expiresAtIso).getTime() - Date.now();
   if (ms < 60_000) {
     return { label: t("formatters.now"), expiringSoon: true };
   }
-  return { label: formatDuration(ms, "expiry"), expiringSoon: ms < EXPIRING_SOON_THRESHOLD_MS };
+  return { label: formatDuration(ms, "resetCredit"), expiringSoon: ms < EXPIRING_SOON_THRESHOLD_MS };
 }
 
 export function formatAccessTokenLabel(auth: AccountAuthStatus | null | undefined): string {

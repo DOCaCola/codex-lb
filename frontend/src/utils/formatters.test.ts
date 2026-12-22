@@ -183,12 +183,16 @@ it("formats elapsed latency values", () => {
   });
 
   it("formats two-unit reset-credit countdowns", () => {
-    expect(formatTimeRemaining("2026-01-08T00:00:00.000Z")).toEqual({
+    expect(formatTimeRemaining("2026-01-08T05:00:00.000Z")).toEqual({
       label: "7d",
       expiringSoon: false,
     });
+    expect(formatTimeRemaining("2026-01-08T00:00:00.000Z")).toEqual({
+      label: "7d 0h",
+      expiringSoon: false,
+    });
     expect(formatTimeRemaining("2026-01-07T06:30:00.000Z")).toEqual({
-      label: "6d",
+      label: "6d 6h",
       expiringSoon: true,
     });
     expect(formatTimeRemaining("2026-01-01T01:12:00.000Z")).toEqual({
