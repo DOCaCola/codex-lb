@@ -746,7 +746,9 @@ async def test_quota_planner_warm_now_claims_planned_decision_before_probe(monke
         seen_statuses: list[str] = []
 
         async def fake_send(self, *, account, model, request_id, route_trace=None):
-            del self, account, model, request_id
+            del self, account, model
+            # The upstream request carries the plain decision ID, not the local log ID.
+            assert request_id == decision.id
             async with SessionLocal() as observe_session:
                 status = await observe_session.scalar(
                     select(QuotaPlannerDecision.status).where(QuotaPlannerDecision.id == decision.id)

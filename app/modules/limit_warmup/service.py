@@ -33,7 +33,6 @@ logger = logging.getLogger(__name__)
 
 LIMIT_WARMUP_SOURCE = "limit_warmup"
 LIMIT_WARMUP_REQUEST_KIND = "warmup"
-LIMIT_WARMUP_HEADER = "x-codex-lb-limit-warmup"
 _DEFAULT_WARMUP_INSTRUCTIONS = "Reply with OK only."
 _TERMINAL_ERROR_EVENTS = {"response.failed", "response.incomplete", "error"}
 _QUOTA_ERROR_CODES = {"insufficient_quota", "quota_exceeded", "rate_limit_exceeded", *UPSTREAM_USAGE_LIMIT_CODES}
@@ -172,7 +171,7 @@ class StreamingLimitWarmupSender:
         self._auth_lock = asyncio.Lock()
 
     async def send(self, account: Account, *, model: str, prompt: str) -> LimitWarmupSendResult:
-        request_id = f"limit-warmup-{uuid.uuid4().hex}"
+        request_id = str(uuid.uuid4())
         started = time.monotonic()
         try:
             async with self._auth_lock:
@@ -230,11 +229,7 @@ class StreamingLimitWarmupSender:
                 "max_output_tokens": 4,
             }
         )
-        headers = {
-            "x-request-id": request_id,
-            LIMIT_WARMUP_HEADER: "1",
-            "user-agent": "codex-lb-limit-warmup",
-        }
+        headers = {"x-request-id": request_id}
         usage: ResponseUsage | None = None
         route_trace = UpstreamProxyRouteTrace()
         with override_stream_timeouts(

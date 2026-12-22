@@ -276,7 +276,8 @@ class QuotaWarmupService:
                 usage = await self._send_warmup_probe(
                     account=account,
                     model=resolved_model,
-                    request_id=request_id,
+                    # The upstream sees the plain decision ID; the prefixed one is for local logs.
+                    request_id=decision.id,
                     route_trace=route_trace,
                 )
             if reservation_id is not None:
@@ -625,7 +626,7 @@ class QuotaWarmupService:
                 "generate": False,
             }
         )
-        headers = {"x-request-id": request_id, "user-agent": "codex-lb-quota-planner"}
+        headers = {"x-request-id": request_id}
         access_token = self._encryptor.decrypt(account.access_token_encrypted)
         upstream_account_id = account.chatgpt_account_id
         usage = WarmupUsage(input_tokens=0, output_tokens=0, cached_input_tokens=0, reasoning_tokens=None)

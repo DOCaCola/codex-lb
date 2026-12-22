@@ -34,8 +34,6 @@ from app.modules.accounts.auth_manager import AuthManager
 from app.modules.accounts.repository import AccountsRepository
 from app.modules.cache_isolation_probe.prefix import PROBE_INSTRUCTIONS, PROBE_QUESTION
 
-CACHE_PROBE_HEADER = "x-codex-lb-cache-isolation-probe"
-CACHE_PROBE_USER_AGENT = "codex-lb-cache-isolation-probe"
 #: The probe measures input caching; every output token is pure waste.
 CACHE_PROBE_MAX_OUTPUT_TOKENS = 16
 
@@ -92,7 +90,7 @@ class CacheProbeSender:
 
     async def send(self, account_id: str, *, model: str, prefix: str) -> ProbeSendResult:
         started = time.monotonic()
-        request_id = f"cache-probe-{uuid.uuid4().hex}"
+        request_id = str(uuid.uuid4())
 
         try:
             account = await self._refreshed_account(account_id)
@@ -141,11 +139,7 @@ class CacheProbeSender:
                 "text": {"verbosity": "low"},
             }
         )
-        headers = {
-            "x-request-id": request_id,
-            CACHE_PROBE_HEADER: "1",
-            "user-agent": CACHE_PROBE_USER_AGENT,
-        }
+        headers = {"x-request-id": request_id}
 
         usage: ResponseUsage | None = None
         try:
