@@ -14098,3 +14098,41 @@ The proxy MUST discard completed-output signatures together with connection-loca
 #### Scenario: Same account with a new connection
 - **WHEN** a session replaces its connection and the client resends a prior response's outputs
 - **THEN** the old connection's signatures cannot remove those outputs from a fresh request
+
+### Requirement: Rejected requests are reported as client errors
+
+When a failure before any output is answered with an HTTP error and its code rejects the request itself, such as
+`context_length_exceeded` or `invalid_prompt`, the status SHALL be 400 even when the error carries no type or HTTP
+status. This applies to Responses, Chat Completions, Messages and compaction. Authentication, quota and availability
+codes SHALL keep their own statuses, and a masked `previous_response_not_found` SHALL stay HTTP 502.
+
+#### Scenario: Rejection without an error type
+
+- **WHEN** the upstream answers a non-streaming request with `response.failed`, code `invalid_prompt` and no error type
+- **THEN** the client receives HTTP 400 with that error code
+
+#### Scenario: Upstream failure without an error type
+
+- **WHEN** the upstream answers a non-streaming request with `response.failed`, code `server_error` and no error type
+- **THEN** the client receives HTTP 502
+
+### Requirement: Stream delivery options do not bind a request to an account
+The account-neutral replay check SHALL accept `stream_options` that contain only `include_obfuscation` and
+`reasoning_summary_delivery` with string, boolean or null values. Any other option SHALL keep the request
+account-bound with refusal reason `stream_options`.
+
+#### Scenario: Streaming client moves accounts
+- **WHEN** a complete resend carries `stream_options.reasoning_summary_delivery` and its owner account is unavailable
+- **THEN** the options do not prevent another account from serving it
+
+#### Scenario: Unknown option
+- **WHEN** a resend carries another stream option
+- **THEN** it stays on its owner account
+
+### Requirement: Tool call limits stay off the Codex backend
+Requests to the Codex backend SHALL omit `max_tool_calls`, which the backend rejects with HTTP 400. Model sources SHALL
+receive the client's value.
+
+#### Scenario: Client limits its tool calls
+- **WHEN** a Responses request with `max_tool_calls` is served by a Codex account
+- **THEN** the upstream request omits the field

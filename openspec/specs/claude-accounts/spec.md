@@ -306,7 +306,9 @@ Claude SHALL support Responses over downstream HTTP and WebSocket while using HT
 - **THEN** it fails explicitly and requires portable context rather than guessing its origin from affinity
 
 ### Requirement: Advertised version following
-The service SHALL asynchronously follow the canonical stable Claude Code release at startup when stale and every 24 hours, sharing state across workers. A newer release SHALL be adopted only after its published native build was downloaded, matched to the registry's integrity hash and scanned for its Stainless SDK and runtime versions; requests SHALL send the CLI, SDK and runtime versions of one verified build. The build MUST NOT be executed. The service MUST preserve the last verified version on discovery or verification failure, distinguish last checked from last changed, support manual pin/rollback to a verified build, and use one immutable identity snapshot per request. It MUST NOT fabricate private billing fingerprints.
+The service SHALL asynchronously follow the canonical stable Claude Code release at startup when stale and every 24 hours, sharing state across workers. A newer release SHALL be adopted only after its published native build was downloaded, matched to the registry's integrity hash and scanned: the runtime version is read from its Node.js release URL, and the last verified Stainless SDK version MUST occur in it as a whole constant. Requests SHALL send the CLI, SDK and runtime versions of one verified build. The build MUST NOT be executed. The service MUST preserve the last verified version on discovery or verification failure, distinguish last checked from last changed, support manual pin/rollback to a verified build, and use one immutable identity snapshot per request. A reviewed baseline newer than the last discovered build SHALL take precedence.
+
+A release whose published contents fail verification SHALL be remembered as rejected and MUST NOT be downloaded again; its error SHALL remain visible until another release is published or a reviewed baseline covers it. A download that fails before its contents were checked SHALL be repeated only at the next daily check. Failed release-feed and package-metadata reads MAY be retried after 15 minutes. The service MUST NOT fabricate private billing fingerprints.
 
 #### Scenario: Unchanged version check
 - **WHEN** discovery succeeds with the current version
@@ -314,8 +316,15 @@ The service SHALL asynchronously follow the canonical stable Claude Code release
 
 #### Scenario: New release verification
 - **WHEN** discovery returns a newer release
-- **THEN** it is advertised only after its build yielded one SDK and one runtime version, which are sent with it
-- **AND** a failed verification keeps the last verified build and retries later
+- **THEN** it is advertised only after its build confirmed the SDK version and yielded one runtime version, which are sent with it
+
+#### Scenario: Release that cannot be verified
+- **WHEN** a downloaded release has no unambiguous runtime version or lacks the verified SDK version
+- **THEN** the last verified build stays active, the dashboard names the release that needs review, and later checks do not download it again
+
+#### Scenario: Interrupted download
+- **WHEN** a release download fails before its contents were checked
+- **THEN** it is attempted again 24 hours later
 
 ### Requirement: Unified account controls
 Claude SHALL appear alongside existing accounts in account and dashboard collections, with the shared add-account chooser, pause/resume, privacy and read-only controls. Quotas and API-equivalent token costs MUST remain distinguishable from actual subscription charges.
@@ -431,7 +440,7 @@ Translated Responses SHALL produce deterministic ephemeral cache boundaries for 
 - **THEN** those markers and the caller's TTLs are forwarded unchanged
 
 ### Requirement: Translated completed reasoning recovery
-The gateway SHALL authenticate historical Claude state against the client scope before routing. Conversation identity SHALL govern session identity, routing affinity and retained continuation but MUST NOT authorize history, so a forked or other conversation of the same client SHALL replay authenticated state under the same rules. Authenticated signed and redacted thinking SHALL be forwarded verbatim to the selected Claude account and model, whichever produced it, in completed and active turns alike; Anthropic drops blocks the target cannot read. Thinking SHALL provide only a preferred eligible account, the producer of the latest authenticated block. Completed server search SHALL provide only a preferred eligible account; when the selected account or model differs, the gateway SHALL project it as portable hosted-search history, while preserving visible text and paired tools and leaving retained history unchanged. Compaction SHALL instead project completed thinking the selected route cannot read as readable historical assistant text: thinking produced by another model, or by Sonnet 5.5 or Haiku 5.5, including dated aliases, on another account or account identity generation. It SHALL omit such redacted thinking and project completed search the same way, while forwarding all other thinking verbatim, so readable thinking keeps the cached prefix and the binding of later signed blocks. It SHALL record conversion, omission and search-projection counts without content or credentials. Active server search SHALL remain account/model-bound. A subsequent explicit user message or canonical external task input, not a paired tool output, SHALL mark earlier thinking and search completed; compaction SHALL determine this on the client-supplied history excluding its summarization instruction. Invalid authentication, active search for another model and conflicting active search owners MUST fail before dispatch with code invalid_provider_history or nonportable_provider_history, the input index and their specific message.
+The gateway SHALL authenticate historical Claude state against the client scope before routing. Conversation identity SHALL govern session identity, routing affinity and retained continuation but MUST NOT authorize history, so a forked or other conversation of the same client SHALL replay authenticated state under the same rules. Authenticated signed and redacted thinking SHALL be forwarded verbatim to the selected Claude account and model, whichever produced it, in completed and active turns alike; Anthropic drops blocks the target cannot read. Thinking SHALL provide only a preferred eligible account, the producer of the latest authenticated block. Completed server search SHALL provide only a preferred eligible account; when the selected account or model differs, the gateway SHALL project it as portable hosted-search history, while preserving visible text and paired tools and leaving retained history unchanged. Compaction SHALL instead project completed thinking the selected route cannot read as readable historical assistant text: thinking of a model that Anthropic's preserved-thinking guide does not list as readable by the selected model, or thinking of an account-bound model (Fable 5.2, Mythos 5.2, Opus 5.6, Sonnet 5.6, Sonnet 5.5 or Haiku 5.5, including dated aliases) on another account or account identity generation. Thinking of a model unknown to that list SHALL count as readable only by the same model. It SHALL omit such redacted thinking and project completed search the same way, while forwarding all other thinking verbatim, so readable thinking keeps the cached prefix and the binding of later signed blocks. It SHALL record conversion, omission and search-projection counts without content or credentials. Active server search SHALL remain account/model-bound. A subsequent explicit user message or canonical external task input, not a paired tool output, SHALL mark earlier thinking and search completed; compaction SHALL determine this on the client-supplied history excluding its summarization instruction. Invalid authentication, active search for another model and conflicting active search owners MUST fail before dispatch with code invalid_provider_history or nonportable_provider_history, the input index and their specific message.
 
 #### Scenario: Historical account unavailable
 - **WHEN** only thinking belongs to an unavailable account
@@ -450,12 +459,16 @@ The gateway SHALL authenticate historical Claude state against the client scope 
 - **THEN** the selected route receives the projected search text without the original call and encrypted result
 
 #### Scenario: Compaction on another route
-- **WHEN** compaction selects another model than completed thinking, or another account for Sonnet 5.5 or Haiku 5.5 thinking
+- **WHEN** compaction selects a model that cannot read the completed thinking, or another account for an account-bound model's thinking
 - **THEN** the summarizer receives that thinking as readable assistant text in its original position, without a signature
 
 #### Scenario: Compaction of portable thinking on another account
-- **WHEN** compaction selects another account for completed thinking of the same model, and that model is not Sonnet 5.5 or Haiku 5.5
+- **WHEN** compaction selects another account for completed thinking that the selected model reads and whose model is not account-bound
 - **THEN** the summarizer receives the signed thinking verbatim, and the request keeps the cached prefix of the preceding turns
+
+#### Scenario: Compaction on a newer model that reads the thinking
+- **WHEN** Opus 5.6 compacts a conversation with completed Opus 5.5 thinking
+- **THEN** the summarizer receives the signed thinking verbatim
 
 #### Scenario: Active tool cycle
 - **WHEN** server search belongs to the active tool turn and the selected model differs or its owner is unavailable
@@ -634,7 +647,7 @@ Mixed shared and model rejection SHALL preserve both restrictions atomically wit
 ### Requirement: Manual Claude reset grants
 The dashboard SHALL discover cedar_ember grants for a specific authenticated Claude account and distinguish unavailable or malformed data from zero grants. Grant availability SHALL be read with the account's usage refresh; a malformed grant block SHALL make availability unknown without failing the usage read. Claude account responses SHALL report the count of banked grants (eligible, unpaused, with resets left and inside their validity period) and the nearest expiry, or unknown when no grant data was read. The dashboard card, list row, provider list, header badge and account page SHALL offer banked grants through the same reset controls as Codex reset credits. Grants SHALL be labelled by the windows they clear: a grant clearing the weekly window is a full reset, one clearing only the Fable weekly window a Fable reset, and one clearing only the five-hour window a five-hour reset.
 
-Manual redemption SHALL require dashboard write authorization, explicit confirmation, a selected grant and operation UUID. New spends SHALL verify fresh eligibility, usability, remaining count, validity period and at-limit requirements. The organization SHALL derive from the credential's verified identity. Automatic redemption SHALL occur only when the reset-credit auto-redeem setting and reset-credit polling are both enabled, only for the soonest-expiring banked grant of a ready, enabled and verified account within five minutes of its expiry, and only through one stable operation ID per account identity, grant and expiry. No account failover SHALL occur.
+Manual redemption SHALL require dashboard write authorization, explicit confirmation, a selected grant and operation UUID. New spends SHALL verify fresh eligibility, usability, remaining count, validity period and at-limit requirements. The organization SHALL derive from the credential's verified identity. Automatic redemption SHALL occur only when the reset-credit auto-redeem setting and reset-credit polling are both enabled, only for the soonest-expiring banked grant of a ready, enabled and verified account within five minutes of its expiry, and only through one stable operation ID per account identity, grant and expiry. After its own profile and grant reads, and immediately before persisting operation intent, automatic redemption SHALL confirm that both settings and the account are still enabled; otherwise it SHALL stop without an operation or a claim. No account failover SHALL occur.
 
 Operation intent SHALL persist before POST. Concurrent attempts SHALL be serialized without holding database locks during network I/O. Identity mismatches SHALL be refused. Terminal results SHALL replay without another POST; unknown outcomes SHALL retain the operation ID and remain visible after reload/restart. Explicit same-ID retries SHALL be bounded to ten minutes from intent and respect an execution lease. New operations after expired uncertainty SHALL require a separate explicit risk acknowledgement and fresh grant eligibility. Cancellation, timeout, malformed answers and settlement-write failure MUST NOT be reported as proof that nothing was spent.
 
@@ -671,6 +684,10 @@ Confirmed reset results and cleared windows SHALL persist atomically with local 
 #### Scenario: Automatic redemption disabled
 - **WHEN** the auto-redeem setting or reset-credit polling is disabled
 - **THEN** no Claude grant is spent automatically
+
+#### Scenario: Automatic redemption is stopped during its own reads
+- **WHEN** an operator disables automatic redemption or the account while the sweep reads the profile or grants
+- **THEN** no operation is recorded and no grant is claimed
 
 ### Requirement: Claude pool exhaustion diagnostics
 Selection SHALL apply binding-hold classification within the authorized model and owner scope. Quota-only refusal SHALL return 429 usage_limit_reached for Responses and rate_limit_error for native Messages, without plan_type. Other exclusions retain their terminal or retryable contract. Retry-After SHALL reflect admission recovery; reset fields require observed quota evidence. HTTP and WebSocket SHALL preserve status, ownership, blocking windows and timing without exposing account identities.
@@ -1745,8 +1762,8 @@ Translated Claude Responses SHALL declare the tools of `additional_tools` input 
 - **THEN** its tool declarations are unchanged
 
 ### Requirement: Translated Claude progress updates
-Translated Responses requests to Claude Opus 5.5, Fable 5.1, Mythos 5.1, Sonnet 5 or Sonnet 5.5, including dated
-aliases, whose projected thinking is `adaptive` or `enabled`, whose caller chose no thinking display and whose
+Translated Responses requests to Claude Opus 5.6, Opus 5.5, Fable 5.2, Fable 5.1, Mythos 5.1, Sonnet 5.6,
+Sonnet 5.5, Sonnet 5 or Haiku 5.5, including dated aliases, whose projected thinking is `adaptive` or `enabled`, whose caller chose no thinking display and whose
 `reasoning.summary` is absent, `auto` or `none`, SHALL send `thinking.display: "updates"`. An explicit caller
 display SHALL be sent unchanged. Other models, disabled thinking and native Messages MUST NOT receive the display
 from this rule. Any Claude request whose body carries `display: "updates"` SHALL negotiate
@@ -1777,7 +1794,7 @@ delivered, never their content.
 - **THEN** Claude receives `display: "updates"` with the updates beta
 
 #### Scenario: Model without progress updates
-- **WHEN** a translated request targets Haiku 5.5 without a reasoning summary
+- **WHEN** a translated request targets Opus 5 without a reasoning summary
 - **THEN** no thinking display or updates beta is added
 
 #### Scenario: Exact replay
@@ -1867,7 +1884,7 @@ another account as a consequence of terminal classification.
 
 ### Requirement: Forced tool choice on models that reject it
 
-Opus 5.5 and Sonnet 5.5, dated snapshots included, reject `tool_choice` `any` and `tool`. For these models every
+Opus 5.6, Opus 5.5, Sonnet 5.6, Sonnet 5.5, Fable 5.2 and Fable 5.1, dated snapshots included, reject `tool_choice` `any` and `tool`. For these models every
 Messages and token-counting request, native, translated or helper, SHALL be forwarded with `tool_choice.type` `auto`,
 without `tool_choice.name`, and with `disable_parallel_tool_use`, tools, thinking and messages unchanged. The rewrite
 SHALL be recorded as the `tool_choice_auto` transformation and logged with the model. Forced tool choice SHALL be
@@ -2216,3 +2233,16 @@ Reasoning tokens on Claude log rows and in Responses usage SHALL be Anthropic's 
 #### Scenario: Reported thinking tokens
 - **WHEN** a usage update reports `thinking_tokens` 900 of 1000 output tokens
 - **THEN** the log row and Responses usage report 900 reasoning tokens within the 1000 output tokens
+
+### Requirement: Claude models that always think
+Opus 5.6 and Sonnet 5.6, dated aliases included, accept only adaptive thinking. A translated request that sets
+reasoning effort `none` for one of them SHALL be sent with adaptive thinking and effort `low`. Other models SHALL
+keep omitting thinking for `none`. Native Messages requests SHALL keep the caller's thinking configuration.
+
+#### Scenario: Reasoning disabled on Opus 5.6
+- **WHEN** a Responses request for Opus 5.6 sets reasoning effort `none`
+- **THEN** Claude receives adaptive thinking with effort `low`
+
+#### Scenario: Reasoning disabled on Opus 5.5
+- **WHEN** a Responses request for Opus 5.5 sets reasoning effort `none`
+- **THEN** Claude receives no thinking configuration
