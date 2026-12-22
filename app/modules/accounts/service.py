@@ -29,6 +29,7 @@ from app.core.clients.usage import (
     fetch_usage,
 )
 from app.core.clients.usage_probe import send_usage_probe
+from app.core.config.background_jobs import automatic_reset_redemption_enabled
 from app.core.crypto import TokenEncryptor
 from app.core.openai.host_models import resolve_default_host_model
 from app.core.openai.model_registry import MODEL_SOURCE_KIND_SUBSCRIPTION, get_model_registry
@@ -271,6 +272,7 @@ class AccountsService:
             encryptor=self._encryptor,
             routing_runtime=runtime_provider() if runtime_provider is not None else None,
             redact_identity=redact_identity,
+            automatic_redemption=await automatic_reset_redemption_enabled(),
         )
 
     async def get_account_trends(self, account_id: str) -> AccountTrendsResponse | None:

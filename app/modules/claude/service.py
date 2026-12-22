@@ -12,6 +12,7 @@ from sqlalchemy import delete, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
+from app.core.config.background_jobs import automatic_reset_redemption_enabled
 from app.core.crypto import TokenEncryptor
 from app.core.usage.recent import Reading, RecentLookbacks
 from app.core.utils.time import utcnow
@@ -26,6 +27,7 @@ from app.db.models import (
     ModelSourceModel,
 )
 from app.modules.claude.auth import ClaudeAuth, grant_fingerprint
+from app.modules.claude.automatic import expected_automatic_weekly_resets
 from app.modules.claude.capabilities import ReasoningSpec, reasoning_spec
 from app.modules.claude.client import ClaudeClient
 from app.modules.claude.credentials import PKCE, ClaudeError, decrypt_credentials, encrypt_credentials
@@ -596,11 +598,22 @@ class ClaudeService:
     async def _responses(self, rows: list[ClaudeAccount], lookbacks: RecentLookbacks) -> list[ClaudeAccountResponse]:
         now = utcnow()
         baselines = await self.repository.recent_quota_baselines([row.source_id for row in rows], now, lookbacks)
-        return [self._response(row, baselines.get(row.source_id, {}), lookbacks, now) for row in rows]
+        automatic_redemption = await automatic_reset_redemption_enabled()
+        return [
+            self._response(
+                row, baselines.get(row.source_id, {}), lookbacks, now, automatic_redemption=automatic_redemption
+            )
+            for row in rows
+        ]
 
     @staticmethod
     def _response(
-        row: ClaudeAccount, baselines: Mapping[WindowName, Reading], lookbacks: RecentLookbacks, now: datetime
+        row: ClaudeAccount,
+        baselines: Mapping[WindowName, Reading],
+        lookbacks: RecentLookbacks,
+        now: datetime,
+        *,
+        automatic_redemption: bool,
     ) -> ClaudeAccountResponse:
         status = row.credential_status
         if status == "ready" and row.identity_fingerprint is None:
@@ -612,6 +625,9 @@ class ClaudeService:
         grants = state.usage.cedar_ember if state.usage is not None else None
         banked = grants.banked(now.replace(tzinfo=UTC)) if grants is not None else []
         expiries = [grant.ends_at for grant in banked if grant.ends_at is not None]
+        automatic_resets = (
+            expected_automatic_weekly_resets(row, state, now.replace(tzinfo=UTC)) if automatic_redemption else []
+        )
         return ClaudeAccountResponse(
             plan_type=plan,
             quota_weights=quota_weights(plan),
@@ -627,6 +643,7 @@ class ClaudeService:
             extra_usage_enabled=extra_usage_enabled(state),
             available_reset_grants=sum(grant.resets_left for grant in banked) if grants is not None else None,
             reset_grant_nearest_expires_at=min(expiries, default=None),
+            automatic_reset_at=min(automatic_resets, default=None),
             state=state,
             quota=with_recent_usage(quota_status(state, now=now.replace(tzinfo=UTC)), baselines, lookbacks, now),
         )

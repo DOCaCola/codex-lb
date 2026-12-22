@@ -120,6 +120,15 @@ describe("provider summaries", () => {
     expect(weekly?.pacePercent).toBe(50);
   });
 
+  it("ends the weekly plan at an automatic reset that comes first", () => {
+    // The week began 84 hours ago; its plan ends in 30 hours instead of 84.
+    expect(linearPacePercent(inHours(84), 10_080, NOW, [inHours(30)])).toBeCloseTo((30 / 114) * 100, 5);
+    expect(linearPacePercent(inHours(84), 10_080, NOW, [inHours(100), inHours(-1), null])).toBe(50);
+    const weekly = codex({ resetAtSecondary: inHours(84), automaticResetAt: inHours(30) }).limits.find((limit) => limit.key === "weekly");
+    expect(weekly?.pacePercent).toBeCloseTo((30 / 114) * 100, 5);
+    expect(weekly?.resetAt).toBe(inHours(84));
+  });
+
   describe("announced reset", () => {
     const announcement = (resetsAt: string | null, resetAccountIds: string[] = []): QuotaResetAnnouncement =>
       createQuotaResetAnnouncement({

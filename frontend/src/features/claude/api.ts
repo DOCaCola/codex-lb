@@ -26,6 +26,8 @@ export const ClaudeAccountSchema = z.object({
   /** Banked reset grants from the last usage read; null when unknown. */
   availableResetGrants: z.number().int().nonnegative().nullable(),
   resetGrantNearestExpiresAt: z.string().nullable(),
+  /** When automatic redemption next resets the weekly window; null while it is off or has no grant to spend. */
+  automaticResetAt: z.string().nullable(),
   state: z.object({
     subscription: z.object({
       subscription_type: z.string().nullable(),

@@ -124,6 +124,8 @@ export const AccountSummarySchema = z.object({
   isEmailDuplicate: z.boolean().optional(),
   availableResetCredits: z.number().nullable().optional(),
   resetCreditNearestExpiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  /** When automatic redemption next resets the account; null while it is off or has no credit to spend. */
+  automaticResetAt: z.iso.datetime({ offset: true }).nullable().optional(),
 });
 
 const RateLimitResetCreditItemSchema = z.object({

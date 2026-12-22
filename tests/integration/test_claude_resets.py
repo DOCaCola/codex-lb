@@ -387,8 +387,12 @@ def expiring_usage(minutes: float, *, extra_grants=()):
     ), ends_at
 
 
-async def test_usage_read_summarises_banked_grants(async_client, reset_account, monkeypatch):
+@pytest.mark.parametrize("automatic", [True, False])
+async def test_usage_read_summarises_banked_grants(async_client, reset_account, monkeypatch, automatic):
     source, _ = reset_account
+    monkeypatch.setattr(
+        "app.modules.claude.service.automatic_reset_redemption_enabled", AsyncMock(return_value=automatic)
+    )
     paused = {
         "id": "paused-grant",
         "label": "Paused",
@@ -400,13 +404,24 @@ async def test_usage_read_summarises_banked_grants(async_client, reset_account, 
         "usable_now": False,
         "use_requires_limit": False,
     }
-    usage, ends_at = expiring_usage(600, extra_grants=(paused,))
+    weekly_ends_at = datetime.now(UTC) + timedelta(minutes=1200)
+    weekly = {
+        **paused,
+        "id": "weekly-grant",
+        "ends_at": weekly_ends_at.isoformat(),
+        "paused": False,
+        "usable_now": True,
+    }
+    usage, ends_at = expiring_usage(600, extra_grants=(paused, weekly))
     monkeypatch.setattr(ClaudeClient, "usage", AsyncMock(return_value=usage))
     refreshed = await async_client.post(f"/api/claude-accounts/{source}/refresh")
     assert refreshed.status_code == 200, refreshed.text
     body = refreshed.json()
-    assert body["availableResetGrants"] == 2
+    assert body["availableResetGrants"] == 3
     assert datetime.fromisoformat(body["resetGrantNearestExpiresAt"]) == ends_at
+    # Only the grant that clears the weekly window resets it.
+    reported = body["automaticResetAt"]
+    assert (datetime.fromisoformat(reported) if reported else None) == (weekly_ends_at if automatic else None)
 
     monkeypatch.setattr(ClaudeClient, "usage", AsyncMock(return_value=UsageSnapshot()))
     unknown = await async_client.post(f"/api/claude-accounts/{source}/refresh")

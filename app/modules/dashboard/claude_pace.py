@@ -14,8 +14,8 @@ from datetime import UTC, datetime
 
 from app.core.utils.time import naive_utc_to_epoch
 from app.db.models import ClaudeAccount, ClaudeQuotaHistory
+from app.modules.claude.automatic import expected_automatic_weekly_resets
 from app.modules.claude.quota import quota_status
-from app.modules.claude.reset_auto import expected_automatic_weekly_resets
 from app.modules.claude.schemas import AccountState
 from app.modules.claude.subscription import quota_weights, subscription_plan
 from app.modules.dashboard.schemas import WeeklyCreditPaceResponse

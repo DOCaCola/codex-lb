@@ -15,7 +15,7 @@ from app.core.usage.recent import Reading, RecentLookbacks, recent_used_percent
 from app.core.usage.refresh_policy import usage_freshness_horizon_seconds
 from app.core.usage.types import UsageTrendBucket, UsageWindowRow
 from app.core.utils.masking import mask_email
-from app.core.utils.time import from_epoch_seconds
+from app.core.utils.time import from_epoch_seconds, utcnow
 from app.db.models import Account, AccountCreditPolicy, AccountLimitWarmup, AccountStatus, UsageHistory
 from app.modules.accounts.schemas import (
     AccountAdditionalQuota,
@@ -31,6 +31,7 @@ from app.modules.accounts.schemas import (
 )
 from app.modules.proxy._load_balancer.quota_recovery import standard_quota_status_from_account
 from app.modules.proxy._load_balancer.types import RuntimeState
+from app.modules.rate_limit_reset_credits.automatic import expected_automatic_resets
 from app.modules.rate_limit_reset_credits.store import (
     RateLimitResetCreditsSnapshot,
     RateLimitResetCreditsStore,
@@ -65,7 +66,9 @@ def build_account_summaries(
     routing_runtime: dict[str, RuntimeState] | None = None,
     redact_identity: bool = False,
     recent_baselines: RecentUsageBaselines | None = None,
+    automatic_redemption: bool = False,
 ) -> list[AccountSummary]:
+    """``automatic_redemption`` says whether expiring reset credits are redeemed automatically."""
     store = reset_credits_store or get_rate_limit_reset_credits_store()
     duplicate_keys = _duplicate_detection_keys_appearing_more_than_once(accounts)
     return [
@@ -84,6 +87,7 @@ def build_account_summaries(
             routing_runtime=(routing_runtime or {}).get(account.id),
             redact_identity=redact_identity,
             recent_baselines=recent_baselines,
+            automatic_redemption=automatic_redemption,
         )
         for account in accounts
     ]
@@ -134,8 +138,12 @@ def _account_to_summary(
     routing_runtime: RuntimeState | None = None,
     redact_identity: bool = False,
     recent_baselines: RecentUsageBaselines | None = None,
+    automatic_redemption: bool = False,
 ) -> AccountSummary:
     plan_type = coerce_account_plan_type(account.plan_type, DEFAULT_PLAN)
+    automatic_resets = (
+        expected_automatic_resets(account, reset_credits_snapshot, utcnow()) if automatic_redemption else []
+    )
     # Principals without account write access see the account, its status and
     # quota, but not who it belongs to upstream.
     email = mask_email(account.email) if redact_identity else account.email
@@ -372,6 +380,7 @@ def _account_to_summary(
         is_email_duplicate=is_email_duplicate,
         available_reset_credits=reset_credits_snapshot.available_count if reset_credits_snapshot else 0,
         reset_credit_nearest_expires_at=(reset_credits_snapshot.nearest_expires_at if reset_credits_snapshot else None),
+        automatic_reset_at=min(automatic_resets, default=None),
     )
 
 

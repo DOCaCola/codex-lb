@@ -126,6 +126,7 @@ class DashboardService:
         secondary_usage = await self._repo.latest_usage_by_account("secondary")
         monthly_usage = await self._repo.latest_usage_by_account("monthly")
         limit_warmups_by_account = await self._repo.latest_limit_warmups_by_account(account_ids)
+        dashboard_settings = await self._repo.get_settings()
         # The window name does not fix the window length (a weekly-only account reports its week as primary),
         # so each stored window gets a baseline for both lookbacks.
         recent_baselines = RecentUsageBaselines(
@@ -148,6 +149,7 @@ class DashboardService:
                 include_auth=False,
                 redact_identity=redact_identity,
                 recent_baselines=recent_baselines,
+                automatic_redemption=automatic_reset_redemption_effective(dashboard_settings),
             ),
             key=lambda a: a.capacity_credits_primary or 0,
             reverse=True,
@@ -200,7 +202,6 @@ class DashboardService:
             ),
         )
 
-        dashboard_settings = await self._repo.get_settings()
         summary = build_dashboard_overview_summary(
             accounts=accounts,
             primary_rows=primary_rows,

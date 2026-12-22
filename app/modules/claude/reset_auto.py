@@ -6,8 +6,9 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid5
 
 from app.core.config.background_jobs import automatic_reset_redemption_enabled
-from app.db.models import ClaudeAccount, ClaudeResetOperation
+from app.db.models import ClaudeResetOperation
 from app.db.session import get_background_session
+from app.modules.claude.automatic import redeems_automatically
 from app.modules.claude.credentials import ClaudeError
 from app.modules.claude.repository import ClaudeRepository
 from app.modules.claude.reset_schemas import ConsumeGrant, Grant, GrantStatus
@@ -47,36 +48,12 @@ async def _still_wanted(source_id: str) -> bool:
         return account is not None and account.source.is_enabled
 
 
-def _redeems_automatically(account: ClaudeAccount) -> bool:
-    return (
-        account.credential_status == "ready" and account.source.is_enabled and account.identity_fingerprint is not None
-    )
-
-
-def expected_automatic_weekly_resets(account: ClaudeAccount, state: AccountState, now: datetime) -> list[datetime]:
-    """When automatic redemption resets the weekly window at the latest: the expiry of each grant that clears it.
-
-    Grants that need the account at its limit, or that a cooldown outlasts, may expire unused and are left out.
-    """
-    status = state.usage.cedar_ember if state.usage is not None else None
-    if status is None or not _redeems_automatically(account):
-        return []
-    return sorted(
-        grant.ends_at
-        for grant in status.banked(now)
-        if grant.ends_at is not None
-        and "seven_day" in grant.clears
-        and not grant.use_requires_limit
-        and (status.cooldown_until is None or status.cooldown_until < grant.ends_at)
-    )
-
-
 async def redeem_expiring_grants(source_ids: Iterable[str]) -> None:
     for source_id in source_ids:
         async with get_background_session() as session:
             repository = ClaudeRepository(session)
             account = await repository.get(source_id)
-            if account is None or account.identity_fingerprint is None or not _redeems_automatically(account):
+            if account is None or account.identity_fingerprint is None or not redeems_automatically(account):
                 continue
             usage = AccountState.model_validate_json(account.state_json).usage
             now = datetime.now(UTC)

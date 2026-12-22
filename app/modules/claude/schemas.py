@@ -386,6 +386,8 @@ class ClaudeAccountResponse(DashboardModel):
     # Banked reset grants from the last usage read, like Codex reset credits; null when unknown.
     available_reset_grants: int | None
     reset_grant_nearest_expires_at: datetime | None
+    # When automatic redemption next resets the weekly window; null while it is off or has no grant to spend.
+    automatic_reset_at: datetime | None
     state: AccountState
     quota: QuotaStatus
 

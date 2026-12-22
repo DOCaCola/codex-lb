@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from app.core.clients.rate_limit_reset_credits import RateLimitResetCreditsSnapshot, ResetCreditItem
+from app.core.config.settings_cache import get_settings_cache
 from app.core.crypto import TokenEncryptor
 from app.core.utils.time import naive_utc_to_epoch, utcnow
 from app.db.models import Account, AccountStatus, AntigravityAccount, ApiKey, ModelSource, RequestLog
@@ -259,6 +260,7 @@ async def test_weekly_pace_counts_expiring_reset_credits_while_they_redeem_autom
     now = utcnow()
     store = RateLimitResetCreditsStore()
     monkeypatch.setattr("app.modules.dashboard.service.get_rate_limit_reset_credits_store", lambda: store)
+    monkeypatch.setattr("app.modules.accounts.mappers.get_rate_limit_reset_credits_store", lambda: store)
     expires_at = (now + timedelta(hours=93)).replace(tzinfo=UTC)
     await store.set(
         "acc-credit",
@@ -283,6 +285,7 @@ async def test_weekly_pace_counts_expiring_reset_credits_while_they_redeem_autom
         settings = await SettingsRepository(session).get_or_create()
         settings.auto_redeem_reset_credits_before_expiry = auto_redeem
         await session.commit()
+    await get_settings_cache().invalidate()
 
     for endpoint in ("/api/dashboard/overview", "/api/dashboard/projections"):
         response = await async_client.get(endpoint)
@@ -290,6 +293,12 @@ async def test_weekly_pace_counts_expiring_reset_credits_while_they_redeem_autom
         pace = response.json()["weeklyCreditPace"]
         assert pace["nextReliefInHours"] == pytest.approx(93.0 if auto_redeem else 109.0, abs=0.1)
         assert [event["automaticAccountId"] for event in pace["resetEvents"]] == ["acc-credit" if auto_redeem else None]
+
+    # The account itself names the same reset, for the planned marker on its weekly bar.
+    for endpoint in ("/api/dashboard/overview", "/api/accounts"):
+        [account_body] = (await async_client.get(endpoint)).json()["accounts"]
+        reported = account_body["automaticResetAt"]
+        assert (datetime.fromisoformat(reported) if reported else None) == (expires_at if auto_redeem else None)
 
 
 @pytest.mark.asyncio

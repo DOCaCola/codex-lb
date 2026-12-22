@@ -34,6 +34,7 @@ const account: ClaudeAccount = {
   extraUsageEnabled: false,
   availableResetGrants: null,
   resetGrantNearestExpiresAt: null,
+  automaticResetAt: null,
   state: {
     subscription: null,
     subscription_updated_at: null,

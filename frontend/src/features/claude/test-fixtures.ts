@@ -31,6 +31,7 @@ export function createClaudeAccount(overrides: Partial<ClaudeAccount> = {}): Cla
     extraUsageEnabled: false,
     availableResetGrants: null,
     resetGrantNearestExpiresAt: null,
+    automaticResetAt: null,
     state: {
       subscription: null,
       subscription_updated_at: null,

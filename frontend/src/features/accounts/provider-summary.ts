@@ -197,12 +197,22 @@ const STATUS_TONE: Record<DashboardAccountStatus, SummaryTone> = {
   deactivated: "bad",
 };
 
-/** Share of the window that is still ahead, which is the share of quota an even pace leaves now. */
-export function linearPacePercent(resetAt: string | null | undefined, windowMinutes: number | null | undefined, now: number): number | null {
+/**
+ * Share of quota an even pace leaves now. The plan runs from the window's start to its reset, or to the first of
+ * `earlyResets`, announced or automatic resets still ahead, when one comes sooner.
+ */
+export function linearPacePercent(
+  resetAt: string | null | undefined,
+  windowMinutes: number | null | undefined,
+  now: number,
+  earlyResets: (string | null | undefined)[] = [],
+): number | null {
   const reset = parseDate(resetAt)?.getTime();
   if (reset === undefined || !windowMinutes) return null;
-  const windowMs = windowMinutes * 60_000;
-  return Math.max(0, Math.min(100, ((reset - now) / windowMs) * 100));
+  const start = reset - windowMinutes * 60_000;
+  const early = earlyResets.flatMap((at) => parseDate(at)?.getTime() ?? []).filter((at) => at > now);
+  const end = Math.min(reset, ...early);
+  return Math.max(0, Math.min(100, ((end - now) / (end - start)) * 100));
 }
 
 /** Only a weekly limit can be waiting for an announced reset. Observations take precedence over estimates. */
@@ -220,20 +230,6 @@ function announcedWeeklyReset(
     return own === undefined || Date.parse(announcement.resetsAt) < own ? { state: "ahead", at: announcement.resetsAt } : null;
   }
   return announcement.resetsAt === null ? { state: "open" } : { state: "passed", at: announcement.resetsAt };
-}
-
-/** The even-pace share of a window whose plan ends early at an announced reset. */
-function announcedPacePercent(
-  announcedAt: string,
-  resetAt: string | null | undefined,
-  windowMinutes: number,
-  now: number,
-): number | null {
-  const reset = parseDate(resetAt)?.getTime();
-  if (reset === undefined) return null;
-  const end = Date.parse(announcedAt);
-  const start = reset - windowMinutes * 60_000;
-  return Math.max(0, Math.min(100, ((end - now) / (end - start)) * 100));
 }
 
 function clampPercent(value: number | null | undefined): number | null {
@@ -335,9 +331,10 @@ function codexSummary(account: AccountSummary, context: SummaryContext, now: num
           "Week",
           usage?.secondaryRemainingPercent,
           account.resetAtSecondary,
-          weeklyAnnounced?.state === "ahead"
-            ? announcedPacePercent(weeklyAnnounced.at, account.resetAtSecondary, weeklyMinutes, now)
-            : linearPacePercent(account.resetAtSecondary, weeklyMinutes, now),
+          linearPacePercent(account.resetAtSecondary, weeklyMinutes, now, [
+            weeklyAnnounced?.state === "ahead" ? weeklyAnnounced.at : null,
+            account.automaticResetAt,
+          ]),
           recentUsage(usage?.secondaryRecentUsedPercent, "long"),
         ),
         announced: weeklyAnnounced,
@@ -397,7 +394,7 @@ function claudeSummary(account: ClaudeAccount, context: SummaryContext, now: num
       short,
       source.utilization === null ? null : 100 - source.utilization,
       source.resetsAt,
-      pace ? linearPacePercent(source.resetsAt, minutes, now) : null,
+      pace ? linearPacePercent(source.resetsAt, minutes, now, [account.automaticResetAt]) : null,
       recentUsage(source.recentUsedPercent, minutes > FIVE_HOURS_MINUTES ? "long" : "short"),
       source.freshness === "stale",
     );

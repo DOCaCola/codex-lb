@@ -151,6 +151,8 @@ class AccountSummary(DashboardModel):
     # otherwise the latest persisted primary usage_history count from /wham/usage.
     available_reset_credits: int = 0
     reset_credit_nearest_expires_at: datetime | None = None
+    # When automatic redemption next resets the account; null while it is off or has no credit to spend.
+    automatic_reset_at: datetime | None = None
 
 
 class AccountsResponse(DashboardModel):
