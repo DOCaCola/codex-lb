@@ -20,8 +20,8 @@ CLI_IDENTITY = "You are Claude Code, Anthropic's official CLI for Claude."
 OAUTH_BETA = "oauth-2025-04-20"
 CLI_BETA = "claude-code-20250219"
 MID_SYSTEM_BETA = "mid-conversation-system-2026-04-07"
-# Claude Code surfaces whose request shape has been captured (CLIProxyAPI's native set).
-_NATIVE_ENTRYPOINTS = frozenset({"cli", "sdk-cli", "sdk-ts", "claude-vscode"})
+# CLIProxyAPI's native set, plus T3 Code, which drives the stock Claude Code binary (opencodex #10066).
+_NATIVE_ENTRYPOINTS = frozenset({"cli", "sdk-cli", "sdk-ts", "claude-vscode", "t3-code"})
 # `cli-bg` marks `claude --bg` background sessions (CLIProxyAPI #7412).
 _NATIVE_X_APPS = frozenset({"cli", "cli-bg"})
 _UA_PRODUCT = re.compile(r"^claude-cli/(\d+)\.(\d+)\.(\d+)$")

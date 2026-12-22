@@ -826,6 +826,37 @@ async def test_claude_responses_rejects_thinking_sampling_conflicts(async_client
     assert captured == []
 
 
+@pytest.mark.parametrize("sampling", [{"temperature": 1}, {"top_p": 0.99}])
+async def test_claude_thinking_forwards_the_sampling_values_anthropic_accepts(
+    async_client, pool, monkeypatch, sampling
+):
+    captured, _ = install_upstream(monkeypatch)
+    response = await async_client.post(
+        "/v1/responses",
+        json={"model": MODEL, "input": "Hello", "reasoning": {"effort": "medium"}, **sampling},
+    )
+    assert response.status_code == 200, response.text
+    body = captured[0][2]
+    assert {field: body[field] for field in ("temperature", "top_p") if field in body} == sampling
+
+
+async def test_claude_thinking_rejects_both_sampling_values(async_client, pool, monkeypatch):
+    captured, _ = install_upstream(monkeypatch)
+    response = await async_client.post(
+        "/v1/responses",
+        json={
+            "model": MODEL,
+            "input": "Hello",
+            "reasoning": {"effort": "medium"},
+            "temperature": 1,
+            "top_p": 0.99,
+        },
+    )
+    assert response.status_code == 400
+    assert response.json()["error"]["param"] == "top_p"
+    assert captured == []
+
+
 async def test_claude_request_without_thinking_records_unset_upstream_reasoning(async_client, pool, monkeypatch):
     from sqlalchemy import select
 

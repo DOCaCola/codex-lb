@@ -148,6 +148,8 @@ def invalid(message: str, param: str = "input") -> ClientPayloadError:
 
 _GRAMMAR_SYNTAXES = frozenset({"lark", "regex"})
 _TOOL_CHOICE_DIRECTIVES = ("auto", "none", "required")
+# The only sampling values Anthropic accepts while thinking is on, one of them per request (sub2api #9630).
+_THINKING_SAMPLING = {"temperature": 1, "top_p": 0.99}
 
 
 def _tool_choice_directive(choice: JsonValue) -> JsonValue:
@@ -869,12 +871,15 @@ def project_responses(
             raise invalid(
                 "Claude has no Responses verbosity control; specify verbosity in instructions", "text.verbosity"
             )
-    for field in ("temperature", "top_p"):
-        # An explicit null means "unset"; forwarding it would send ``null`` upstream.
-        if payload.get(field) is not None:
-            if thinking and (field == "top_p" or payload[field] != 1):
-                raise invalid(f"Claude thinking cannot be combined with {field}", field)
-            body[field] = payload[field]
+    # An explicit null means "unset"; forwarding it would send ``null`` upstream.
+    sampling = {field: payload[field] for field in ("temperature", "top_p") if payload.get(field) is not None}
+    if thinking:
+        for field, value in sampling.items():
+            if value != _THINKING_SAMPLING[field]:
+                raise invalid(f"Claude thinking accepts only {field}={_THINKING_SAMPLING[field]}; omit {field}", field)
+        if len(sampling) > 1:
+            raise invalid("Claude thinking accepts temperature or top_p, not both; omit top_p", "top_p")
+    body.update(sampling)
     return MessagesProjection(body, tools, search_declared, resumed)
 
 

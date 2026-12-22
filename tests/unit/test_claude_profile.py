@@ -119,6 +119,8 @@ def native_headers(**overrides):
         "claude-cli/2.1.290 (external, sdk-cli, agent-sdk/0.2.133)",
         "claude-cli/2.1.290 (external, sdk-ts, agent-sdk/0.3.10, client-app/lab-app)",
         "claude-cli/2.1.290 (external, cli, future-field/opaque-value)",
+        "claude-cli/2.1.290 (external, t3-code)",
+        "claude-cli/2.1.357 (external, t3-code, agent-sdk/0.3.276)",
     ],
 )
 def test_native_user_agent_fields_are_recognized(user_agent):
