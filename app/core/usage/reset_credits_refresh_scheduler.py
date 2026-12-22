@@ -322,6 +322,7 @@ async def _auto_redeem_reset_credit(
 ) -> None:
     from app.modules.rate_limit_reset_credits.api import (
         ResetCreditRedeemRequestAlreadyPinned,
+        ResetCreditRedeemStopped,
         _redeem_soonest_reset_credit,
     )
     from app.modules.rate_limit_reset_credits.redeem_coordination import get_pinned_redeem_credit_id
@@ -360,12 +361,6 @@ async def _auto_redeem_reset_credit(
                 bool(latest_account.chatgpt_account_id),
             )
             return
-        if not await automatic_reset_redemption_enabled():
-            logger.info(
-                "Skipping automatic reset credit redeem because automatic redemption was disabled account_id=%s",
-                latest_account.id,
-            )
-            return
         try:
             await effective_redeem_fn(
                 account=latest_account,
@@ -379,6 +374,7 @@ async def _auto_redeem_reset_credit(
                 skip_if_redeem_request_pinned=True,
                 expected_credit_id=target_credit.id,
                 expected_credit_expires_at=target_credit.expires_at,
+                confirm_redeem=lambda: _automatic_redeem_still_wanted(account.id),
             )
         except ResetCreditRedeemRequestAlreadyPinned as exc:
             logger.info(
@@ -387,6 +383,25 @@ async def _auto_redeem_reset_credit(
                 exc.account_id,
                 exc.credit_id,
             )
+        except ResetCreditRedeemStopped:
+            logger.info(
+                "Skipping automatic reset credit redeem because automatic redemption was disabled or the account "
+                "became ineligible account_id=%s",
+                account.id,
+            )
+
+
+async def _automatic_redeem_still_wanted(account_id: str) -> bool:
+    if not await automatic_reset_redemption_enabled():
+        return False
+    # A separate session: the redeem session already holds its own view of this account.
+    async with get_background_session() as session:
+        account = await session.get(Account, account_id)
+        return (
+            account is not None
+            and account.status not in _RESET_CREDITS_SKIP_STATUSES
+            and bool(account.chatgpt_account_id)
+        )
 
 
 def _auto_redeem_request_id(account: Account, snapshot: RateLimitResetCreditsSnapshot) -> str | None:

@@ -65,9 +65,10 @@ async def automatic_reset_redemption_enabled() -> bool:
     """Whether an automatic sweep may redeem a Codex reset credit or a Claude reset grant now.
 
     Redemption is driven by reset-credit polling, so it stops with that job too. A redeemed reset
-    cannot be undone, so each sweep asks again right before every redemption instead of trusting
-    the value it read when it started (sub2api b34b484). Every dashboard change invalidates the
-    settings cache on all replicas, so this read reflects a change made during the sweep.
+    cannot be undone, so each redemption asks again after its own upstream reads, right before it
+    reserves the reset, instead of trusting the value read when the sweep started (sub2api
+    b34b484). Every dashboard change invalidates the settings cache on all replicas, so this read
+    reflects a change made during the sweep.
     """
     from app.core.config.settings_cache import get_settings_cache
 

@@ -11,7 +11,7 @@ from app.db.session import get_background_session
 from app.modules.claude.credentials import ClaudeError
 from app.modules.claude.repository import ClaudeRepository
 from app.modules.claude.reset_schemas import ConsumeGrant, Grant, GrantStatus
-from app.modules.claude.resets import ClaudeResets
+from app.modules.claude.resets import ClaudeResets, ClaudeResetStopped
 from app.modules.claude.schemas import AccountState
 
 logger = logging.getLogger(__name__)
@@ -39,6 +39,14 @@ def automatic_operation_id(identity: str, grant: Grant) -> UUID:
     return uuid5(_OPERATION_NAMESPACE, f"{identity}:{grant.id}:{grant.ends_at.astimezone(UTC).isoformat()}")
 
 
+async def _still_wanted(source_id: str) -> bool:
+    if not await automatic_reset_redemption_enabled():
+        return False
+    async with get_background_session() as session:
+        account = await ClaudeRepository(session).get(source_id)
+        return account is not None and account.source.is_enabled
+
+
 async def redeem_expiring_grants(source_ids: Iterable[str]) -> None:
     for source_id in source_ids:
         async with get_background_session() as session:
@@ -60,13 +68,15 @@ async def redeem_expiring_grants(source_ids: Iterable[str]) -> None:
             settled = await session.get(ClaudeResetOperation, str(operation_id))
             if settled is not None and settled.result_json is not None:
                 continue
-            if not await automatic_reset_redemption_enabled():
-                logger.info("claude_reset_auto_redeem_stopped source_id=%s reason=disabled", source_id)
-                return
             try:
                 result = await ClaudeResets(repository).consume(
-                    source_id, ConsumeGrant(grant_id=grant.id, operation_id=operation_id, confirmed=True)
+                    source_id,
+                    ConsumeGrant(grant_id=grant.id, operation_id=operation_id, confirmed=True),
+                    confirm_redeem=lambda: _still_wanted(source_id),
                 )
+            except ClaudeResetStopped:
+                logger.info("claude_reset_auto_redeem_stopped source_id=%s grant_id=%s", source_id, grant.id)
+                continue
             except ClaudeError as exc:
                 logger.info(
                     "claude_reset_auto_redeem_skipped source_id=%s grant_id=%s reason=%s", source_id, grant.id, exc

@@ -611,12 +611,15 @@ async def test_auto_redeem_reloads_account_and_skips_if_no_longer_eligible(
 
 
 @pytest.mark.asyncio
-async def test_auto_redeem_rechecks_opt_in_before_each_redeem(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("stopped_by", ["setting", "paused"])
+async def test_auto_redeem_confirms_before_each_redeem(monkeypatch: pytest.MonkeyPatch, stopped_by: str) -> None:
     import app.modules.rate_limit_reset_credits.redeem_coordination as redeem_coordination
+    from app.modules.rate_limit_reset_credits.api import ResetCreditRedeemStopped
 
     store = RateLimitResetCreditsStore()
     accounts = [_make_account("acc_first"), _make_account("acc_second")]
     redeemed: list[str] = []
+    attempted: list[str] = []
     opted_in = True
 
     class _FakeLockSession:
@@ -632,9 +635,16 @@ async def test_auto_redeem_rechecks_opt_in_before_each_redeem(monkeypatch: pytes
 
     async def redeem_fn(**kwargs: Any) -> None:
         nonlocal opted_in
+        attempted.append(kwargs["account"].id)
+        # The operator steps in after the second redemption has already started.
+        if len(attempted) == 2:
+            if stopped_by == "setting":
+                opted_in = False
+            else:
+                accounts[1].status = AccountStatus.PAUSED
+        if not await kwargs["confirm_redeem"]():
+            raise ResetCreditRedeemStopped
         redeemed.append(kwargs["account"].id)
-        # The operator switches automatic redemption off while the sweep is still running.
-        opted_in = False
 
     async def _opt_in() -> bool:
         return opted_in
@@ -654,6 +664,7 @@ async def test_auto_redeem_rechecks_opt_in_before_each_redeem(monkeypatch: pytes
     )
 
     assert redeemed == ["acc_first"]
+    assert attempted == ["acc_first", "acc_second"]
 
 
 @pytest.mark.asyncio

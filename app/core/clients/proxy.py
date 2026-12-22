@@ -74,6 +74,7 @@ from app.core.config.dashboard_overrides import with_dashboard_overrides
 from app.core.config.settings import Settings, get_settings
 from app.core.conversation_archive import archive_json, archive_text
 from app.core.errors import (
+    DETERMINISTIC_CLIENT_ERROR_CODES,
     UPSTREAM_USAGE_LIMIT_CODES,
     OpenAIErrorDetail,
     OpenAIErrorEnvelope,
@@ -2250,7 +2251,7 @@ def _status_code_from_openai_error(error: OpenAIError) -> int | None:
         *UPSTREAM_USAGE_LIMIT_CODES,
     }:
         return 429
-    if error_type == "invalid_request_error":
+    if error_type == "invalid_request_error" or error_code in DETERMINISTIC_CLIENT_ERROR_CODES:
         return 400
     return None
 

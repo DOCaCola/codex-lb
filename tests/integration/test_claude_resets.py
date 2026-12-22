@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
-from app.db.models import ClaudeAccount, ClaudeCooldown, ClaudeResetOperation
+from app.db.models import ClaudeAccount, ClaudeCooldown, ClaudeResetOperation, ModelSource
 from app.db.session import SessionLocal
 from app.modules.claude.client import ClaudeClient
 from app.modules.claude.credentials import ClaudeError
@@ -437,17 +437,37 @@ async def test_auto_redeem_spends_an_expiring_grant_once(async_client, reset_acc
     assert len(rows) == 1 and rows[0].grant_id == "test-grant"
 
 
-async def test_auto_redeem_spends_nothing_once_the_setting_is_off(async_client, reset_account, monkeypatch):
+@pytest.mark.parametrize("stopped_by", ["setting", "disabled_account"])
+async def test_auto_redeem_spends_nothing_when_stopped_during_its_own_reads(
+    async_client, reset_account, monkeypatch, stopped_by
+):
     from app.modules.claude import reset_auto
 
     source, claim = reset_account
     soon, _ = expiring_usage(3)
     monkeypatch.setattr(ClaudeClient, "usage", AsyncMock(return_value=soon))
     assert (await async_client.post(f"/api/claude-accounts/{source}/refresh")).status_code == 200
-    # The scheduler saw the setting on; it was switched off before the sweep reached this grant.
-    monkeypatch.setattr(reset_auto, "automatic_reset_redemption_enabled", AsyncMock(return_value=False))
+    enabled = AsyncMock(return_value=True)
+    monkeypatch.setattr(reset_auto, "automatic_reset_redemption_enabled", enabled)
+
+    async def grants_then_stop(*_args, **_kwargs):
+        # The operator steps in while the grant is being read.
+        if stopped_by == "setting":
+            enabled.return_value = False
+        else:
+            async with SessionLocal() as session:
+                row = await session.get(ModelSource, source)
+                assert row is not None
+                row.is_enabled = False
+                await session.commit()
+        return grants()
+
+    read_grants = AsyncMock(side_effect=grants_then_stop)
+    monkeypatch.setattr(ResetClient, "grants", read_grants)
     await reset_auto.redeem_expiring_grants([source])
-    assert claim.await_count == 0
+    assert read_grants.await_count == 1 and claim.await_count == 0
+    async with SessionLocal() as session:
+        assert (await session.scalars(select(ClaudeResetOperation))).all() == []
 
 
 async def test_auto_redeem_follows_the_codex_setting_and_polling_toggle(async_client, monkeypatch):

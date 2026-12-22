@@ -33,6 +33,7 @@ from app.modules.rate_limit_reset_credits import api as reset_credits_api
 from app.modules.rate_limit_reset_credits.api import (
     ConsumeResetCreditResponseSchema,
     ResetCreditRedeemRequestAlreadyPinned,
+    ResetCreditRedeemStopped,
     _assert_account_can_redeem_reset_credit,
     _build_refresh_usage_callback,
     _redeem_soonest_reset_credit,
@@ -513,6 +514,38 @@ async def test_redeem_skip_if_request_pinned_avoids_upstream_retry(
     assert excinfo.value.account_id == "acc_1"
     assert excinfo.value.credit_id == "cached"
     assert fake_redeem_ledger == {("acc_1", "auto-id"): "cached"}
+
+
+@pytest.mark.asyncio
+async def test_redeem_stopped_during_credit_fetch_pins_and_consumes_nothing(
+    fake_redeem_ledger: dict[tuple[str, str], str],
+) -> None:
+    store = RateLimitResetCreditsStore()
+    await store.set("acc_1", _snapshot([_credit("cached")], available_count=1))
+    wanted = True
+
+    async def fetch_fn(*args: Any, **kwargs: Any) -> ResetCreditsResponse:
+        nonlocal wanted
+        wanted = False
+        return _response([_credit("cached")])
+
+    async def confirm_redeem() -> bool:
+        return wanted
+
+    with pytest.raises(ResetCreditRedeemStopped):
+        await _redeem_soonest_reset_credit(
+            account=_account(),
+            store=store,
+            encryptor=StubEncryptor(),
+            fetch_fn=fetch_fn,
+            consume_fn=_raise_not_called,  # type: ignore[arg-type]
+            redeem_request_id="auto-id",
+            skip_if_redeem_request_pinned=True,
+            confirm_redeem=confirm_redeem,
+        )
+
+    assert fake_redeem_ledger == {}
+    assert store.get("acc_1") is not None
 
 
 @pytest.mark.asyncio

@@ -22,6 +22,8 @@ from app.core.balancer.logic import (
 )
 from app.core.balancer.types import ClassifiedFailure, FailureClass, UpstreamError
 from app.core.clients.proxy import _status_code_from_openai_error
+from app.core.errors import DETERMINISTIC_CLIENT_ERROR_CODES
+from app.core.messages.errors import anthropic_error
 from app.core.openai.models import OpenAIError
 from app.db.models import AccountStatus
 from app.modules.proxy._service.websocket.helpers import _websocket_transparent_replay_error_code
@@ -1009,6 +1011,24 @@ class TestIsUpstreamUsageLimitRejection:
             )
             is False
         )
+
+
+class TestDeterministicClientErrorStatus:
+    @pytest.mark.parametrize("code", sorted(DETERMINISTIC_CLIENT_ERROR_CODES))
+    def test_a_rejected_request_is_a_400_without_an_error_type(self, code: str) -> None:
+        error = OpenAIError(message="rejected", code=code)
+        assert _status_for_error(error) == 400
+        assert _status_code_from_openai_error(error) == 400
+        status, envelope = anthropic_error(502, {"code": code, "message": "rejected"})
+        assert status == 400
+        assert envelope["error"] == {
+            "type": "invalid_request_error",
+            "message": "prompt is too long: rejected" if code == "context_length_exceeded" else "rejected",
+        }
+
+    @pytest.mark.parametrize("code", ["previous_response_not_found", "server_error", "upstream_error", None])
+    def test_upstream_failures_stay_retryable(self, code: str | None) -> None:
+        assert _status_for_error(OpenAIError(message="failed", code=code)) == 502
 
 
 class TestUsageLimitClassificationDeliveryForm:

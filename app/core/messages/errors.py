@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from app.core.errors import UPSTREAM_USAGE_LIMIT_CODES
+from app.core.errors import DETERMINISTIC_CLIENT_ERROR_CODES, UPSTREAM_USAGE_LIMIT_CODES
 from app.core.types import JsonValue
 
 _PROMPT_TOO_LONG = "prompt is too long"
@@ -51,7 +51,7 @@ def anthropic_error(status: int, error: Mapping[str, JsonValue] | None) -> tuple
         return 403, anthropic_error_body("permission_error", message)
     if status == 404 or code in _NOT_FOUND_CODES:
         return 404, anthropic_error_body("not_found_error", message)
-    if 400 <= status < 500 or error_type == "invalid_request_error":
+    if 400 <= status < 500 or error_type == "invalid_request_error" or code in DETERMINISTIC_CLIENT_ERROR_CODES:
         return (status if 400 <= status < 500 else 400), anthropic_error_body("invalid_request_error", message)
     return (status if status >= 500 else 502), anthropic_error_body("api_error", message)
 

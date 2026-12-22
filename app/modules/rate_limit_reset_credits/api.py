@@ -82,6 +82,7 @@ FetchFn = Callable[..., Awaitable[ResetCreditsResponse]]
 ConsumeFn = Callable[..., Awaitable[ConsumeResetCreditResponse]]
 RefreshUsageFn = Callable[[Account, ResetCreditRedemption | None], Awaitable[None]]
 ResolveRouteFn = Callable[[Account], Awaitable[ResolvedUpstreamRoute | None]]
+ConfirmRedeemFn = Callable[[], Awaitable[bool]]
 
 _NON_REDEEMABLE_STATUSES = frozenset({AccountStatus.PAUSED, AccountStatus.REAUTH_REQUIRED, AccountStatus.DEACTIVATED})
 
@@ -128,6 +129,10 @@ class ResetCreditRedeemRequestAlreadyPinned(Exception):
         self.redeem_request_id = redeem_request_id
         self.credit_id = credit_id
         super().__init__(f"reset-credit redeem request already pinned for account {account_id}")
+
+
+class ResetCreditRedeemStopped(Exception):
+    """The caller withdrew the redemption before a credit was pinned or consumed."""
 
 
 @router.get(
@@ -229,6 +234,7 @@ async def _redeem_soonest_reset_credit(
     skip_if_redeem_request_pinned: bool = False,
     expected_credit_id: str | None = None,
     expected_credit_expires_at: datetime | None = None,
+    confirm_redeem: ConfirmRedeemFn | None = None,
 ) -> _RedeemResetCreditOutcome:
     _assert_account_can_redeem_reset_credit(account)
     effective_fetch_fn = fetch_fn or fetch_reset_credits
@@ -249,6 +255,7 @@ async def _redeem_soonest_reset_credit(
                 skip_if_redeem_request_pinned=skip_if_redeem_request_pinned,
                 expected_credit_id=expected_credit_id,
                 expected_credit_expires_at=expected_credit_expires_at,
+                confirm_redeem=confirm_redeem,
             )
     except RedeemClaimTimeoutError as exc:
         raise DashboardConflictError(
@@ -330,6 +337,7 @@ async def _redeem_soonest_reset_credit_locked(
     skip_if_redeem_request_pinned: bool,
     expected_credit_id: str | None,
     expected_credit_expires_at: datetime | None,
+    confirm_redeem: ConfirmRedeemFn | None,
 ) -> _RedeemResetCreditOutcome:
     redeem_account = account
     if auth_manager is not None:
@@ -400,6 +408,10 @@ async def _redeem_soonest_reset_credit_locked(
         await store.set(account.id, build_snapshot(credits_response))
         raise DashboardConflictError("Target reset credit changed", code="target_reset_credit_changed")
     else:
+        # Waiting for the lock and fetching the credits both take time, so the
+        # caller confirms here, after them and before anything durable exists.
+        if confirm_redeem is not None and not await confirm_redeem():
+            raise ResetCreditRedeemStopped
         # Pin the selected credit before the consume: a synthesized or
         # client-supplied id is now always recorded, so a lost consume response
         # leaves a durable pin any replica can reuse.

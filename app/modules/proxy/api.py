@@ -105,6 +105,7 @@ from app.core.config.settings import get_settings
 from app.core.config.settings_cache import get_settings_cache
 from app.core.crypto import TokenEncryptor
 from app.core.errors import (
+    DETERMINISTIC_CLIENT_ERROR_CODES,
     HTTP_BRIDGE_EVENTLESS_TIMEOUT_CODE,
     PREVIOUS_RESPONSE_STREAM_INCOMPLETE_MESSAGE,
     SYNTHETIC_TRANSPORT_FAILURE_CODES,
@@ -12029,7 +12030,7 @@ def _status_for_error(error_value: OpenAIError | None) -> int:
         return 429
     if error_value and error_value.code in {"invalid_api_key", "invalid_authentication", "token_invalidated"}:
         return 401
-    if error_value and error_value.code == "invalid_request_error":
+    if error_value and error_value.code in DETERMINISTIC_CLIENT_ERROR_CODES:
         return 400
     if error_value and error_value.type == "authentication_error":
         return 401

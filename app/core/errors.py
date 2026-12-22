@@ -132,6 +132,41 @@ SYNTHETIC_TRANSPORT_FAILURE_CODES = frozenset(
 # but it is the same account-wide exhaustion with the same reset hints
 # (CLIProxyAPI #8929).
 UPSTREAM_USAGE_LIMIT_CODES = frozenset({"usage_limit_reached", "subscription_sharing_usage_limit_exceeded"})
+# Codes that reject the request itself: sending it again unchanged fails again.
+# A ``response.failed`` event carries no HTTP status and often no error type, so
+# the code alone has to tell these from upstream failures, which are worth
+# retrying (sub2api e56cc03fe). ``previous_response_not_found`` is left out: it
+# is masked as a stream failure so the client resends its full history.
+DETERMINISTIC_CLIENT_ERROR_CODES = frozenset(
+    {
+        "array_above_max_length",
+        "bad_request_error",
+        "content_policy_violation",
+        "context_length_exceeded",
+        "context_too_large",
+        "cyber_policy",
+        "integer_below_min_value",
+        "invalid_argument",
+        "invalid_base64_image",
+        "invalid_encrypted_content",
+        "invalid_file",
+        "invalid_image",
+        "invalid_image_format",
+        "invalid_image_url",
+        "invalid_json_schema",
+        "invalid_prompt",
+        "invalid_request",
+        "invalid_request_error",
+        "invalid_type",
+        "invalid_value",
+        "missing_required_parameter",
+        "string_above_max_length",
+        "thinking_signature_invalid",
+        "unknown_parameter",
+        "unsupported_parameter",
+        "unsupported_value",
+    }
+)
 # Every sentence upstream uses to say the account's subscription window is
 # spent, written in the form ``is_upstream_usage_limit_message`` normalizes to:
 # lowercase alphanumeric words joined by single spaces. The passive

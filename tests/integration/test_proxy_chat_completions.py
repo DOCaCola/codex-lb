@@ -706,6 +706,44 @@ async def test_v1_chat_completions_stream_returns_json_for_startup_failure(async
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("code", "expected_status"), [("invalid_prompt", 400), ("upstream_error", 502)])
+@pytest.mark.parametrize(
+    ("path", "stream", "content"),
+    [
+        # A streaming Responses client reads the failure from the event itself.
+        ("/v1/responses", False, {"input": "hi"}),
+        ("/v1/chat/completions", False, {"messages": [{"role": "user", "content": "hi"}]}),
+        ("/v1/chat/completions", True, {"messages": [{"role": "user", "content": "hi"}]}),
+        ("/v1/messages", False, {"max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]}),
+        ("/v1/messages", True, {"max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]}),
+    ],
+)
+async def test_failure_without_an_error_type_is_a_400_only_for_a_rejected_request(
+    async_client, monkeypatch, path, stream, content, code, expected_status
+):
+    files = {
+        "auth_json": (
+            "auth.json",
+            json.dumps(_make_auth_json("acc_typeless", "typeless@example.com")),
+            "application/json",
+        )
+    }
+    assert (await async_client.post("/api/accounts/import", files=files)).status_code == 200
+
+    async def fake_stream(payload, headers, access_token, account_id, base_url=None, raise_for_status=False):
+        error = {"code": code, "message": "Not accepted."}
+        failed = {"type": "response.failed", "response": {"id": "resp_1", "status": "failed", "error": error}}
+        yield f"data: {json.dumps(failed)}\n\n"
+
+    monkeypatch.setattr(proxy_module, "core_stream_responses", fake_stream)
+    monkeypatch.setattr(proxy_api, "_STREAM_STARTUP_ERROR_PROBE_SECONDS", 5.0)
+
+    response = await async_client.post(path, json={"model": "gpt-5.2", "stream": stream, **content})
+
+    assert response.status_code == expected_status, response.text
+
+
+@pytest.mark.asyncio
 async def test_v1_chat_completions_cursor_context_limit_returns_usage_stream(async_client, monkeypatch):
     email = "chat-startup-cursor-context@example.com"
     raw_account_id = "acc_chat_startup_cursor_context"
