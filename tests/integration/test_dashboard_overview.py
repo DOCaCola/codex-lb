@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from app.core.clients.rate_limit_reset_credits import RateLimitResetCreditsSnapshot, ResetCreditItem
 from app.core.crypto import TokenEncryptor
 from app.core.utils.time import naive_utc_to_epoch, utcnow
 from app.db.models import Account, AccountStatus, AntigravityAccount, ApiKey, ModelSource, RequestLog
@@ -15,7 +16,9 @@ from app.modules.accounts.schemas import AccountSummary
 from app.modules.antigravity.schemas import AccountState as AntigravityState
 from app.modules.antigravity.schemas import MetadataState, QuotaBucket, Subscription, Tier
 from app.modules.dashboard.weekly_pace import _weekly_timing
+from app.modules.rate_limit_reset_credits.store import RateLimitResetCreditsStore
 from app.modules.request_logs.repository import RequestLogsRepository
+from app.modules.settings.repository import SettingsRepository
 from app.modules.usage.repository import UsageRepository
 
 pytestmark = pytest.mark.integration
@@ -243,6 +246,50 @@ async def test_dashboard_overview_carries_weekly_runway_fields_and_top_consumers
         }
     ]
     assert pace["scheduledUsedPercent"] == pytest.approx(97.619, abs=0.01)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("auto_redeem", [True, False])
+async def test_weekly_pace_counts_expiring_reset_credits_while_they_redeem_automatically(
+    async_client,
+    db_setup,
+    monkeypatch,
+    auto_redeem,
+):
+    now = utcnow()
+    store = RateLimitResetCreditsStore()
+    monkeypatch.setattr("app.modules.dashboard.service.get_rate_limit_reset_credits_store", lambda: store)
+    expires_at = (now + timedelta(hours=93)).replace(tzinfo=UTC)
+    await store.set(
+        "acc-credit",
+        RateLimitResetCreditsSnapshot(
+            available_count=1,
+            nearest_expires_at=expires_at,
+            credits=[ResetCreditItem(id="credit", status="available", expires_at=expires_at)],
+        ),
+    )
+    async with SessionLocal() as session:
+        account = _make_account("acc-credit", "credit@example.com", plan_type="pro")
+        account.chatgpt_account_id = "chatgpt-credit"
+        await AccountsRepository(session).upsert(account)
+        await UsageRepository(session).add_entry(
+            "acc-credit",
+            80.0,
+            window="secondary",
+            window_minutes=10_080,
+            reset_at=int(naive_utc_to_epoch(now + timedelta(hours=109))),
+            recorded_at=now - timedelta(minutes=1),
+        )
+        settings = await SettingsRepository(session).get_or_create()
+        settings.auto_redeem_reset_credits_before_expiry = auto_redeem
+        await session.commit()
+
+    for endpoint in ("/api/dashboard/overview", "/api/dashboard/projections"):
+        response = await async_client.get(endpoint)
+        assert response.status_code == 200
+        pace = response.json()["weeklyCreditPace"]
+        assert pace["nextReliefInHours"] == pytest.approx(93.0 if auto_redeem else 109.0, abs=0.1)
+        assert [event["automaticAccountId"] for event in pace["resetEvents"]] == ["acc-credit" if auto_redeem else None]
 
 
 @pytest.mark.asyncio

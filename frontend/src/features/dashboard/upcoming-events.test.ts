@@ -294,6 +294,34 @@ describe("buildUpcomingEvents", () => {
     expect(events[1].amount).toEqual({ value: 12_000, unit: "credits" });
   });
 
+  it("replaces an account's own weekly reset by the expiring reset redeemed before it", () => {
+    const alpha = lowWeekly("alpha", 109);
+    const beta = lowWeekly("beta", 109);
+    const events = build({
+      summaries: [alpha, beta],
+      pools: [
+        codexPool({
+          resetEvents: [
+            { at: inHours(93), creditsReturned: 40_000, automaticAccountId: "alpha", unusedCredits: 6_000 },
+            { at: inHours(109), creditsReturned: 38_000 },
+          ],
+        }),
+      ],
+      horizonMs: UPCOMING_HORIZON_MS["7d"],
+    });
+
+    expect(events.map((row) => [row.kind, row.accounts.map((account) => account.id)])).toEqual([
+      ["automaticReset", ["alpha"]],
+      ["reset", ["beta"]],
+    ]);
+    expect(events[0]).toMatchObject({
+      at: Date.parse(inHours(93)),
+      amount: { value: 40_000, unit: "credits" },
+      poolPercent: 50,
+      unused: { value: 6_000, unit: "credits" },
+    });
+  });
+
   it("lists subscription ends with the weekly credits they remove", () => {
     const ending = codex("ending");
     const events = build({

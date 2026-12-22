@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from app.db.models import ClaudeAccount, ClaudeQuotaHistory, ModelSource
+from app.modules.claude.reset_schemas import Grant, GrantStatus
 from app.modules.claude.schemas import AccountState, QuotaWindow, SubscriptionMetadata, UsageSnapshot
 from app.modules.dashboard.claude_pace import build_claude_weekly_pace
 
@@ -40,13 +41,19 @@ def _account(
     )
 
 
-def _build(accounts: list[ClaudeAccount], history: dict[str, list[ClaudeQuotaHistory]] | None = None):
+def _build(
+    accounts: list[ClaudeAccount],
+    history: dict[str, list[ClaudeQuotaHistory]] | None = None,
+    *,
+    automatic_redemption: bool = False,
+):
     return build_claude_weekly_pace(
         accounts=accounts,
         seven_day_history=history or {},
         now=NOW,
         working_days=None,
         smoothing_window_minutes=30,
+        automatic_redemption=automatic_redemption,
     )
 
 
@@ -87,6 +94,48 @@ def test_claude_pace_reports_disabled_as_inactive_and_old_observations_as_stale(
     assert pace.inactive_account_count == 1
     assert pace.stale_account_count == 1
     assert pace.total_full_credits == pytest.approx(1.0)
+
+
+def _with_grants(account: ClaudeAccount, *grants: Grant) -> ClaudeAccount:
+    state = AccountState.model_validate_json(account.state_json)
+    assert state.usage is not None
+    state.usage.cedar_ember = GrantStatus(eligible=True, at_limit=False, grants=list(grants))
+    account.state_json = state.model_dump_json()
+    account.credential_status = "ready"
+    account.identity_fingerprint = "identity"
+    return account
+
+
+def _grant(grant_id: str, ends_in: timedelta, clears: list[str], *, use_requires_limit: bool = False) -> Grant:
+    return Grant(
+        id=grant_id,
+        label=grant_id,
+        resets_total=1,
+        resets_left=1,
+        ends_at=(NOW + ends_in).replace(tzinfo=UTC),
+        clears=clears,
+        paused=False,
+        usable_now=True,
+        use_requires_limit=use_requires_limit,
+    )
+
+
+def test_claude_pace_expects_the_expiring_grant_that_clears_the_weekly_window() -> None:
+    account = _with_grants(
+        _account("max5", "default_claude_max_5x", 60),
+        _grant("fable", timedelta(hours=10), ["five_hour", "seven_day_overage_included"]),
+        _grant("at-limit", timedelta(hours=20), ["seven_day"], use_requires_limit=True),
+        _grant("full", timedelta(hours=30), ["five_hour", "seven_day"]),
+    )
+
+    on = _build([account], automatic_redemption=True)
+    off = _build([account])
+
+    assert on is not None and off is not None
+    assert on.next_relief_in_hours == pytest.approx(30.0)
+    assert [event.automatic_account_id for event in on.reset_events] == ["max5"]
+    assert off.next_relief_in_hours == pytest.approx(72.0)
+    assert [event.automatic_account_id for event in off.reset_events] == [None]
 
 
 def test_claude_pace_without_pooled_accounts_is_absent() -> None:

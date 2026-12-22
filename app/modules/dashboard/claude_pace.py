@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from app.core.utils.time import naive_utc_to_epoch
 from app.db.models import ClaudeAccount, ClaudeQuotaHistory
 from app.modules.claude.quota import quota_status
+from app.modules.claude.reset_auto import expected_automatic_weekly_resets
 from app.modules.claude.schemas import AccountState
 from app.modules.claude.subscription import quota_weights, subscription_plan
 from app.modules.dashboard.schemas import WeeklyCreditPaceResponse
@@ -44,12 +45,14 @@ def build_claude_weekly_pace(
     now: datetime,
     working_days: set[int] | None,
     smoothing_window_minutes: int,
+    automatic_redemption: bool,
 ) -> WeeklyCreditPaceResponse | None:
     """Pace over enabled, plan-weighted accounts with a fresh seven-day window.
 
     ``seven_day_history`` holds one provenance stream per account over the
     trailing week, ordered by observation time; ``now`` is naive UTC like the
-    history timestamps.
+    history timestamps. With ``automatic_redemption``, banked reset grants are
+    spent before they expire and reset the weekly window then.
     """
 
     inputs: list[PaceAccountInput] = []
@@ -82,6 +85,11 @@ def build_claude_weekly_pace(
                 window_ms=SEVEN_DAY_WINDOW_MINUTES * 60_000.0,
                 history=[_sample(row) for row in seven_day_history.get(account.source_id, ())],
                 ends_at_ms=pending_subscription_end_ms(account.source.subscription_ends_at, now),
+                automatic_resets_ms=(
+                    [at.timestamp() * 1000.0 for at in expected_automatic_weekly_resets(account, state, status_now)]
+                    if automatic_redemption
+                    else ()
+                ),
             )
         )
 

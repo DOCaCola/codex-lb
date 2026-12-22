@@ -120,6 +120,10 @@ export const DepletionSchema = z.object({
 const WeeklyCreditResetEventSchema = z.object({
   at: z.iso.datetime({ offset: true }),
   creditsReturned: z.number(),
+  // The account whose expiring reset is redeemed automatically then, ahead of its own weekly reset.
+  automaticAccountId: z.string().nullable().optional(),
+  // Quota the recent burn leaves unused at an automatic reset; null without a measured burn.
+  unusedCredits: z.number().nullable().optional(),
 });
 
 const WeeklyCreditSubscriptionEndSchema = z.object({

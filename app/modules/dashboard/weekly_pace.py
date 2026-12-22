@@ -4,6 +4,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from math import ceil, inf, isfinite
+from types import MappingProxyType
 from typing import Literal, Protocol
 
 from app.core.usage import PLAN_CAPACITY_CREDITS_SECONDARY
@@ -71,6 +72,10 @@ class PaceAccountInput:
     ``announced_reset_at_ms`` is an announced provider-wide reset, still in the
     future, that the account has not received yet: it resets then as well as at
     its own ``reset_at_ms``.
+
+    ``automatic_resets_ms`` are the times, all in the future and in order, by
+    which automatic redemption spends the account's expiring banked resets: each
+    resets the account like an announced reset.
     """
 
     account_id: str
@@ -81,6 +86,7 @@ class PaceAccountInput:
     history: Sequence[PaceSample]
     ends_at_ms: float | None
     announced_reset_at_ms: float | None = None
+    automatic_resets_ms: Sequence[float] = ()
 
 
 @dataclass(frozen=True)
@@ -96,11 +102,13 @@ class _PaceAccount:
     account_id: str
     full_credits: float
     remaining_credits: float
-    # The next reset: the account's own, or the announced one when that comes first.
+    # The next reset: the account's own, or an announced or automatic one that comes first.
     reset_at_ms: float
+    own_reset_at_ms: float
     window_ms: float
     ends_at_ms: float | None
     announced_reset_at_ms: float | None
+    automatic_resets_ms: Sequence[float]
     forecast_burn_rate_credits_per_hour: float | None
     history: Sequence[PaceSample]
 
@@ -112,14 +120,20 @@ class _PaceAccount:
     def resets_at_announcement(self) -> bool:
         return self.reset_at_ms == self.announced_reset_at_ms
 
+    @property
+    def resets_automatically(self) -> bool:
+        """The next reset spends a banked reset ahead of the account's own and any announced one."""
+        return self.reset_at_ms < self.own_reset_at_ms and not self.resets_at_announcement
+
     def simulation(self) -> _SimulationAccount:
+        announced = () if self.announced_reset_at_ms is None else (self.announced_reset_at_ms,)
         return _SimulationAccount(
             full_credits=self.full_credits,
             balance_credits=self.remaining_credits,
             reset_at_ms=self.reset_at_ms,
             window_ms=self.window_ms,
             ends_at_ms=self.ends_at_ms,
-            announced_reset_at_ms=self.announced_reset_at_ms,
+            early_resets_ms=(*announced, *self.automatic_resets_ms),
         )
 
 
@@ -137,7 +151,8 @@ class _SimulationAccount:
     reset_at_ms: float
     window_ms: float
     ends_at_ms: float | None
-    announced_reset_at_ms: float | None = None
+    # Announced and automatic resets, which cut a window short.
+    early_resets_ms: Sequence[float] = ()
 
     @property
     def expires_at_ms(self) -> float:
@@ -145,13 +160,10 @@ class _SimulationAccount:
         return self.reset_at_ms if self.ends_at_ms is None else min(self.reset_at_ms, self.ends_at_ms)
 
     def refill(self) -> None:
-        """Reset the balance. The next window runs from this reset unless the announced reset cuts it short."""
-        next_reset_at_ms = self.reset_at_ms + self.window_ms
-        announced_at_ms = self.announced_reset_at_ms
-        if announced_at_ms is not None and self.reset_at_ms < announced_at_ms < next_reset_at_ms:
-            next_reset_at_ms = announced_at_ms
+        """Reset the balance. The next window runs from this reset unless an early reset cuts it short."""
+        own_reset_at_ms = self.reset_at_ms + self.window_ms
         self.balance_credits = self.full_credits
-        self.reset_at_ms = next_reset_at_ms
+        self.reset_at_ms = min([own_reset_at_ms, *(at for at in self.early_resets_ms if at > self.reset_at_ms)])
 
 
 def pending_subscription_end(ends_at: datetime | None, now: datetime) -> datetime | None:
@@ -186,11 +198,14 @@ def build_weekly_credit_pace(
     working_days: set[int] | None = None,
     smoothing_window_minutes: int = 30,
     announced_reset: PendingAnnouncedReset | None = None,
+    automatic_resets: Mapping[str, Sequence[datetime]] = MappingProxyType({}),
 ) -> WeeklyCreditPaceResponse | None:
     """Codex weekly credit pace from active, fresh weekly usage rows.
 
     Status and freshness filters stay aligned with the routing pool; the shared
     pace core turns the eligible windows into runway, relief and forecasts.
+    ``automatic_resets`` holds, by account, when automatic redemption spends its
+    expiring reset credits.
     """
 
     now_ms = naive_utc_to_epoch(now) * 1000.0
@@ -235,6 +250,7 @@ def build_weekly_credit_pace(
                     if announced_reset is not None and summary.account_id not in announced_reset.reset_account_ids
                     else None
                 ),
+                automatic_resets_ms=[at.timestamp() * 1000.0 for at in automatic_resets.get(summary.account_id, ())],
             )
         )
 
@@ -277,8 +293,9 @@ def build_weekly_pace(
     A subscription end is a capacity cutoff: the account's schedule ends there,
     resets at or after it bring nothing, and its balance lapses at the end.
 
-    An announced reset ends the current window early: the account's schedule and
-    balance end at the announced time and its next window starts there.
+    An announced reset, or a banked one redeemed automatically before it expires,
+    ends the current window early: the account's schedule and balance end at that
+    time and its next window starts there.
     """
 
     now_ms = naive_utc_to_epoch(now) * 1000.0
@@ -301,8 +318,12 @@ def build_weekly_pace(
         own_reset_at_ms = _advance_reset_at(account_input.reset_at_ms, window_ms, now_ms)
         window_start_ms = own_reset_at_ms - window_ms
         announced_reset_at_ms = account_input.announced_reset_at_ms
-        effective_reset_at_ms = (
-            own_reset_at_ms if announced_reset_at_ms is None else min(own_reset_at_ms, announced_reset_at_ms)
+        effective_reset_at_ms = min(
+            [
+                own_reset_at_ms,
+                *([] if announced_reset_at_ms is None else [announced_reset_at_ms]),
+                *account_input.automatic_resets_ms,
+            ]
         )
         ends_at_ms = account_input.ends_at_ms
         schedule_end_ms = effective_reset_at_ms if ends_at_ms is None else min(effective_reset_at_ms, ends_at_ms)
@@ -342,9 +363,11 @@ def build_weekly_pace(
                 full_credits=full_credits,
                 remaining_credits=actual_remaining_credits,
                 reset_at_ms=effective_reset_at_ms,
+                own_reset_at_ms=own_reset_at_ms,
                 window_ms=window_ms,
                 ends_at_ms=ends_at_ms,
                 announced_reset_at_ms=announced_reset_at_ms,
+                automatic_resets_ms=account_input.automatic_resets_ms,
                 forecast_burn_rate_credits_per_hour=account_rate,
                 history=rows,
             )
@@ -449,7 +472,7 @@ def build_weekly_pace(
         lapsing_credits=lapse.credits if lapse is not None else None,
         lapse_in_hours=lapse.in_hours if lapse is not None else None,
         use_up_rate_credits_per_hour=lapse.use_up_rate_credits_per_hour if lapse is not None else None,
-        reset_events=_reset_events(pace_accounts, now_ms),
+        reset_events=_reset_events(pace_accounts, now_ms, recent_burn_rate),
         announced_reset=_announced_reset(pace_accounts, now_ms, recent_burn_rate),
         subscription_ends=_subscription_ends(pace_accounts, now_ms),
         runway_status=runway_status,
@@ -601,16 +624,56 @@ def _next_relief(accounts: list[_PaceAccount], now_ms: float) -> tuple[float | N
     return max(0.0, (soonest_reset_ms - now_ms) / 3_600_000.0), relief_credits
 
 
-def _reset_events(accounts: list[_PaceAccount], now_ms: float) -> list[WeeklyCreditResetEvent]:
+def _reset_events(
+    accounts: list[_PaceAccount],
+    now_ms: float,
+    burn_rate_credits_per_hour: float | None,
+) -> list[WeeklyCreditResetEvent]:
     horizon_ms = now_ms + DEMAND_WINDOW.total_seconds() * 1000.0
     return [
         WeeklyCreditResetEvent(
             at=datetime.fromtimestamp(account.reset_at_ms / 1000.0, UTC),
             credits_returned=account.full_credits * _used_percent(account) / 100.0,
+            automatic_account_id=account.account_id if account.resets_automatically else None,
+            unused_credits=(
+                _expiring_balances(accounts, now_ms, burn_rate_credits_per_hour, account.reset_at_ms)[
+                    account.account_id
+                ]
+                if account.resets_automatically and burn_rate_credits_per_hour is not None
+                else None
+            ),
         )
         for account in sorted(accounts, key=lambda item: item.reset_at_ms)
         if account.reset_at_ms <= horizon_ms and account.resets_before_end and not account.resets_at_announcement
     ]
+
+
+def _expiring_balances(
+    accounts: list[_PaceAccount],
+    now_ms: float,
+    burn_rate_credits_per_hour: float,
+    at_ms: float,
+) -> dict[str, float]:
+    """What the recent burn leaves on each account whose balance a reset replaces, or an end removes, at ``at_ms``."""
+    burn_rate_credits_per_ms = max(0.0, burn_rate_credits_per_hour) / 3_600_000.0
+    simulation = {account.account_id: account.simulation() for account in accounts}
+    cursor_ms = now_ms
+    while True:
+        account_id, event = min(simulation.items(), key=lambda item: item[1].expires_at_ms)
+        if event.expires_at_ms >= at_ms:
+            break
+        _consume_balance(list(simulation.values()), burn_rate_credits_per_ms * (event.expires_at_ms - cursor_ms))
+        cursor_ms = event.expires_at_ms
+        if event.ends_at_ms is not None and event.ends_at_ms <= event.reset_at_ms:
+            del simulation[account_id]
+        else:
+            event.refill()
+    _consume_balance(list(simulation.values()), burn_rate_credits_per_ms * (at_ms - cursor_ms))
+    return {
+        account_id: account.balance_credits
+        for account_id, account in simulation.items()
+        if account.expires_at_ms == at_ms
+    }
 
 
 def _announced_reset(
@@ -627,29 +690,14 @@ def _announced_reset(
     if not waiting:
         return None
     announced_at_ms = waiting[0].reset_at_ms
-    unused_credits: float | None = None
-    if burn_rate_credits_per_hour is not None:
-        burn_rate_credits_per_ms = max(0.0, burn_rate_credits_per_hour) / 3_600_000.0
-        simulation = [account.simulation() for account in accounts]
-        cursor_ms = now_ms
-        while True:
-            event = min(simulation, key=lambda account: account.expires_at_ms)
-            if event.expires_at_ms >= announced_at_ms:
-                break
-            _consume_balance(simulation, burn_rate_credits_per_ms * (event.expires_at_ms - cursor_ms))
-            cursor_ms = event.expires_at_ms
-            if event.ends_at_ms is not None and event.ends_at_ms <= event.reset_at_ms:
-                simulation.remove(event)
-            else:
-                event.refill()
-        _consume_balance(simulation, burn_rate_credits_per_ms * (announced_at_ms - cursor_ms))
-        unused_credits = sum(
-            account.balance_credits for account in simulation if account.expires_at_ms == announced_at_ms
-        )
     return WeeklyCreditAnnouncedReset(
         at=datetime.fromtimestamp(announced_at_ms / 1000.0, UTC),
         credits_returned=sum(account.full_credits * _used_percent(account) / 100.0 for account in waiting),
-        unused_credits=unused_credits,
+        unused_credits=(
+            sum(_expiring_balances(accounts, now_ms, burn_rate_credits_per_hour, announced_at_ms).values())
+            if burn_rate_credits_per_hour is not None
+            else None
+        ),
     )
 
 

@@ -185,6 +185,8 @@ type RunwayTick = {
   leftPercent: number;
   credits: number;
   atLabel: string;
+  /** Quota left unused at a reset that an expiring banked reset brings; null for any other event. */
+  automatic: { unusedCredits: number } | null;
 };
 
 type RunwayTimeline = {
@@ -197,16 +199,17 @@ type RunwayTimeline = {
   announcedTick: (RunwayTick & { hoursFromNow: number }) | null;
 };
 
-type UpcomingEvent = { hoursFromNow: number; atMs: number; credits: number };
+type TimelineEvent = { at: string; credits: number; automatic?: RunwayTick["automatic"] };
+type UpcomingEvent = { hoursFromNow: number; atMs: number; credits: number; automatic: RunwayTick["automatic"] };
 
-function upcomingEvents(events: { at: string; credits: number }[], nowMs: number): UpcomingEvent[] {
+function upcomingEvents(events: TimelineEvent[], nowMs: number): UpcomingEvent[] {
   return events.flatMap((event): UpcomingEvent[] => {
     const atMs = Date.parse(event.at);
     if (!Number.isFinite(atMs)) {
       return [];
     }
     const hoursFromNow = (atMs - nowMs) / 3_600_000;
-    return hoursFromNow < 0 ? [] : [{ hoursFromNow, atMs, credits: event.credits }];
+    return hoursFromNow < 0 ? [] : [{ hoursFromNow, atMs, credits: event.credits, automatic: event.automatic ?? null }];
   });
 }
 
@@ -224,7 +227,11 @@ function buildRunwayTimeline(
   const etaDate = etaHours != null ? new Date(nowMs + etaHours * 3_600_000) : null;
   const etaAtLabel = etaDate != null && Number.isFinite(etaDate.getTime()) ? formatAbsolute(etaDate.getTime()) : null;
   const upcomingResets = upcomingEvents(
-    (resetEvents ?? []).map((event) => ({ at: event.at, credits: event.creditsReturned })),
+    (resetEvents ?? []).map((event) => ({
+      at: event.at,
+      credits: event.creditsReturned,
+      automatic: event.automaticAccountId != null ? { unusedCredits: event.unusedCredits ?? 0 } : null,
+    })),
     nowMs,
   );
   const upcomingEnds = upcomingEvents(
@@ -250,6 +257,7 @@ function buildRunwayTimeline(
     leftPercent: Math.min(100, (event.hoursFromNow / horizonHours) * 100),
     credits: event.credits,
     atLabel: formatAbsolute(event.atMs),
+    automatic: event.automatic,
   });
   return {
     etaAtLabel,
@@ -530,10 +538,13 @@ function RunwayWeeklyCreditsPaceCard({
               <div
                 key={`reset-${index}`}
                 data-testid="runway-reset-tick"
-                title={t("dashboard.weeklyPace.resetTickTooltip", {
-                  amount: formatUnitAmount(tick.credits, unit),
-                  time: tick.atLabel,
-                })}
+                title={[
+                  t("dashboard.weeklyPace.resetTickTooltip", { amount: formatUnitAmount(tick.credits, unit), time: tick.atLabel }),
+                  ...(tick.automatic ? [t("dashboard.weeklyPace.automaticTick")] : []),
+                  ...(tick.automatic && tick.automatic.unusedCredits > 0
+                    ? [t("dashboard.weeklyPace.announcedTickUnused", { amount: formatUnitAmount(tick.automatic.unusedCredits, unit) })]
+                    : []),
+                ].join(" · ")}
                 className="absolute top-1/2 h-3 w-0.5 -translate-y-1/2 rounded-full bg-foreground/50"
                 style={{ left: `${tick.leftPercent}%` }}
               />

@@ -82,8 +82,14 @@ WeeklyCreditPaceUnit = Literal["credits", "pro_units"]
 
 
 class WeeklyCreditResetEvent(DashboardModel):
+    """The next weekly reset of one account."""
+
     at: datetime
     credits_returned: float
+    # Set when automatic redemption of a banked reset brings this reset, before the account's own one.
+    automatic_account_id: str | None = None
+    # Quota the recent burn leaves on the account at an automatic reset. None without a measured burn.
+    unused_credits: float | None = None
 
 
 class WeeklyCreditSubscriptionEnd(DashboardModel):

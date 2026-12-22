@@ -64,6 +64,7 @@ type RowGroup = { day: number | "announced" | null; events: UpcomingEvent[] };
 const KIND_TONE: Record<Exclude<UpcomingKind, "announcedReset">, SummaryTone> = {
   back: "ok",
   reset: "ok",
+  automaticReset: "ok",
   refill: "ok",
   runsDry: "bad",
   lapse: "warn",
@@ -112,6 +113,8 @@ function predicate(event: UpcomingEvent, t: ReturnType<typeof useTranslation>["t
       return event.window ? t("dashboard.upcoming.event.resetWindow", { window: event.window }) : t("dashboard.upcoming.event.reset");
     case "refill":
       return t("dashboard.upcoming.event.refill", { window: event.window, percent: formatShare(event.percentLeft ?? 0) });
+    case "automaticReset":
+      return t("dashboard.upcoming.event.automaticReset");
     case "runsDry":
       return t("dashboard.upcoming.event.runsDry");
     case "lapse":
@@ -150,6 +153,17 @@ function announcedPredicate(
   }
 }
 
+/** Quota the recent burn leaves unused before a reset replaces it. */
+function UnusedBefore({ unused }: { unused: UpcomingEvent["unused"] }) {
+  const { t } = useTranslation();
+  if (unused === null || unused.value <= 0) return null;
+  return (
+    <span className="block text-amber-700 dark:text-amber-400">
+      {t("dashboard.upcoming.impact.unusedBefore", { amount: formatUnitAmount(unused.value, unused.unit) })}
+    </span>
+  );
+}
+
 /** The right column of an announced reset row: what returns, and what the phase leaves open. */
 function AnnouncedImpact({ event, announcement, phase }: { event: UpcomingEvent; announcement: QuotaResetAnnouncement; phase: AnnouncementPhase }) {
   const { t } = useTranslation();
@@ -172,11 +186,7 @@ function AnnouncedImpact({ event, announcement, phase }: { event: UpcomingEvent;
     <span className="text-right text-xs tabular-nums">
       {amount !== null ? <span className="block font-medium">{t("dashboard.upcoming.impact.gain", { amount })}</span> : null}
       {status ? <span className="block text-muted-foreground">{status}</span> : null}
-      {event.unused && event.unused.value > 0 ? (
-        <span className="block text-amber-700 dark:text-amber-400">
-          {t("dashboard.upcoming.impact.unusedBefore", { amount: formatUnitAmount(event.unused.value, event.unused.unit) })}
-        </span>
-      ) : null}
+      <UnusedBefore unused={event.unused} />
       {phase === "confirmed" ? (
         <span className="block text-muted-foreground" title={formatDateTimeInline(announcement.openUntil, dateDisplayFormat)}>
           {t("dashboard.upcoming.impact.openUntil", { time: formatWeekdayTime(Date.parse(announcement.openUntil), dateDisplayFormat) })}
@@ -207,6 +217,7 @@ function Impact({ event }: { event: UpcomingEvent }) {
     <span className="text-right text-xs tabular-nums">
       <span className="block font-medium">{primary}</span>
       {secondary ? <span className="block text-muted-foreground">{secondary}</span> : null}
+      <UnusedBefore unused={event.unused} />
     </span>
   );
 }

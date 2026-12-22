@@ -16,10 +16,13 @@ before each redemption.
 
 from __future__ import annotations
 
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from app.core.config.inheritable import resolve_inheritable
 from app.core.config.settings import Settings, get_settings
+
+if TYPE_CHECKING:
+    from app.db.models import DashboardSettings
 
 # ``dashboard_settings`` column, ``Settings`` field and provenance key share
 # one name (configuration-tiers).
@@ -61,21 +64,27 @@ async def background_job_enabled(name: str, *, startup_settings: object | None =
     return resolve_background_job_toggle(await get_settings_cache().get(), name, startup_settings=startup_settings)
 
 
+def automatic_reset_redemption_effective(dashboard_settings: DashboardSettings) -> bool:
+    """Whether this settings snapshot lets a sweep redeem expiring Codex reset credits and Claude reset grants.
+
+    Redemption is driven by reset-credit polling, so it stops with that job too.
+    """
+    return bool(dashboard_settings.auto_redeem_reset_credits_before_expiry) and resolve_background_job_toggle(
+        dashboard_settings, "rate_limit_reset_credits_refresh_enabled"
+    )
+
+
 async def automatic_reset_redemption_enabled() -> bool:
     """Whether an automatic sweep may redeem a Codex reset credit or a Claude reset grant now.
 
-    Redemption is driven by reset-credit polling, so it stops with that job too. A redeemed reset
-    cannot be undone, so each redemption asks again after its own upstream reads, right before it
+    A redeemed reset cannot be undone, so each redemption asks again after its own upstream reads, right before it
     reserves the reset, instead of trusting the value read when the sweep started (sub2api
     b34b484). Every dashboard change invalidates the settings cache on all replicas, so this read
     reflects a change made during the sweep.
     """
     from app.core.config.settings_cache import get_settings_cache
 
-    dashboard_settings = await get_settings_cache().get()
-    return bool(dashboard_settings.auto_redeem_reset_credits_before_expiry) and resolve_background_job_toggle(
-        dashboard_settings, "rate_limit_reset_credits_refresh_enabled"
-    )
+    return automatic_reset_redemption_effective(await get_settings_cache().get())
 
 
 def auth_guardian_blocked_by_topology(settings: Settings | None = None) -> bool:

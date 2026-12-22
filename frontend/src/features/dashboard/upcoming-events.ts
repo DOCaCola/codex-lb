@@ -22,7 +22,15 @@ export type UpcomingProvider = "codex" | "claude" | "antigravity";
 /** One weekly pool: Codex, Claude, or an Antigravity model family. */
 export type UpcomingPool = { provider: UpcomingProvider; family: QuotaFamily | null; pace: WeeklyCreditPace };
 
-export type UpcomingKind = "back" | "reset" | "refill" | "runsDry" | "lapse" | "subscriptionEnd" | "announcedReset";
+export type UpcomingKind =
+  | "back"
+  | "reset"
+  | "automaticReset"
+  | "refill"
+  | "runsDry"
+  | "lapse"
+  | "subscriptionEnd"
+  | "announcedReset";
 
 export type UpcomingAmount = { value: number; unit: WeeklyCreditPaceUnit };
 
@@ -44,7 +52,7 @@ export type UpcomingEvent = {
   percentLeft: number | null;
   /** The announcement of an announced reset. */
   announcement: QuotaResetAnnouncement | null;
-  /** Credits the recent burn leaves unused before an announced reset whose time is ahead. */
+  /** Credits the recent burn leaves unused before an automatic reset, or an announced one whose time is ahead. */
   unused: UpcomingAmount | null;
 };
 
@@ -141,6 +149,7 @@ function mergeSimultaneous(events: UpcomingEvent[]): UpcomingEvent[] {
       amount: sumAmounts(row.amount, next.amount),
       poolPercent: sumNullable(row.poolPercent, next.poolPercent),
       percentLeft: minNullable(row.percentLeft, next.percentLeft),
+      unused: sumAmounts(row.unused, next.unused),
     };
   }
   return merged;
@@ -151,6 +160,9 @@ function mergeSimultaneous(events: UpcomingEvent[]): UpcomingEvent[] {
  * accounts coming back, weekly pool resets, low windows refilling, projected run-outs, credits lapsing unspent and
  * subscription ends. Pace hours count from `now`, the moment the dashboard renders them.
  *
+ * An expiring reset that is redeemed automatically before an account's own weekly reset replaces the later events of
+ * that account.
+ *
  * An announced Codex reset is one row, placed at its confirmation, else at its announced time, else at the time of
  * the post. While the announced time is ahead it replaces the later events of the accounts waiting for it. Without
  * a time, or once the time has passed, the row stays whatever the horizon until the announcement closes.
@@ -160,13 +172,21 @@ export function buildUpcomingEvents({ summaries, subscriptionEnds, announcement,
   const timed = summaries.filter(isTimed);
   const covered = new Set<string>();
   const announcedTime = announcement?.resetsAt ? Date.parse(announcement.resetsAt) : null;
+  const automaticTimes = new Map(
+    pools.flatMap((pool) =>
+      (pool.pace.resetEvents ?? []).flatMap((reset) =>
+        reset.automaticAccountId != null ? [[reset.automaticAccountId, Date.parse(reset.at)] as const] : [],
+      ),
+    ),
+  );
   const superseded = (summary: ProviderSummary, at: number) =>
-    announcement !== null &&
-    announcedTime !== null &&
-    announcedTime > now &&
-    at > announcedTime &&
-    summary.kind === "codex" &&
-    !hasAnnouncedReset(announcement, summary.id);
+    at > (automaticTimes.get(summary.id) ?? Infinity) ||
+    (announcement !== null &&
+      announcedTime !== null &&
+      announcedTime > now &&
+      at > announcedTime &&
+      summary.kind === "codex" &&
+      !hasAnnouncedReset(announcement, summary.id));
 
   const returns = timed.flatMap((summary) => {
     const until = summary.notice?.until;
@@ -182,11 +202,23 @@ export function buildUpcomingEvents({ summaries, subscriptionEnds, announcement,
   for (const pool of pools) {
     for (const reset of pool.pace.resetEvents ?? []) {
       const at = Date.parse(reset.at);
-      if (!inHorizon(at) || reset.creditsReturned <= 0) continue;
+      if (!inHorizon(at)) continue;
       const amount = { value: reset.creditsReturned, unit: pool.pace.unit };
       const poolPercent = (reset.creditsReturned / pool.pace.totalFullCredits) * 100;
+      if (reset.automaticAccountId != null) {
+        resets.push(
+          event("automaticReset", at, pool.provider, {
+            accounts: timed.filter((summary) => summary.id === reset.automaticAccountId),
+            amount,
+            poolPercent,
+            unused: reset.unusedCredits != null ? { value: reset.unusedCredits, unit: pool.pace.unit } : null,
+          }),
+        );
+        continue;
+      }
+      if (reset.creditsReturned <= 0) continue;
       const windows = timed
-        .filter((summary) => summary.kind === pool.provider)
+        .filter((summary) => summary.kind === pool.provider && !superseded(summary, at))
         .flatMap((summary) => summary.limits.map((limit) => ({ summary, limit })))
         .filter(({ limit }) => isPoolWindow(pool, limit) && limit.resetAt !== null && sameMoment(Date.parse(limit.resetAt), at));
       // A limited account coming back as its weekly window resets gets the credits on its return row.

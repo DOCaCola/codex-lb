@@ -5,12 +5,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from app.core import usage as usage_core
+from app.core.config.background_jobs import automatic_reset_redemption_effective
 from app.core.crypto import TokenEncryptor
 from app.core.usage.recent import RecentLookbacks
 from app.core.usage.refresh_policy import USAGE_REFRESH_INTERVAL_SECONDS
 from app.core.usage.types import UsageWindowRow
 from app.core.utils.time import utcnow
-from app.db.models import DashboardSettings, UsageHistory
+from app.db.models import Account, DashboardSettings, UsageHistory
 from app.modules.accounts.mappers import RecentUsageBaselines, build_account_summaries
 from app.modules.dashboard.antigravity_pace import build_antigravity_weekly_pace
 from app.modules.dashboard.builders import (
@@ -39,6 +40,8 @@ from app.modules.dashboard.weekly_pace import (
     build_weekly_credit_pace,
     pending_subscription_end,
 )
+from app.modules.rate_limit_reset_credits.automatic import expected_automatic_resets
+from app.modules.rate_limit_reset_credits.store import get_rate_limit_reset_credits_store
 from app.modules.usage.builders import (
     align_bucket_window_start,
     build_activity_summaries,
@@ -248,6 +251,7 @@ class DashboardService:
             working_days=_parse_weekly_pace_working_days(dashboard_settings.weekly_pace_working_days),
             smoothing_window_minutes=dashboard_settings.weekly_pace_smoothing_minutes,
             announced_reset=await self._repo.pending_announced_reset(now),
+            automatic_resets=_automatic_resets(accounts, dashboard_settings, now),
         )
         claude_weekly_pace = await _claude_weekly_pace(self._repo, now, dashboard_settings)
         antigravity_weekly_pace = await _antigravity_weekly_pace(self._repo, now, dashboard_settings)
@@ -310,6 +314,7 @@ class DashboardService:
             working_days=_parse_weekly_pace_working_days(dashboard_settings.weekly_pace_working_days),
             smoothing_window_minutes=dashboard_settings.weekly_pace_smoothing_minutes,
             announced_reset=await self._repo.pending_announced_reset(now),
+            automatic_resets=_automatic_resets(accounts, dashboard_settings, now),
         )
         return DashboardProjectionsResponse(
             depletion_primary=pri_depletion,
@@ -366,12 +371,25 @@ class DashboardService:
             working_days=_parse_weekly_pace_working_days(dashboard_settings.weekly_pace_working_days),
             smoothing_window_minutes=dashboard_settings.weekly_pace_smoothing_minutes,
             announced_reset=await self._repo.pending_announced_reset(now),
+            automatic_resets=_automatic_resets(accounts, dashboard_settings, now),
         )
         return WeeklyPaces(
             codex=codex,
             claude=await _claude_weekly_pace(self._repo, now, dashboard_settings, source_ids=source_ids),
             antigravity=await _antigravity_weekly_pace(self._repo, now, dashboard_settings, source_ids=source_ids),
         )
+
+
+def _automatic_resets(
+    accounts: Collection[Account],
+    dashboard_settings: DashboardSettings,
+    now: datetime,
+) -> dict[str, list[datetime]]:
+    """When automatic redemption resets each Codex account; empty while it is off."""
+    if not automatic_reset_redemption_effective(dashboard_settings):
+        return {}
+    store = get_rate_limit_reset_credits_store()
+    return {account.id: expected_automatic_resets(account, store.get(account.id), now) for account in accounts}
 
 
 async def _claude_weekly_pace(
@@ -395,6 +413,7 @@ async def _claude_weekly_pace(
         now=now,
         working_days=_parse_weekly_pace_working_days(dashboard_settings.weekly_pace_working_days),
         smoothing_window_minutes=dashboard_settings.weekly_pace_smoothing_minutes,
+        automatic_redemption=automatic_reset_redemption_effective(dashboard_settings),
     )
 
 

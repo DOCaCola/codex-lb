@@ -258,6 +258,24 @@ describe("WeeklyCreditsPaceCard runway layout", () => {
     expect(screen.queryByText(/Pro-equivalent/)).not.toBeInTheDocument();
   });
 
+  it("names an expiring reset redeemed automatically on its tick", () => {
+    render(
+      <WeeklyCreditsPaceCard
+        subtitle="Codex · credits"
+        pace={{
+          ...RUNWAY_PACE,
+          resetEvents: [
+            { at: new Date(Date.now() + 26 * 3_600_000).toISOString(), creditsReturned: 5_000, automaticAccountId: "a", unusedCredits: 2_000 },
+          ],
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId("runway-reset-tick").getAttribute("title")).toMatch(
+      /^\+5K credits at .* · expiring reset redeemed automatically · ~2K credits unused before$/,
+    );
+  });
+
   it("marks an announced reset on the runway and names it as the next relief", () => {
     render(
       <WeeklyCreditsPaceCard
