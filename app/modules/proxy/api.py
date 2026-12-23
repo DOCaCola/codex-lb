@@ -384,6 +384,7 @@ from app.modules.proxy.catalog_tag import (
     CatalogScope,
     CatalogTagSource,
     catalog_tag,
+    client_has_catalog,
     get_catalog_tag_cache,
     user_agent_client_version,
 )
@@ -2076,7 +2077,11 @@ async def models(
     request: Request,
     api_key: ApiKeyData | None = Security(validate_proxy_api_key),
 ) -> Response:
-    return await _build_codex_models_response(api_key, client_version=request.query_params.get("client_version"))
+    return await _build_codex_models_response(
+        api_key,
+        client_version=request.query_params.get("client_version"),
+        if_none_match=request.headers.get("if-none-match"),
+    )
 
 
 @router.get("/codex-lb/capabilities", response_model=CodexLbCapabilitiesResponse)
@@ -2188,7 +2193,11 @@ async def v1_models(
     # Codex clients and keep the OpenAI-compatible shape for everyone else.
     client_version = request.query_params.get("client_version")
     if client_version:
-        return await _build_codex_models_response(api_key, client_version=client_version)
+        return await _build_codex_models_response(
+            api_key,
+            client_version=client_version,
+            if_none_match=request.headers.get("if-none-match"),
+        )
     # Claude Code's gateway discovery sends `anthropic-version` and needs the Anthropic list.
     if request.headers.get("anthropic-version") is not None:
         return await _build_anthropic_models_response(api_key, now=time.time())
@@ -3852,7 +3861,12 @@ async def v1_images_variations(
     )
 
 
-async def _build_codex_models_response(api_key: ApiKeyData | None, *, client_version: str | None) -> Response:
+async def _build_codex_models_response(
+    api_key: ApiKeyData | None,
+    *,
+    client_version: str | None,
+    if_none_match: str | None,
+) -> Response:
     reservation = await _enforce_request_limits(
         api_key,
         request_model=None,
@@ -3862,6 +3876,8 @@ async def _build_codex_models_response(api_key: ApiKeyData | None, *, client_ver
         response = await _build_codex_models_response_body(api_key, client_version=client_version)
         tag = catalog_tag(bytes(response.body))
         get_catalog_tag_cache().record(_catalog_scope(api_key, client_version), tag)
+        if client_has_catalog(if_none_match, tag):
+            response = Response(status_code=304)
         response.headers["ETag"] = tag
         response.headers["Cache-Control"] = "private, no-cache"
         response.headers["Vary"] = "Authorization"

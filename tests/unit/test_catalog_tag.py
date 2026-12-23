@@ -8,6 +8,7 @@ from app.modules.proxy.catalog_tag import (
     CatalogTagCache,
     announce_served_catalog,
     catalog_tag,
+    client_has_catalog,
     user_agent_client_version,
 )
 from tests.simulation.virtual_time import VirtualClock
@@ -70,6 +71,21 @@ async def test_tag_is_rebuilt_once_it_expires_and_follows_served_catalogs() -> N
     cache.record(scope, catalog_tag(b"served"))
     assert await cache.get(scope, build) == catalog_tag(b"served")
     assert bodies == []
+
+
+@pytest.mark.parametrize(
+    ("if_none_match", "held"),
+    [
+        ('W/"ours"', True),
+        ('"ours"', True),
+        ('W/"older", W/"ours"', True),
+        ("*", True),
+        ('W/"older"', False),
+        (None, False),
+    ],
+)
+def test_client_holds_the_catalog_its_tags_name(if_none_match, held) -> None:
+    assert client_has_catalog(if_none_match, 'W/"ours"') is held
 
 
 @pytest.mark.parametrize(

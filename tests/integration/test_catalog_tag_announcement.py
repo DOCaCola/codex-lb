@@ -96,6 +96,21 @@ def test_turns_announce_the_tag_of_the_served_catalog(app_instance, monkeypatch,
         assert second["x-models-etag"] == restricted != served.headers["etag"]
 
 
+@pytest.mark.parametrize("path", ["/backend-api/codex/models", "/v1/models"])
+async def test_an_unchanged_catalog_is_not_sent_again(async_client, path) -> None:
+    url = f"{path}?client_version={_VERSION}"
+    served = await async_client.get(url)
+    assert served.status_code == 200
+
+    unchanged = await async_client.get(url, headers={"If-None-Match": served.headers["etag"]})
+    assert (unchanged.status_code, unchanged.content) == (304, b"")
+    for name in ("etag", "cache-control", "vary"):
+        assert unchanged.headers[name] == served.headers[name]
+
+    changed = await async_client.get(url, headers={"If-None-Match": 'W/"older"'})
+    assert (changed.status_code, changed.content) == (200, served.content)
+
+
 def test_a_failed_catalog_build_does_not_fail_the_turn(app_instance, monkeypatch, caplog) -> None:
     _connect_to(monkeypatch, _SequencedUpstreamWebSocket([], deferred_message_batches=[_turn("r1")]))
 

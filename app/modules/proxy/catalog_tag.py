@@ -80,6 +80,14 @@ def catalog_tag(body: bytes) -> str:
     return f'W/"{hashlib.sha256(body).hexdigest()}"'
 
 
+def client_has_catalog(if_none_match: str | None, tag: str) -> bool:
+    """Whether ``If-None-Match`` names the catalog with this tag, by RFC 9110 weak comparison."""
+    if if_none_match is None:
+        return False
+    held = [value.strip().removeprefix("W/") for value in if_none_match.split(",")]
+    return held == ["*"] or tag.removeprefix("W/") in held
+
+
 def user_agent_client_version(user_agent: str | None) -> str | None:
     """The Codex version of a WebSocket client, which sends no ``client_version`` query."""
     match = _USER_AGENT_VERSION_RE.match(user_agent or "")
