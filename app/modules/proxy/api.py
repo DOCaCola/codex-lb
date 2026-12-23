@@ -380,6 +380,13 @@ from app.modules.proxy.account_cache import get_account_selection_cache
 from app.modules.proxy.api_key_usage import estimate_api_key_request_usage
 from app.modules.proxy.capability_routing import required_capability_metadata_values
 from app.modules.proxy.catalog_notes import with_astra_notes_default
+from app.modules.proxy.catalog_tag import (
+    CatalogScope,
+    CatalogTagSource,
+    catalog_tag,
+    get_catalog_tag_cache,
+    user_agent_client_version,
+)
 from app.modules.proxy.checkpoint_handoff import (
     HANDOFF_TIMEOUT_SECONDS,
     CheckpointHandoff,
@@ -1617,6 +1624,7 @@ async def responses_websocket(
         client_ip=resolve_request_client_host(websocket),
         synthesized_turn_state=turn_state if not turn_state_header_present else None,
         capability_header_values=capability_header_values,
+        catalog_tag_source=_served_catalog_tag_source(api_key, websocket.headers.get("user-agent")),
     )
 
 
@@ -2059,6 +2067,7 @@ async def v1_responses_websocket(
         client_ip=resolve_request_client_host(websocket),
         synthesized_turn_state=turn_state if not turn_state_header_present else None,
         capability_header_values=capability_header_values,
+        catalog_tag_source=_served_catalog_tag_source(api_key, websocket.headers.get("user-agent")),
     )
 
 
@@ -3851,12 +3860,49 @@ async def _build_codex_models_response(api_key: ApiKeyData | None, *, client_ver
     )
     try:
         response = await _build_codex_models_response_body(api_key, client_version=client_version)
+        tag = catalog_tag(bytes(response.body))
+        get_catalog_tag_cache().record(_catalog_scope(api_key, client_version), tag)
+        response.headers["ETag"] = tag
         response.headers["Cache-Control"] = "private, no-cache"
         response.headers["Vary"] = "Authorization"
         return response
     finally:
         if reservation is not None:
             await _release_reservation_deferring_cancellation(reservation)
+
+
+def _catalog_scope(api_key: ApiKeyData | None, client_version: str | None) -> CatalogScope:
+    return CatalogScope(
+        api_key_id=api_key.id if api_key is not None else None,
+        persistent_client=client_supports_persistent(client_version),
+    )
+
+
+def _served_catalog_tag_source(api_key: ApiKeyData | None, user_agent: str | None) -> CatalogTagSource | None:
+    """The tag of the catalog this WebSocket client gets from ``/models``."""
+    client_version = user_agent_client_version(user_agent)
+    if client_version is None:
+        # Which catalog this client is served is unknown, so there is no tag to announce.
+        return None
+
+    async def build() -> bytes:
+        current_key = None
+        if api_key is not None:
+            # The key's model policy may have changed since this connection's handshake.
+            async with get_background_session() as session:
+                current_key = await ApiKeysService(ApiKeysRepository(session)).get_key_by_id(api_key.id)
+        response = await _build_codex_models_response_body(current_key, client_version=client_version)
+        return bytes(response.body)
+
+    async def source() -> str | None:
+        try:
+            return await get_catalog_tag_cache().get(_catalog_scope(api_key, client_version), build)
+        except Exception:
+            # The tag only saves a download; the turn that carries it must go on.
+            logger.warning("codex_catalog_tag_unavailable", exc_info=True)
+            return None
+
+    return source
 
 
 async def _build_codex_models_response_body(

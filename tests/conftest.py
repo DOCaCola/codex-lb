@@ -662,6 +662,9 @@ def _reset_global_state() -> None:
     from app.core.openai.prediction_modes import get_model_prediction_modes_cache
 
     get_model_prediction_modes_cache().clear()
+    from app.modules.proxy.catalog_tag import get_catalog_tag_cache
+
+    get_catalog_tag_cache().clear()
     try:
         # Pending workspace-less plan-downgrade confirmations live in a
         # process-global fallback store when persistence is disabled, so a test

@@ -113,6 +113,7 @@ from app.modules.proxy._service.websocket import helpers as websocket_helpers_mo
 from app.modules.proxy._service.websocket import mixin as websocket_mixin
 from app.modules.proxy._service.websocket import mixin as websocket_mixin_module
 from app.modules.proxy.capability_lineage_repository import CapabilityLineageRepository
+from app.modules.proxy.catalog_tag import CatalogTagSource
 from app.modules.proxy.continuity import make_http_bridge_account_neutral_replay_key
 from app.modules.proxy.load_balancer import (
     AccountLease,
@@ -41310,6 +41311,7 @@ async def test_proxy_responses_websocket_replays_staged_turn_before_drain_close(
         downstream_activity: proxy_service._DownstreamWebSocketActivity,
         codex_session_affinity: bool = True,
         continuity_state: proxy_service._WebSocketContinuityState | None = None,
+        catalog_tag_source: CatalogTagSource | None = None,
     ) -> None:
         nonlocal relay_count
         relay_count += 1
@@ -41330,6 +41332,7 @@ async def test_proxy_responses_websocket_replays_staged_turn_before_drain_close(
                 downstream_activity=downstream_activity,
                 codex_session_affinity=codex_session_affinity,
                 continuity_state=continuity_state,
+                catalog_tag_source=catalog_tag_source,
             )
             return
 

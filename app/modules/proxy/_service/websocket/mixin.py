@@ -562,6 +562,7 @@ from app.modules.proxy.capability_routing import (
     reject_capability_signal_outside_response_create,
     strip_capability_metadata,
 )
+from app.modules.proxy.catalog_tag import CatalogTagSource, announce_served_catalog
 from app.modules.proxy.checkpoint_handoff import handoff_store, origin_store
 from app.modules.proxy.checkpoint_history import (
     checkpoint_scope,
@@ -1213,6 +1214,7 @@ async def _process_and_forward_upstream_websocket_text(
     continuity_state: _WebSocketContinuityState | None,
     codex_session_affinity: bool,
     clock: Clock | None = None,
+    catalog_tag_source: CatalogTagSource | None = None,
 ) -> bool:
     parsed_frame = _parse_upstream_websocket_text_frame(text, message=message)
     archive_request_id = await _websocket_archive_request_id_for_message(
@@ -1226,6 +1228,10 @@ async def _process_and_forward_upstream_websocket_text(
         message,
         archive_request_id=archive_request_id,
     )
+    catalog_event = await announce_served_catalog(parsed_frame.event_type, parsed_frame.payload, catalog_tag_source)
+    if catalog_event is not None:
+        parsed_frame = replace(parsed_frame, payload=catalog_event)
+        text = json.dumps(catalog_event, ensure_ascii=True, separators=(",", ":"))
     downstream_text = await proxy._process_upstream_websocket_text(
         text,
         parsed_frame=parsed_frame,
@@ -1721,6 +1727,7 @@ class _WebSocketMixin:
         client_ip: str | None = None,
         synthesized_turn_state: str | None = None,
         capability_header_values: tuple[str, ...] | None = None,
+        catalog_tag_source: CatalogTagSource | None = None,
     ) -> None:
         proxy = cast(_WebSocketServiceProtocol, self)
         source_receiver = SourceWebSocketReceiver(websocket)
@@ -3188,6 +3195,7 @@ class _WebSocketMixin:
                             stream_idle_timeout_seconds=runtime_settings.stream_idle_timeout_seconds,
                             downstream_activity=downstream_activity,
                             codex_session_affinity=codex_session_affinity,
+                            catalog_tag_source=catalog_tag_source,
                         )
                     )
 
@@ -6384,6 +6392,7 @@ class _WebSocketMixin:
         downstream_activity: _DownstreamWebSocketActivity,
         codex_session_affinity: bool = True,
         continuity_state: "_WebSocketContinuityState | None" = None,
+        catalog_tag_source: CatalogTagSource | None = None,
     ) -> None:
         proxy = cast(_WebSocketServiceProtocol, self)
         clock = clock_for(proxy)
@@ -6546,6 +6555,7 @@ class _WebSocketMixin:
                             continuity_state=continuity_state,
                             codex_session_affinity=codex_session_affinity,
                             clock=clock,
+                            catalog_tag_source=catalog_tag_source,
                         ),
                         name=f"proxy-websocket-terminal-{account_id_value}",
                     )
