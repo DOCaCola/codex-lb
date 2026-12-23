@@ -73,11 +73,15 @@ The system SHALL read `retrieveUserQuotaSummary` on refresh and after quota erro
 - **THEN** Gemini requests skip the account until the weekly reset while Claude-family requests may still use it
 
 ### Requirement: Antigravity routing and stickiness
-Antigravity pools SHALL contain only Antigravity accounts. Eligibility MUST require an enabled account in ready credential state without ban, reauth or misconfiguration hold, a catalog entry for the requested family, and no exhausted window or cooldown for its quota family. Selection SHALL use the shared routing strategy with the family's binding window. A conversation SHALL stay on its account unless that account becomes ineligible.
+Antigravity pools SHALL contain only Antigravity accounts. Eligibility MUST require an enabled account in ready credential state without ban, reauth or misconfiguration hold, a catalog entry for the requested family, and no exhausted window or cooldown for its quota family. Selection SHALL use the shared routing strategy with the family's binding window. A conversation SHALL stay on its account unless that account becomes ineligible. A Codex fork without an account of its own SHALL start on the account its declared source thread uses, when that account is eligible, without changing the source thread's account.
 
 #### Scenario: Sticky conversation
 - **WHEN** a conversation's previous turn used an eligible account
 - **THEN** the next turn uses the same account even if another account ranks higher
+
+#### Scenario: Fork of a running conversation
+- **WHEN** a new Codex thread declares `forked_from_thread_id` and that thread's account is eligible
+- **THEN** the fork's first turn uses the same account
 
 ### Requirement: Antigravity Responses adaptation
 Responses requests SHALL be sent to `v1internal:streamGenerateContent?alt=sse` with the native envelope: project, `agent/<cascade>/<unix_ms>/<trajectory>/<step>` request ID, `userAgent: antigravity`, `requestType: agent`, the per-account session ID and labels derived from the conversation. The `used_claude` and `used_claude_conservative` history labels SHALL be omitted, and `used_non_gemini_model` SHALL be `true`, as the native CLI reports it. Instructions SHALL become `systemInstruction`; messages, tool calls, tool outputs and images SHALL map to Gemini contents with exactly one adjacent function response per function call, paired by call ID. Tool schemas SHALL be compiled to the Gemini OpenAPI dialect without changing argument literals; invalid tool names SHALL be encoded reversibly. Declared schema `properties` and replayed function-call arguments SHALL order object keys by byte order at every depth, as the CLI encodes them from Go maps. Freeform tools SHALL round-trip raw input exactly and emit custom tool events. `tool_choice` none, auto, required and specific function SHALL keep their semantics; `none` SHALL keep the tool declarations and send calling mode `NONE`, so the cached prompt prefix stays unchanged.
