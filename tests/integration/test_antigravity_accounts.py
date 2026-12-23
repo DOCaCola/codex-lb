@@ -1,20 +1,35 @@
 import asyncio
+import base64
+import hashlib
 import json
+import math
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from pydantic import SecretStr
+from sqlalchemy import update
 
-from app.db.models import AntigravityClientBuild
+from app.db.models import AntigravityAccount, AntigravityClientBuild, AntigravityCooldown, AntigravityOAuthFlow
 from app.db.session import SessionLocal
 from app.modules.antigravity import oauth
 from app.modules.antigravity.client import CloudCodeClient, LoadCodeAssist
-from app.modules.antigravity.constants import GO_SKIP_AUTO_HEADERS, SKIP_SIGNATURE, OAuthClient
+from app.modules.antigravity.constants import (
+    GO_SKIP_AUTO_HEADERS,
+    REDIRECT_URI,
+    REQUIRED_SCOPES,
+    SKIP_SIGNATURE,
+    OAuthClient,
+)
+from app.modules.antigravity.errors import AntigravityError
+from app.modules.antigravity.scheduler import AntigravityRefreshScheduler
 from app.modules.antigravity.schemas import Credentials, UserInfo
+from app.modules.antigravity.service import AntigravityService
+from app.modules.antigravity.version import AntigravityVersionService
 from tests.integration.model_source_helpers import _enable_api_key_auth
 
 pytestmark = pytest.mark.integration
@@ -719,3 +734,156 @@ async def test_imported_account_exposes_its_catalog_families(async_client, pool)
     models = await async_client.get("/backend-api/codex/models?client_version=0.163.0")
     slugs = {model["slug"] for model in models.json()["models"]}
     assert {GEMINI, CLAUDE} <= slugs
+
+
+@pytest.fixture
+def token_requests(monkeypatch):
+    """Google's token endpoint: each code belongs to the account it names."""
+    forms: list[dict[str, str]] = []
+
+    async def token(form: dict[str, str]) -> oauth.TokenResponse:
+        forms.append(form)
+        return oauth.TokenResponse.model_validate(
+            {
+                "access_token": f"access-{form['code']}",
+                "refresh_token": form["code"],
+                "expires_in": 3600,
+                "scope": " ".join(REQUIRED_SCOPES),
+            }
+        )
+
+    monkeypatch.setattr(oauth, "_token", token)
+    return forms
+
+
+async def start_sign_in(async_client, **body: str) -> dict[str, str]:
+    response = await async_client.post("/api/antigravity-accounts/oauth/start", json=body)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def complete_sign_in(async_client, state: str, code: str):
+    return await async_client.post("/api/antigravity-accounts/oauth/complete", json={"state": state, "code": code})
+
+
+async def test_sign_in_adds_a_paused_account_and_spends_its_code_once(async_client, pool, token_requests):
+    flow = await start_sign_in(async_client, name="gamma")
+    callback = f"{REDIRECT_URI}?state={flow['state']}&code=gamma"
+
+    response = await complete_sign_in(async_client, flow["state"], callback)
+
+    assert response.status_code == 200, response.text
+    account = response.json()
+    assert (account["name"], account["email"], account["isEnabled"]) == ("gamma", "gamma@example.com", False)
+    assert {family["id"] for family in account["state"]["catalog"]} >= {GEMINI.partition("/")[2]}
+    (form,) = token_requests
+    query = parse_qs(urlparse(flow["authorizationUrl"]).query)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(form["code_verifier"].encode()).digest()).rstrip(b"=").decode()
+    assert query["state"] == [flow["state"]]
+    assert query["code_challenge"] == [challenge]
+
+    replay = await complete_sign_in(async_client, flow["state"], callback)
+    assert replay.status_code == 400
+    assert "already been used" in replay.json()["error"]["message"]
+    assert len(token_requests) == 1
+
+
+async def test_sign_in_checks_its_state_and_expiry_before_spending_the_code(async_client, pool, token_requests):
+    flow = await start_sign_in(async_client, name="gamma")
+    foreign = await complete_sign_in(async_client, flow["state"], f"{REDIRECT_URI}?state=other&code=gamma")
+    assert foreign.status_code == 400
+    assert "state does not match" in foreign.json()["error"]["message"]
+    # A mistyped paste leaves the sign-in open.
+    accepted = await complete_sign_in(async_client, flow["state"], "gamma")
+    assert accepted.status_code == 200, accepted.text
+
+    late = await start_sign_in(async_client, name="delta")
+    async with SessionLocal() as session:
+        await session.execute(update(AntigravityOAuthFlow).values(expires_at=datetime(2026, 1, 1)))
+        await session.commit()
+    expired = await complete_sign_in(async_client, late["state"], "delta")
+    assert expired.status_code == 400
+    assert "expired" in expired.json()["error"]["message"]
+    assert [form["code"] for form in token_requests] == ["gamma"]
+
+
+async def test_sign_in_again_only_replaces_the_same_google_account(async_client, pool, token_requests):
+    unknown = await async_client.post(
+        "/api/antigravity-accounts/oauth/start", json={"name": "alpha", "sourceId": "src_missing"}
+    )
+    assert unknown.status_code == 404
+
+    other = await start_sign_in(async_client, name="alpha", sourceId=pool[0])
+    mismatch = await complete_sign_in(async_client, other["state"], "beta")
+    assert mismatch.status_code == 400
+    assert mismatch.json()["error"]["code"] == "antigravity_identity_mismatch"
+
+    same = await start_sign_in(async_client, name="alpha", sourceId=pool[0])
+    replaced = await complete_sign_in(async_client, same["state"], "alpha-again")
+    assert replaced.status_code == 200, replaced.text
+    assert (replaced.json()["id"], replaced.json()["isEnabled"]) == (pool[0], True)
+    accounts = (await async_client.get("/api/antigravity-accounts")).json()["accounts"]
+    assert {account["id"] for account in accounts} == set(pool)
+
+
+async def test_exhausted_pool_reports_when_the_first_account_returns(async_client, pool, monkeypatch):
+    captured = install_upstream(monkeypatch)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    first = now + timedelta(minutes=10)
+    async with SessionLocal() as session:
+        for source_id, until in zip(pool, (now + timedelta(hours=3), first), strict=True):
+            session.add(
+                AntigravityCooldown(source_id=source_id, scope="family:gemini", until=until, reason="quota_exhausted")
+            )
+        await session.commit()
+
+    response = await async_client.post(
+        "/backend-api/codex/responses",
+        json={"model": GEMINI, "input": "Hi", "stream": False, "prompt_cache_key": "conversation-exhausted"},
+        headers={"session_id": "conversation-exhausted"},
+    )
+
+    assert response.status_code == 429, response.text
+    error = response.json()["error"]
+    assert (error["type"], error["code"]) == ("usage_limit_reached", "antigravity_pool_rate_limited")
+    assert error["resets_at"] == math.ceil(first.replace(tzinfo=UTC).timestamp())
+    assert 590 <= error["resets_in_seconds"] <= 600
+    assert response.headers["retry-after"] == str(error["resets_in_seconds"])
+    assert captured == []
+    # The Claude models of the same accounts have their own quota.
+    assert (await ask(async_client, CLAUDE))["status"] == "completed"
+
+
+async def test_scheduled_refresh_covers_usable_accounts_and_survives_a_failure(async_client, pool, monkeypatch):
+    refreshed: list[str] = []
+    checks = AsyncMock()
+
+    async def refresh(self, source_id: str, *, force: bool = True) -> None:
+        assert force is False
+        refreshed.append(source_id)
+        if source_id == failing:
+            raise AntigravityError("Google is unreachable")
+
+    monkeypatch.setattr(AntigravityService, "refresh", refresh)
+    monkeypatch.setattr(AntigravityVersionService, "refresh", checks)
+    scheduler = AntigravityRefreshScheduler()
+
+    failing = pool[0]
+    await scheduler.refresh_once()
+    assert sorted(refreshed) == sorted(pool)
+    checks.assert_awaited_once()
+
+    refreshed.clear()
+    paused = await async_client.patch(f"/api/antigravity-accounts/{pool[0]}", json={"isEnabled": False})
+    assert paused.status_code == 200, paused.text
+    await scheduler.refresh_once()
+    assert refreshed == [pool[1]]
+
+    refreshed.clear()
+    checks.reset_mock()
+    async with SessionLocal() as session:
+        await session.execute(update(AntigravityAccount).values(hold="banned"))
+        await session.commit()
+    await scheduler.refresh_once()
+    assert refreshed == []
+    checks.assert_not_awaited()

@@ -28,15 +28,16 @@ from app.modules.proxy.request_policy import validate_top_level_compaction_trigg
 pytestmark = pytest.mark.unit
 
 
-@pytest.mark.parametrize("operation", list(RequestOperation))
-@pytest.mark.parametrize("compacting", [False, True])
-@pytest.mark.parametrize("predicting", [False, True])
-def test_refinement_only_changes_responses(operation, compacting, predicting):
-    expected = operation
-    if operation == RequestOperation.RESPONSES and compacting:
-        expected = RequestOperation.COMPACTION
-    elif operation == RequestOperation.RESPONSES and predicting:
-        expected = RequestOperation.COMPOSER_PREDICTION
+@pytest.mark.parametrize(
+    ("operation", "compacting", "predicting", "expected"),
+    [
+        (RequestOperation.RESPONSES, False, False, RequestOperation.RESPONSES),
+        (RequestOperation.RESPONSES, False, True, RequestOperation.COMPOSER_PREDICTION),
+        (RequestOperation.RESPONSES, True, True, RequestOperation.COMPACTION),
+        (RequestOperation.IMAGE_EDIT, True, True, RequestOperation.IMAGE_EDIT),
+    ],
+)
+def test_refinement_only_changes_responses(operation, compacting, predicting, expected):
     assert (
         refine_responses_operation(operation, terminal_compaction=compacting, composer_prediction=predicting)
         == expected

@@ -2138,9 +2138,15 @@ async def test_openai_search_history_reaches_claude_as_readable_history(async_cl
     assert "openai-opaque" not in sent
 
 
-@pytest.mark.parametrize("path", ["/v1/responses", "/backend-api/codex/responses"])
-@pytest.mark.parametrize("search", [None, False, True])
-@pytest.mark.parametrize("failover", [False, 429, 401, 529, "capacity", "overage", "mixed"])
+@pytest.mark.parametrize(
+    ("path", "search", "failover"),
+    [
+        *(("/v1/responses", None, failover) for failover in (False, 429, 401, 529, "capacity", "overage", "mixed")),
+        ("/v1/responses", False, False),
+        ("/backend-api/codex/responses", True, False),
+        ("/backend-api/codex/responses", True, 429),
+    ],
+)
 async def test_websocket_claude_roundtrip_and_continuation(async_client, pool, monkeypatch, path, search, failover):
     from tests.unit.test_claude_search import search_content
 

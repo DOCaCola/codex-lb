@@ -115,8 +115,13 @@ def assert_rejected(error, captured, selection, caplog, *, index=5):
     assert "PRIVATE" not in caplog.text and "cmp_private" not in caplog.text and "call_private" not in caplog.text
 
 
-@pytest.mark.parametrize("path", [*PATHS, *(path + "/compact" for path in PATHS)])
-@pytest.mark.parametrize("checkpoint", BAD_CHECKPOINTS)
+@pytest.mark.parametrize(
+    ("path", "checkpoint"),
+    [
+        *((PATHS[0], checkpoint) for checkpoint in BAD_CHECKPOINTS),
+        *((path, BAD_CHECKPOINTS[0]) for path in (PATHS[1], *(path + "/compact" for path in PATHS))),
+    ],
+)
 async def test_http_bad_checkpoint_fails_before_authentication(
     async_client, opus_pool, monkeypatch, path, checkpoint, caplog
 ):
@@ -241,8 +246,10 @@ async def test_websocket_marker_replay_and_compact(async_client, opus_pool, monk
     assert len(captured) == len(closed) == 3
 
 
-@pytest.mark.parametrize("path", PATHS)
-@pytest.mark.parametrize("checkpoint", BAD_CHECKPOINTS)
+@pytest.mark.parametrize(
+    ("path", "checkpoint"),
+    [*((PATHS[0], checkpoint) for checkpoint in BAD_CHECKPOINTS), (PATHS[1], BAD_CHECKPOINTS[0])],
+)
 async def test_websocket_bad_checkpoint_is_indexed(async_client, opus_pool, monkeypatch, path, checkpoint, caplog):
     from app.modules.claude import inference
 

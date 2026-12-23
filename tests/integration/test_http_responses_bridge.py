@@ -11441,10 +11441,20 @@ async def test_backend_responses_http_bridge_unanchored_thread_leaves_the_accoun
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path", ["/v1/responses", "/backend-api/codex/responses"])
-@pytest.mark.parametrize("reset_field", ["resets_at", "resets_in_seconds"])
-@pytest.mark.parametrize("client_anchor", [False, True], ids=["proxy-injected", "client-supplied"])
-@pytest.mark.parametrize("transport_policy", ["always_websocket", "smart"])
+@pytest.mark.parametrize(
+    ("path", "reset_field", "client_anchor", "transport_policy"),
+    # Every pair of values, without the full product.
+    [
+        ("/v1/responses", "resets_at", False, "smart"),
+        ("/v1/responses", "resets_in_seconds", True, "smart"),
+        ("/v1/responses", "resets_at", True, "always_websocket"),
+        ("/v1/responses", "resets_in_seconds", False, "always_websocket"),
+        ("/backend-api/codex/responses", "resets_in_seconds", False, "always_websocket"),
+        ("/backend-api/codex/responses", "resets_in_seconds", True, "always_websocket"),
+        ("/backend-api/codex/responses", "resets_at", True, "smart"),
+        ("/backend-api/codex/responses", "resets_at", False, "smart"),
+    ],
+)
 async def test_http_bridge_rate_limited_owner_preserves_reset_and_recovers_full_resend(
     async_client, app_instance, monkeypatch, caplog, path, reset_field, client_anchor, transport_policy
 ):

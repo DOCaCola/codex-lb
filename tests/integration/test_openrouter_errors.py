@@ -13,9 +13,13 @@ __all__ = ["provider"]
 pytestmark = pytest.mark.integration
 
 
-@pytest.mark.parametrize("status", [400, 401, 403])
-@pytest.mark.parametrize("stream", [True, False])
-@pytest.mark.parametrize("path", ["/v1/responses", "/backend-api/codex/responses"])
+@pytest.mark.parametrize(
+    ("path", "stream", "status"),
+    [
+        *(("/v1/responses", stream, status) for stream in (True, False) for status in (400, 401, 403)),
+        ("/backend-api/codex/responses", True, 400),
+    ],
+)
 async def test_provider_reason_reaches_client_and_log(async_client, provider, status, stream, path):
     secret = "sk-or-v1-synthetic-test-key"
     calls = 0

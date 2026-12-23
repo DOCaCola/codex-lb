@@ -255,12 +255,40 @@ def test_google_wire_names_pass_valid_names_unchanged() -> None:
             },
             "input[0]",
         ),
+        *(
+            ({"input": [{"role": "user", "content": [{"type": "input_image", "image_url": url}]}]}, "input[0]")
+            for url in ("https://example.com/a.png", "data:image/gif;base64,aGk=", "data:image/png;base64,not base64")
+        ),
     ],
 )
 def test_unsupported_requests_fail_explicitly(payload: dict[str, Any], param: str) -> None:
     with pytest.raises(ClientPayloadError) as raised:
         _project(payload)
     assert raised.value.param == param
+
+
+def test_images_reach_google_as_inline_data() -> None:
+    image = {"type": "input_image", "image_url": "data:image/png;base64,aGk="}
+    inline = {"inlineData": {"mimeType": "image/png", "data": "aGk="}}
+    projection = _project(
+        {
+            "input": [
+                {"role": "user", "content": [{"type": "input_text", "text": "Look"}, image]},
+                {"type": "function_call", "call_id": "c", "name": "shell", "arguments": "{}"},
+                {
+                    "type": "function_call_output",
+                    "call_id": "c",
+                    "output": [{"type": "input_text", "text": "ok"}, image],
+                },
+            ],
+            "tools": [SHELL],
+        }
+    )
+    question, _, result = projection.request["contents"]
+    assert question["parts"] == [{"text": "Look"}, inline]
+    # A function response holds text only, so its images follow as sibling parts.
+    assert [next(iter(part)) for part in result["parts"]] == ["functionResponse", "inlineData"]
+    assert result["parts"][1] == inline
 
 
 def test_reference_copies_are_bounded_across_the_request() -> None:

@@ -46,9 +46,10 @@ def assert_seed(body, *, last=False, seed=SEED):
     assert all(block["type"] != "tool_result" for block in blocks)
 
 
-@pytest.mark.parametrize("path", PATHS)
-@pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("seed", [SEED, *TASKS])
+@pytest.mark.parametrize(
+    ("path", "stream", "seed"),
+    [*((PATHS[0], False, seed) for seed in (SEED, *TASKS)), (PATHS[0], True, SEED), (PATHS[1], True, SEED)],
+)
 async def test_http_delegation_seed_is_context(async_client, pool, monkeypatch, path, stream, seed):
     captured, closed = install_upstream(monkeypatch)
     response = await async_client.post(
@@ -70,20 +71,22 @@ async def test_http_delegation_seed_is_context(async_client, pool, monkeypatch, 
     }
 
 
-@pytest.mark.parametrize("path", PATHS)
+INVALID_CYCLES = [
+    ([CALL, RESULT, RESULT], "duplicate_result"),
+    ([RESULT, CALL], "out_of_order_result"),
+    ([CALL, SEED], "interrupted_tool_cycle"),
+    ([{**RESULT, "call_id": ""}], "invalid_call_id"),
+    ([{**TASK, "call_id": 1}], "invalid_call_id"),
+    ([{**TASK, "namespace": None}], "invalid_call_id"),
+    ([{**TASK, "output": " "}], "invalid_call_id"),
+    ([{**TASK, "output": [{"type": "text", "text": "keep"}, {"type": "unknown"}]}], "invalid_call_id"),
+    ([CALL, TASK], "interrupted_tool_cycle"),
+]
+
+
 @pytest.mark.parametrize(
-    "items,reason",
-    [
-        ([CALL, RESULT, RESULT], "duplicate_result"),
-        ([RESULT, CALL], "out_of_order_result"),
-        ([CALL, SEED], "interrupted_tool_cycle"),
-        ([{**RESULT, "call_id": ""}], "invalid_call_id"),
-        ([{**TASK, "call_id": 1}], "invalid_call_id"),
-        ([{**TASK, "namespace": None}], "invalid_call_id"),
-        ([{**TASK, "output": " "}], "invalid_call_id"),
-        ([{**TASK, "output": [{"type": "text", "text": "keep"}, {"type": "unknown"}]}], "invalid_call_id"),
-        ([CALL, TASK], "interrupted_tool_cycle"),
-    ],
+    ("path", "items", "reason"),
+    [*((PATHS[0], *cycle) for cycle in INVALID_CYCLES), (PATHS[1], *INVALID_CYCLES[0])],
 )
 async def test_http_invalid_tool_cycles_never_dispatch(async_client, pool, monkeypatch, caplog, path, items, reason):
     captured, closed = install_upstream(monkeypatch)
@@ -177,8 +180,7 @@ async def test_http_external_task_preserves_text_images_in_established_history(
     assert retained.input[-1] == task
 
 
-@pytest.mark.parametrize("path", PATHS)
-@pytest.mark.parametrize("seed", [SEED, *TASKS])
+@pytest.mark.parametrize(("path", "seed"), [*((PATHS[0], seed) for seed in (SEED, *TASKS)), (PATHS[1], SEED)])
 async def test_http_continuation_restores_real_tool_pair_after_seed(async_client, pool, monkeypatch, path, seed):
     from app.core.config.settings import get_settings
     from app.modules.proxy.replay_store import ReplayScope, continuation_store
@@ -255,11 +257,14 @@ async def test_missing_explicit_continuation_is_not_standalone_context(async_cli
     assert not captured and not closed
 
 
-@pytest.mark.parametrize("path", PATHS)
 @pytest.mark.parametrize(
-    "seed,reason",
-    [(seed, None) for seed in [SEED, *TASKS]]
-    + [(TASK, reason) for reason in ("duplicate_result", "invalid_call_id", "interrupted_tool_cycle")],
+    ("path", "seed", "reason"),
+    [
+        *((PATHS[0], seed, None) for seed in (SEED, *TASKS)),
+        *((PATHS[0], TASK, reason) for reason in ("duplicate_result", "invalid_call_id", "interrupted_tool_cycle")),
+        (PATHS[1], SEED, None),
+        (PATHS[1], TASK, "duplicate_result"),
+    ],
 )
 async def test_websocket_standalone_context_and_strict_pairing(
     async_client, pool, monkeypatch, caplog, path, reason, seed

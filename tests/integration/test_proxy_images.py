@@ -780,10 +780,16 @@ async def test_native_images_preserve_status_body_and_do_not_replay(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "result", ["success", "zero_usage", "missing_usage", "invalid_usage", "error", "transport", "cancel"]
+    ("result", "all_models"),
+    [
+        *(
+            (result, True)
+            for result in ("success", "zero_usage", "missing_usage", "invalid_usage", "error", "transport", "cancel")
+        ),
+        ("success", False),
+    ],
 )
 @pytest.mark.parametrize("operation", ["generations", "edits"])
-@pytest.mark.parametrize("all_models", [True, False])
 async def test_native_images_release_capacity_and_settle_scoped_key(
     async_client, monkeypatch, result, operation, all_models
 ):

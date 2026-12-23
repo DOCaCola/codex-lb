@@ -3,7 +3,10 @@ from __future__ import annotations
 import asyncio
 import gc
 import os
+import shutil
+import sqlite3
 import tempfile
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -145,17 +148,48 @@ def _recreate_test_schema(sync_conn) -> None:
     seed_default_auth_providers(sync_conn)
 
 
-def _reset_test_database(sync_conn) -> None:
-    _recreate_test_schema(sync_conn)
+# The freshly built test schema, kept in memory once this process has built it.
+_schema_template: sqlite3.Connection | None = None
+
+
+def _raise_when_locked(status: int, remaining: int, total: int) -> None:
+    # Connection.backup retries a locked database forever; the connection's own timeout has already waited.
+    del remaining, total
+    if status not in (sqlite3.SQLITE_OK, sqlite3.SQLITE_DONE):
+        raise sqlite3.OperationalError("database is locked")
+
+
+def _save_schema_template() -> sqlite3.Connection:
+    template = sqlite3.connect(":memory:", check_same_thread=False)
+    with closing(sqlite3.connect(TEST_DB_PATH)) as source:
+        source.backup(template)
+    return template
+
+
+def _restore_schema_template(template: sqlite3.Connection) -> None:
+    with closing(sqlite3.connect(TEST_DB_PATH, timeout=30)) as target:
+        target.execute("PRAGMA synchronous=OFF")
+        template.backup(target, progress=_raise_when_locked)
 
 
 @pytest_asyncio.fixture
 async def _reset_db_state():
+    """Give the test an empty, seeded database.
+
+    Building the schema dominates database test setup, so a SQLite run builds
+    it once per process and then copies it over whatever the last test left."""
     from app.db.session import close_db
 
+    global _schema_template
+
     await close_db()
+    if _schema_template is not None:
+        await asyncio.to_thread(_restore_schema_template, _schema_template)
+        return True
     async with engine.begin() as conn:
-        await conn.run_sync(_reset_test_database)
+        await conn.run_sync(_recreate_test_schema)
+    if engine.url.database == str(TEST_DB_PATH):
+        _schema_template = await asyncio.to_thread(_save_schema_template)
     return True
 
 
@@ -216,6 +250,11 @@ def pytest_collection_finish() -> None:
     pausing the event loop long enough to trip tests' short timeouts."""
     gc.collect()
     gc.freeze()
+
+
+def pytest_unconfigure() -> None:
+    """Remove this process's data directory; each run used to leave one behind per worker."""
+    shutil.rmtree(TEST_DB_DIR, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)

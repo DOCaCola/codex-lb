@@ -17,22 +17,29 @@ from tests.integration.test_claude_routing import pool as pool
 
 pytestmark = pytest.mark.integration
 
+# Messages and Responses recover in separate handlers; the second Responses URL proves its own with one case.
+FULL_PATHS = ("/v1/messages", "/v1/responses")
+CODEX_PATH = "/backend-api/codex/responses"
+
+REFUSALS = {
+    "529": (529, "overloaded_error", "0", {}, 1, 2),
+    "503_overloaded": (503, "overloaded_error", "0", {}, 1, 2),
+    "503_generic": (503, "api_error", "0", {}, 1, 2),
+    "500_twice": (500, "api_error", None, {}, 2, 3),
+    "declined": (503, "api_error", "0", {"x-should-retry": "false"}, 1, 1),
+    "400": (400, "invalid_request_error", None, {}, 1, 1),
+    "hint_exceeds_window": (529, "overloaded_error", "120", {}, 1, 1),
+    "exhausted": (529, "overloaded_error", "0", {}, 9, 4),
+}
+
 
 @pytest.mark.parametrize(
-    "status,kind,hint,headers,failures,sends",
+    "path,status,kind,hint,headers,failures,sends",
     [
-        (529, "overloaded_error", "0", {}, 1, 2),
-        (503, "overloaded_error", "0", {}, 1, 2),
-        (503, "api_error", "0", {}, 1, 2),
-        (500, "api_error", None, {}, 2, 3),
-        (503, "api_error", "0", {"x-should-retry": "false"}, 1, 1),
-        (400, "invalid_request_error", None, {}, 1, 1),
-        (529, "overloaded_error", "120", {}, 1, 1),
-        (529, "overloaded_error", "0", {}, 9, 4),
+        *(pytest.param(path, *case, id=f"{path}-{name}") for path in FULL_PATHS for name, case in REFUSALS.items()),
+        pytest.param(CODEX_PATH, *REFUSALS["529"], id=f"{CODEX_PATH}-529"),
     ],
-    ids=["529", "503_overloaded", "503_generic", "500_twice", "declined", "400", "hint_exceeds_window", "exhausted"],
 )
-@pytest.mark.parametrize("path", ["/v1/messages", "/v1/responses", "/backend-api/codex/responses"])
 async def test_http_transient_refusal_policy(
     async_client, pool, monkeypatch, status, kind, hint, headers, failures, sends, path
 ):
@@ -85,17 +92,35 @@ async def test_http_transient_refusal_policy(
 _KEY = ConnectionKey("api.anthropic.com", 443, True, True, None, None, None)
 
 
+CONNECT_FAILURES = {
+    "dns_recovers": (
+        aiohttp.ClientConnectorDNSError(_KEY, OSError(-3, "Temporary failure in name resolution")),
+        2,
+        3,
+        200,
+    ),
+    "refused_exhausts_budget": (
+        aiohttp.ClientConnectorError(_KEY, ConnectionRefusedError(111, "refused")),
+        9,
+        4,
+        502,
+    ),
+    "tls": (aiohttp.ClientConnectorCertificateError(_KEY, ssl.SSLCertVerificationError("bad cert")), 9, 1, 502),
+    "after_dispatch": (aiohttp.ServerDisconnectedError(), 9, 1, 502),
+}
+
+
 @pytest.mark.parametrize(
-    "failure,failures,sends,status",
+    "path,failure,failures,sends,status",
     [
-        (aiohttp.ClientConnectorDNSError(_KEY, OSError(-3, "Temporary failure in name resolution")), 2, 3, 200),
-        (aiohttp.ClientConnectorError(_KEY, ConnectionRefusedError(111, "refused")), 9, 4, 502),
-        (aiohttp.ClientConnectorCertificateError(_KEY, ssl.SSLCertVerificationError("bad cert")), 9, 1, 502),
-        (aiohttp.ServerDisconnectedError(), 9, 1, 502),
+        *(
+            pytest.param(path, *case, id=f"{path}-{name}")
+            for path in FULL_PATHS
+            for name, case in CONNECT_FAILURES.items()
+        ),
+        pytest.param(CODEX_PATH, *CONNECT_FAILURES["dns_recovers"], id=f"{CODEX_PATH}-dns_recovers"),
     ],
-    ids=["dns_recovers", "refused_exhausts_budget", "tls", "after_dispatch"],
 )
-@pytest.mark.parametrize("path", ["/v1/messages", "/v1/responses", "/backend-api/codex/responses"])
 async def test_pre_dispatch_connect_retry(async_client, pool, monkeypatch, failure, failures, sends, status, path):
     captured, closed = install_upstream(monkeypatch)
     monkeypatch.setattr("app.modules.claude.overload.random.uniform", lambda a, b: 0.001)

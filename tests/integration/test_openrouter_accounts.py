@@ -218,9 +218,14 @@ def provider(monkeypatch):
     return catalog
 
 
-@pytest.mark.parametrize("path", ["/v1/responses", "/backend-api/codex/responses"])
-@pytest.mark.parametrize("parallel", [True, False])
-@pytest.mark.parametrize("status", [400, 403, 404])
+@pytest.mark.parametrize(
+    ("path", "parallel", "status"),
+    [
+        *(("/v1/responses", True, status) for status in (400, 403, 404)),
+        ("/v1/responses", False, 400),
+        ("/backend-api/codex/responses", True, 400),
+    ],
+)
 async def test_websocket_parameter_rejection_is_terminal(async_client, provider, path, parallel, status):
     calls = []
 

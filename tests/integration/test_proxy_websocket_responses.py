@@ -19068,6 +19068,8 @@ def test_v1_responses_websocket_forwards_in_flight_interrupt_and_logs_it_as_canc
         deferred_message_batches=[[], [_upstream_text_message(interrupted)], _completed_turn_messages("resp_next")],
     )
     request_logs = _install_interrupt_test_upstream(monkeypatch, upstream)
+    # The client interrupts a response it has seen start, so its first event must not be held back.
+    monkeypatch.setattr(proxy_support_module, "_WEBSOCKET_PRELUDE_HOLD_SECONDS", 0.0)
 
     with TestClient(app_instance) as client:
         with client.websocket_connect("/v1/responses") as websocket:

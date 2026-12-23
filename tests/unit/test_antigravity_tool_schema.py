@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 
 from app.core.openai.exceptions import ClientPayloadError
+from app.modules.antigravity import tool_schema
 from app.modules.antigravity.tool_schema import (
     MAX_COPIED_REQUEST_BYTES,
     MAX_COPIED_SCHEMA_BYTES,
@@ -175,12 +176,13 @@ def test_request_byte_limit_spans_declarations() -> None:
     assert compiled == MAX_COPIED_REQUEST_BYTES // single.bytes
 
 
-def test_request_node_limit_spans_declarations() -> None:
+def test_request_node_limit_spans_declarations(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tool_schema, "MAX_COPIED_REQUEST_NODES", 500)
     budget = ReferenceCopyBudget()
-    schema = _shared({"type": "string"}, 3_000)
+    schema = _shared({"type": "string"}, 30)
     for _ in range(16):
         _compile(schema, budget)
-    assert budget.nodes == 48_000
+    assert budget.nodes == 480
 
     with pytest.raises(ClientPayloadError, match="in this request expand beyond the size limit"):
         _compile(schema, budget)
