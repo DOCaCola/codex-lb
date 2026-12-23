@@ -104,6 +104,7 @@ from app.core.openai.requests import (
     validate_compact_input_wire_budget,
 )
 from app.core.openai.subagent_messages import UPSTREAM_NAMESPACE, restore_native_collaboration
+from app.core.openai.turn_metadata import CODEX_TURN_METADATA_HEADER
 from app.core.resilience.circuit_breaker import (
     CircuitBreaker,
     CircuitBreakerOpenError,
@@ -142,7 +143,6 @@ from app.core.utils.sse import (
 )
 
 CODEX_INSTALLATION_ID_HEADER = "x-codex-installation-id"
-CODEX_TURN_METADATA_HEADER = "x-codex-turn-metadata"
 CODEX_ROUTING_HINT_HEADER = "x-codex-routing-hint"
 CODEX_LB_REQUIRED_CAPABILITY_HEADER = "x-codex-lb-required-capability"
 CODEX_RESPONSES_LITE_HEADER = "x-openai-internal-codex-responses-lite"

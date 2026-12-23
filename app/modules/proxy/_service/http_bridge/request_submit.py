@@ -16,7 +16,6 @@ from app.core.clients.files import create_file as core_create_file  # noqa: F401
 from app.core.clients.files import finalize_file as core_finalize_file  # noqa: F401
 from app.core.clients.proxy import (  # noqa: F401
     CODEX_INSTALLATION_ID_HEADER,
-    CODEX_TURN_METADATA_HEADER,
     MAX_SSE_EVENT_BYTES,
     ImageFetchSession,
     ProxyResponseError,
@@ -66,6 +65,7 @@ from app.core.openai.requests import (
     ResponsesRequest,
     sanitize_native_responses_input,
 )
+from app.core.openai.turn_metadata import CODEX_TURN_METADATA_HEADER
 from app.core.resilience.overload import is_local_overload_error_code
 from app.core.types import JsonObject, JsonValue
 from app.core.utils.encoded_json import encode_json_object_by_item

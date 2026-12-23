@@ -148,6 +148,8 @@ const EXPECTED_ENDPOINTS = [
 	"DELETE /api/settings/hidden-models/:slug*",
 	"PUT /api/settings/model-display-names/:slug*",
 	"DELETE /api/settings/model-display-names/:slug*",
+	"PUT /api/settings/model-prediction-modes/:slug*",
+	"DELETE /api/settings/model-prediction-modes/:slug*",
 	"GET /api/settings/quota-reset-webhook",
 	"GET /api/settings/quota-reset-webhook/destination",
 	"GET /api/settings/quota-reset-feeds",

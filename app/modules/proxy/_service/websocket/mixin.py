@@ -100,7 +100,7 @@ from app.core.openai.requests import (
     ResponsesRequest,
     validate_passthrough_depth,
 )
-from app.core.openai.turn_metadata import is_composer_prediction_turn
+from app.core.openai.turn_metadata import codex_turn_metadata
 from app.core.resilience.network_recovery import (
     NetworkRecoveryDecision,
     ProcessNetworkRecovery,
@@ -4158,8 +4158,7 @@ class _WebSocketMixin:
         request_state.request_operation = refine_responses_operation(
             request_state.request_operation,
             terminal_compaction=terminal_compaction,
-            composer_prediction=client_metadata is not None
-            and is_composer_prediction_turn(client_metadata.get("x-codex-turn-metadata")),
+            turn_metadata=codex_turn_metadata(client_metadata, headers),
         )
         request_state.useragent = useragent
         request_state.useragent_group = useragent_group

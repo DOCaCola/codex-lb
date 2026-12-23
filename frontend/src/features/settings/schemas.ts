@@ -512,11 +512,16 @@ export const ModelContextWindowOverrideSchema = z.object({
   envValue: z.number().int().positive().nullable().optional().default(null),
 });
 
+// How Codex may predict the next message in a model's chats.
+export const PredictionModeSchema = z.enum(["automatic", "on_demand", "off"]);
+
 // A model currently offered to clients. `displayName` is the name clients see:
 // the operator's name when `renamed`, otherwise `providerDisplayName`.
 // `maxContextWindow` is the largest override the backend accepts (null when
 // the provider declares none); image models have no context window at all.
-// `listed` is false when it is hidden from client model lists.
+// `listed` is false when it is hidden from client model lists. `predictionMode`
+// is the operator's choice; null keeps `defaultPredictionMode`, which is null
+// where predictions don't apply.
 export const ModelCatalogueEntrySchema = z.object({
   slug: z.string().min(1),
   displayName: z.string(),
@@ -527,6 +532,8 @@ export const ModelCatalogueEntrySchema = z.object({
   defaultContextWindow: z.number().int().positive().nullable(),
   maxContextWindow: z.number().int().positive().nullable(),
   listed: z.boolean(),
+  predictionMode: PredictionModeSchema.nullable(),
+  defaultPredictionMode: PredictionModeSchema.nullable(),
   redirectTargetModel: z.string().nullable(),
   redirectTargetOverrideTokens: z.number().int().positive().nullable(),
   retired: z.boolean(),
@@ -614,6 +621,7 @@ export type AccountProxyBindingRequest = z.infer<typeof AccountProxyBindingReque
 export type UpstreamProxyAdmin = z.infer<typeof UpstreamProxyAdminSchema>;
 export type ModelContextWindowOverride = z.infer<typeof ModelContextWindowOverrideSchema>;
 export type ModelCatalogueEntry = z.infer<typeof ModelCatalogueEntrySchema>;
+export type PredictionMode = z.infer<typeof PredictionModeSchema>;
 export type ModelContextWindowOverrides = z.infer<typeof ModelContextWindowOverridesSchema>;
 export type ModelContextWindowOverrideUpsertRequest = z.infer<typeof ModelContextWindowOverrideUpsertRequestSchema>;
 export type CompactionRouteModel = z.infer<typeof CompactionRouteModelSchema>;

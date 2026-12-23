@@ -223,6 +223,7 @@ async def prepare_responses(
             conversation_id=conversation_id,
             excluded_source_ids=frozenset(recovery.excluded),
             preferred_source_id=recovery.retry_source_id,
+            fork_source_conversation_id=continuation.fork_source_conversation_id,
         )
         family = catalog_family(account, model)
         assert family is not None  # Eligibility requires the catalog family.

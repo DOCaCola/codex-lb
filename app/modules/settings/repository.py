@@ -12,6 +12,7 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from app.core.auth.dashboard_session_ttl import DEFAULT_DASHBOARD_SESSION_TTL_SECONDS
 from app.core.exceptions import DashboardSettingsConflictError
+from app.core.openai.prediction_modes import PredictionMode
 from app.core.upstream_proxy.cache import get_upstream_route_cache
 from app.db.account_identity_lock import advisory_lock_key
 from app.db.models import (
@@ -22,6 +23,7 @@ from app.db.models import (
     ModelCompactionRoute,
     ModelContextWindowOverride,
     ModelDisplayName,
+    ModelPredictionMode,
     ModelRedirect,
 )
 from app.modules.accounts.turbo import cancel_all_turbo
@@ -680,6 +682,38 @@ class ModelDisplayNamesRepository:
 
     async def delete(self, slug: str) -> bool:
         row = await self._session.get(ModelDisplayName, slug)
+        if row is None:
+            return False
+        await self._session.delete(row)
+        await self._session.commit()
+        return True
+
+
+class ModelPredictionModesRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def by_slug(self) -> dict[str, PredictionMode]:
+        result = await self._session.execute(select(ModelPredictionMode.slug, ModelPredictionMode.mode))
+        return {slug: PredictionMode(mode) for slug, mode in result.all()}
+
+    async def upsert(self, slug: str, mode: PredictionMode) -> None:
+        """Create or replace the mode for ``slug`` in one statement, also under concurrency."""
+        dialect = self._session.get_bind().dialect.name
+        insert_fn = _UPSERT_INSERT_FNS.get(dialect)
+        if insert_fn is None:
+            raise RuntimeError(f"model_prediction_modes upsert unsupported for dialect={dialect!r}")
+        statement = insert_fn(ModelPredictionMode).values(slug=slug, mode=mode.value)
+        await self._session.execute(
+            statement.on_conflict_do_update(
+                index_elements=[ModelPredictionMode.slug],
+                set_={"mode": mode.value, "updated_at": func.now()},
+            )
+        )
+        await self._session.commit()
+
+    async def delete(self, slug: str) -> bool:
+        row = await self._session.get(ModelPredictionMode, slug)
         if row is None:
             return False
         await self._session.delete(row)

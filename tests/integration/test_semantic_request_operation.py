@@ -32,6 +32,9 @@ TRIGGER = {"type": "compaction_trigger"}
 PREDICTION_TURN_METADATA = json.dumps(
     {"thread_source": "composer_predictions", "prediction_trigger": "live", "session_id": "sess_parent"}
 )
+MANUAL_PREDICTION_TURN_METADATA = json.dumps(
+    {"thread_source": "composer_predictions", "prediction_trigger": "manual", "session_id": "sess_parent"}
+)
 
 
 async def operations(client):
@@ -204,6 +207,24 @@ async def test_claude_websocket_compaction_does_not_leak(async_client, opus_pool
     logged = await operations(async_client)
     assert [op for op, _ in logged] == ["responses", "compaction", "responses"]
     assert get_request_operation() == RequestOperation.UNKNOWN
+
+
+@pytest.mark.parametrize("path", PATHS)
+async def test_claude_websocket_prediction_label_is_per_turn(async_client, opus_pool, monkeypatch, path):
+    """The handshake of a preconnected socket predates the prediction; each frame declares its own turn."""
+    captured, _ = install_upstream(monkeypatch)
+    handshake = [(b"x-codex-turn-metadata", json.dumps({"thread_source": "user"}).encode())]
+    async with websocket(async_client._transport.app, path, handshake) as turn:
+        for metadata in (MANUAL_PREDICTION_TURN_METADATA, PREDICTION_TURN_METADATA, '{"thread_source":"user"}'):
+            body = {"model": provider_fixtures.MODEL, "instructions": "Keep context", "input": "Predict"}
+            result = await turn({**body, "client_metadata": {"x-codex-turn-metadata": metadata}})
+            assert result["type"] == "response.completed", result
+    assert [op for op, _ in await operations(async_client)] == [
+        "composer_prediction_manual",
+        "composer_prediction",
+        "responses",
+    ]
+    assert "composer_predictions" not in json.dumps([body for _, _, body, _ in captured])
 
 
 @pytest.mark.parametrize("path", PATHS)

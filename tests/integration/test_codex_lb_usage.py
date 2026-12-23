@@ -160,4 +160,4 @@ async def test_hidden_upstream_quota_withholds_usage(async_client):
     capabilities = await async_client.get("/backend-api/codex/codex-lb/capabilities", headers=headers)
 
     assert usage.status_code == 403
-    assert [capability["id"] for capability in capabilities.json()["capabilities"]] == ["composer_predictions"]
+    assert "usage" not in [capability["id"] for capability in capabilities.json()["capabilities"]]

@@ -7,11 +7,12 @@ import { EmptyState } from "@/components/empty-state";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SpinnerBlock } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { type ModelCatalogueEdit, useModelContextWindowOverrides } from "@/features/settings/hooks/use-settings";
-import type { ModelCatalogueEntry, ModelContextWindowOverride } from "@/features/settings/schemas";
+import type { ModelCatalogueEntry, ModelContextWindowOverride, PredictionMode } from "@/features/settings/schemas";
 import { cn } from "@/lib/utils";
 import { getErrorMessageOrNull } from "@/utils/errors";
 
@@ -24,6 +25,7 @@ type Draft = { slug: string; name: string; contextWindow: string };
 type ListFilter = "all" | "listed" | "hidden";
 
 const LIST_FILTERS: ListFilter[] = ["all", "listed", "hidden"];
+const PREDICTION_MODES: PredictionMode[] = ["automatic", "on_demand", "off"];
 // Providers in the order clients list their models; other kinds follow.
 const PROVIDER_ORDER = ["subscription", "claude", "antigravity", "openai_apikey", "openrouter", "openai_compatible"];
 
@@ -97,10 +99,13 @@ function Segmented({
  *
  * The "Client lists" switch hides a model from client model pickers; hidden
  * models stay usable by name.
+ *
+ * "Predictions" sets whether Codex suggests the next message on its own, on
+ * request or not at all. Models without a choice follow their default.
  */
 export function ModelCatalogueSettings({ disabled = false }: ModelCatalogueSettingsProps) {
   const { t } = useTranslation();
-  const { overridesQuery, saveMutation, visibilityMutation } = useModelContextWindowOverrides();
+  const { overridesQuery, saveMutation, visibilityMutation, predictionMutation } = useModelContextWindowOverrides();
   const [draft, setDraft] = useState<Draft | null>(null);
   const [listFilter, setListFilter] = useState<ListFilter>("all");
   const [providerFilter, setProviderFilter] = useState("all");
@@ -110,8 +115,9 @@ export function ModelCatalogueSettings({ disabled = false }: ModelCatalogueSetti
     () =>
       getErrorMessageOrNull(overridesQuery.error) ||
       getErrorMessageOrNull(saveMutation.error) ||
-      getErrorMessageOrNull(visibilityMutation.error),
-    [overridesQuery.error, saveMutation.error, visibilityMutation.error],
+      getErrorMessageOrNull(visibilityMutation.error) ||
+      getErrorMessageOrNull(predictionMutation.error),
+    [overridesQuery.error, saveMutation.error, visibilityMutation.error, predictionMutation.error],
   );
 
   const models = useMemo(() => overridesQuery.data?.models ?? [], [overridesQuery.data?.models]);
@@ -120,7 +126,7 @@ export function ModelCatalogueSettings({ disabled = false }: ModelCatalogueSetti
     () => new Map((overridesQuery.data?.overrides ?? []).map((override) => [override.slug, override])),
     [overridesQuery.data?.overrides],
   );
-  const busy = disabled || saveMutation.isPending || visibilityMutation.isPending;
+  const busy = disabled || saveMutation.isPending || visibilityMutation.isPending || predictionMutation.isPending;
 
   const providers = useMemo(
     () => [...new Set(models.map((model) => model.provider))].sort((a, b) => providerRank(a) - providerRank(b)),
@@ -236,6 +242,47 @@ export function ModelCatalogueSettings({ disabled = false }: ModelCatalogueSetti
     );
   };
 
+  const predictionControl = (model: ModelCatalogueEntry) => {
+    if (model.redirectTargetModel) {
+      return <span className="text-xs text-muted-foreground">{t("settings.modelRedirects.servedModel")}</span>;
+    }
+    if (model.defaultPredictionMode === null) {
+      return <span className="text-xs text-muted-foreground">—</span>;
+    }
+    return (
+      <Select
+        value={model.predictionMode ?? "default"}
+        onValueChange={(value) =>
+          predictionMutation.mutate({
+            slug: model.slug,
+            mode: value === "default" ? null : (value as PredictionMode),
+          })
+        }
+      >
+        <SelectTrigger
+          size="sm"
+          className="w-[180px] text-xs"
+          disabled={busy}
+          aria-label={t("settings.modelCatalogue.form.predictionsLabel", { model: model.slug })}
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="default">
+            {t("settings.modelCatalogue.predictions.default", {
+              mode: t(`settings.modelCatalogue.predictions.${model.defaultPredictionMode}`),
+            })}
+          </SelectItem>
+          {PREDICTION_MODES.map((mode) => (
+            <SelectItem key={mode} value={mode}>
+              {t(`settings.modelCatalogue.predictions.${mode}`)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    );
+  };
+
   const editorRow = (model: ModelCatalogueEntry, override: ModelContextWindowOverride | undefined) => {
     if (!draft) {
       return null;
@@ -244,7 +291,7 @@ export function ModelCatalogueSettings({ disabled = false }: ModelCatalogueSetti
     const defaultWindow = model.defaultContextWindow ?? 0;
     return (
       <TableRow className="bg-muted/30 hover:bg-muted/30">
-        <TableCell colSpan={4}>
+        <TableCell colSpan={5}>
           <div className="flex flex-wrap items-start gap-4 py-1">
             <label className="flex min-w-[220px] flex-1 flex-col gap-1">
               <span className="text-[11px] font-medium text-muted-foreground">{t("settings.modelCatalogue.editor.name")}</span>
@@ -414,6 +461,7 @@ export function ModelCatalogueSettings({ disabled = false }: ModelCatalogueSetti
                 <TableRow>
                   <TableHead>{t("settings.modelCatalogue.table.model")}</TableHead>
                   <TableHead className="w-[240px]">{t("settings.modelCatalogue.table.contextWindow")}</TableHead>
+                  <TableHead className="w-[200px]">{t("settings.modelCatalogue.table.predictions")}</TableHead>
                   <TableHead className="w-[130px]">{t("settings.modelCatalogue.table.clientLists")}</TableHead>
                   <TableHead className="w-[80px] text-right">{t("apiKeys.table.actions")}</TableHead>
                 </TableRow>
@@ -421,7 +469,7 @@ export function ModelCatalogueSettings({ disabled = false }: ModelCatalogueSetti
               <TableBody>
                 {shownGroups.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={4} className="py-6 text-center text-xs text-muted-foreground">
+                    <TableCell colSpan={5} className="py-6 text-center text-xs text-muted-foreground">
                       {t("settings.modelCatalogue.filter.empty")}
                     </TableCell>
                   </TableRow>
@@ -430,7 +478,7 @@ export function ModelCatalogueSettings({ disabled = false }: ModelCatalogueSetti
                   <Fragment key={group.provider}>
                     <TableRow className="bg-muted/40 hover:bg-muted/40">
                       <TableCell
-                        colSpan={4}
+                        colSpan={5}
                         className="py-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground"
                       >
                         {t(`settings.modelCatalogue.provider.${group.provider}`, group.provider)}
@@ -496,6 +544,7 @@ export function ModelCatalogueSettings({ disabled = false }: ModelCatalogueSetti
                                 windowSummary(model, override)
                               )}
                             </TableCell>
+                            <TableCell>{predictionControl(model)}</TableCell>
                             <TableCell>
                               <span className="flex items-center gap-2 text-[11px] text-muted-foreground">
                                 <Switch
@@ -534,6 +583,10 @@ export function ModelCatalogueSettings({ disabled = false }: ModelCatalogueSetti
           <p className="flex items-start gap-1.5 text-[11px] text-muted-foreground">
             <Info className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
             {t("settings.modelCatalogue.cacheNote")}
+          </p>
+          <p className="flex items-start gap-1.5 text-[11px] text-muted-foreground">
+            <Info className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
+            {t("settings.modelCatalogue.predictions.note")}
           </p>
         </div>
       )}

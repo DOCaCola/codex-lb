@@ -1870,6 +1870,25 @@ class ModelDisplayName(Base):
     )
 
 
+class ModelPredictionMode(Base):
+    """The operator's composer prediction mode for a published model.
+
+    Without a row the model uses its provider's default.
+    """
+
+    __tablename__ = "model_prediction_modes"
+
+    slug: Mapped[str] = mapped_column(String, primary_key=True)
+    mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
 class ModelCompactionRoute(Base):
     """Native compaction requests on ``slug`` run on ``compaction_model``.
 

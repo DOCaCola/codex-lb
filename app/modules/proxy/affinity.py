@@ -16,7 +16,6 @@ from hashlib import sha256
 from typing import TypedDict
 from uuid import uuid4
 
-from app.core.clients.proxy import CODEX_TURN_METADATA_HEADER
 from app.core.metrics.prometheus import (
     PROMETHEUS_AVAILABLE,
     prompt_cache_key_derivation_total,
@@ -27,9 +26,7 @@ from app.core.openai.requests import (
     extract_input_file_ids,
     responses_request_contains_goal_continuation_context,
 )
-from app.core.openai.turn_metadata import codex_turn_forked_from_thread_id
-from app.core.types import JsonValue
-from app.core.utils.json_guards import is_json_mapping
+from app.core.openai.turn_metadata import codex_turn_forked_from_thread_id, codex_turn_metadata
 from app.db.models import StickySessionKind
 from app.modules.api_keys.service import ApiKeyData
 from app.modules.proxy.replay_safety import responses_payload_is_account_neutral_fresh_replay
@@ -658,21 +655,14 @@ def _with_fork_source(
     """
     if policy.codex_session_source != "thread_header":
         return policy
-    source_thread_id = codex_turn_forked_from_thread_id(_codex_turn_metadata(payload, headers))
+    turn_metadata = codex_turn_metadata((payload.model_extra or {}).get("client_metadata"), headers)
+    source_thread_id = codex_turn_forked_from_thread_id(turn_metadata)
     if source_thread_id is None or source_thread_id == _thread_id_from_headers(headers):
         return policy
     return replace(
         policy,
         fork_source_selection_key=_codex_backend_identity(headers, thread_id=source_thread_id).thread_selection_key,
     )
-
-
-def _codex_turn_metadata(payload: ResponsesRequest, headers: Mapping[str, str]) -> JsonValue | None:
-    """The turn metadata of this request: a WebSocket frame's own copy outranks the handshake header."""
-    client_metadata = (payload.model_extra or {}).get("client_metadata")
-    if is_json_mapping(client_metadata) and CODEX_TURN_METADATA_HEADER in client_metadata:
-        return client_metadata[CODEX_TURN_METADATA_HEADER]
-    return _normalized_header_value(headers, (CODEX_TURN_METADATA_HEADER,))
 
 
 def _affinity_with_payload_continuity(

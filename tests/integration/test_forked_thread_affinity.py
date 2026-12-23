@@ -9,13 +9,20 @@ from app.core.crypto import TokenEncryptor
 from app.core.utils.time import utcnow
 from app.db.models import Account, AccountStatus, RequestLog, StickySession, StickySessionKind
 from app.db.session import SessionLocal
+from app.modules.antigravity import routing as antigravity_routing
+from app.modules.claude.session import NativeSessionOwnership
 from app.modules.proxy import service as proxy_service
 from app.modules.proxy.affinity import _codex_backend_identity, _codex_session_selection_key
 from app.modules.proxy.sticky_repository import StickySessionsRepository
+from tests.integration import test_antigravity_accounts as antigravity_fixtures
+from tests.integration import test_claude_routing as claude_fixtures
+from tests.integration.test_claude_inference import install_upstream as install_claude_upstream
 from tests.integration.test_compaction_marker_routing import HEADERS, websocket
 from tests.integration.test_proxy_affinity_websocket_observation import SyntheticUpstream
 
 pytestmark = pytest.mark.integration
+claude_pool = claude_fixtures.pool
+antigravity_pool = antigravity_fixtures.pool
 
 PATH = "/backend-api/codex/responses"
 SESSION = HEADERS["session_id"]
@@ -102,3 +109,81 @@ async def test_websocket_fork_uses_its_source_threads_account(moved_chat, monkey
 
     assert set(await _used_accounts(moved_chat)) == {"acc-chat"}
     assert (await _rows())[_thread_key("thread-chat")] == "acc-chat"
+
+
+async def _bind_claude(thread_id: str, source_id: str) -> None:
+    async with SessionLocal() as session:
+        ownership = NativeSessionOwnership(
+            session, client_scope="anonymous", conversation_id=thread_id, model=claude_fixtures.MODEL
+        )
+        await ownership.claim(source_id, replace_source_id=await ownership.owner())
+
+
+async def _claude_owner(thread_id: str) -> str | None:
+    async with SessionLocal() as session:
+        return await NativeSessionOwnership(
+            session, client_scope="anonymous", conversation_id=thread_id, model=claude_fixtures.MODEL
+        ).owner()
+
+
+async def _bind_antigravity(thread_id: str, source_id: str) -> None:
+    async with SessionLocal() as session:
+        await antigravity_routing.claim_session(session, "anonymous", thread_id, source_id)
+        await session.commit()
+
+
+async def _antigravity_owner(thread_id: str) -> str | None:
+    async with SessionLocal() as session:
+        return await antigravity_routing.session_owner(session, "anonymous", thread_id)
+
+
+async def _fork(client, model: str, thread_id: str) -> None:
+    response = await client.post(
+        PATH,
+        headers={"user-agent": "codex_cli_rs/0.175.0", **FORK_HEADERS, "thread-id": thread_id},
+        json={"model": model, "instructions": "Keep context", "input": "Predict", "client_metadata": FORK_METADATA},
+    )
+    assert response.status_code == 200, response.text
+
+
+async def _assert_forks_follow_their_source(client, model, accounts, captured, bind, owner, pause_path) -> None:
+    first, second = accounts
+    for index, account in enumerate(accounts):
+        await bind("thread-chat", account)
+        await _fork(client, model, f"fork-{index}")
+        assert captured[-1][0] == account
+        assert await owner(f"fork-{index}") == account
+        assert await owner("thread-chat") == account
+    # The chat is on the second account now; a fork that already runs elsewhere stays there.
+    await _fork(client, model, "fork-0")
+    assert captured[-1][0] == first
+    paused = await client.patch(f"{pause_path}/{second}", json={"isEnabled": False})
+    assert paused.status_code == 200, paused.text
+    await _fork(client, model, "fork-2")
+    assert captured[-1][0] == first
+
+
+async def test_claude_fork_uses_its_source_threads_account(async_client, claude_pool, monkeypatch):
+    captured, _ = install_claude_upstream(monkeypatch)
+    await _assert_forks_follow_their_source(
+        async_client,
+        claude_fixtures.MODEL,
+        claude_pool,
+        captured,
+        _bind_claude,
+        _claude_owner,
+        "/api/claude-accounts",
+    )
+
+
+async def test_antigravity_fork_uses_its_source_threads_account(async_client, antigravity_pool, monkeypatch):
+    captured = antigravity_fixtures.install_upstream(monkeypatch)
+    await _assert_forks_follow_their_source(
+        async_client,
+        antigravity_fixtures.GEMINI,
+        antigravity_pool,
+        captured,
+        _bind_antigravity,
+        _antigravity_owner,
+        "/api/antigravity-accounts",
+    )

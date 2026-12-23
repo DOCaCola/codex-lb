@@ -4,11 +4,13 @@ import json
 
 from app.core.openai.model_registry import (
     MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
+    MODEL_SOURCE_KIND_SUBSCRIPTION,
     ReasoningLevel,
     UpstreamModel,
     get_model_registry,
     is_codex_shell_command_model,
 )
+from app.core.openai.prediction_modes import PredictionMode
 from app.core.types import JsonValue
 from app.core.utils.json_guards import is_json_list, is_json_mapping
 from app.db.models import ModelSource, ModelSourceModel
@@ -20,6 +22,8 @@ _CATALOG_SOURCE_KINDS = frozenset(
 )
 # Sources serving Chat Completions on their own wire (translating adapters serve it through Responses).
 _CHAT_WIRE_SOURCE_KINDS = frozenset({MODEL_SOURCE_KIND_OPENAI_COMPATIBLE, "openrouter", "openai_apikey"})
+# Account sources Codex chats run on. A prediction spends their quota or credit.
+_PREDICTION_SOURCE_KINDS = frozenset({"claude", "antigravity", "openrouter"})
 
 # ``web_search_preview`` is the legacy alias for ``web_search``; request
 # validation normalizes it, but accept both here so operator opt-in covers
@@ -50,6 +54,19 @@ def is_image_only_source_model(model: UpstreamModel) -> bool:
 
 def is_codex_backend_catalog_model(model: UpstreamModel) -> bool:
     return model.supported_in_api or is_codex_shell_command_model(model)
+
+
+def default_prediction_mode(model: UpstreamModel) -> PredictionMode | None:
+    """How Codex predicts for ``model`` unless the operator decides otherwise; ``None`` where it can't."""
+    if model.source_kind == MODEL_SOURCE_KIND_SUBSCRIPTION:
+        return PredictionMode.AUTOMATIC
+    if (
+        model.source_kind in _PREDICTION_SOURCE_KINDS
+        and model.raw.get("supports_streaming") is True
+        and not is_image_only_source_model(model)
+    ):
+        return PredictionMode.ON_DEMAND
+    return None
 
 
 def native_redirect_targets() -> dict[str, UpstreamModel]:

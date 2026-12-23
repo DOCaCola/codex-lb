@@ -10,7 +10,11 @@ from starlette.responses import JSONResponse
 from app.core.clients.proxy import ProxyResponseError
 from app.core.clock import REAL_SCHEDULER
 from app.core.openai.exceptions import ClientPayloadError
-from app.core.openai.turn_metadata import codex_turn_thread_source, is_composer_prediction_turn
+from app.core.openai.turn_metadata import (
+    codex_turn_metadata,
+    codex_turn_thread_source,
+    is_composer_prediction_turn,
+)
 from app.core.usage.request_operation import (
     RequestOperation,
     get_request_operation,
@@ -26,22 +30,32 @@ from app.modules.proxy.replay_store import ApiKeyScope
 from app.modules.proxy.request_policy import validate_top_level_compaction_trigger_input_shape
 
 pytestmark = pytest.mark.unit
+PREDICTION = '{"thread_source":"composer_predictions","prediction_trigger":"live"}'
+MANUAL_PREDICTION = '{"thread_source":"composer_predictions","prediction_trigger":"manual"}'
 
 
 @pytest.mark.parametrize(
-    ("operation", "compacting", "predicting", "expected"),
+    ("operation", "compacting", "turn_metadata", "expected"),
     [
-        (RequestOperation.RESPONSES, False, False, RequestOperation.RESPONSES),
-        (RequestOperation.RESPONSES, False, True, RequestOperation.COMPOSER_PREDICTION),
-        (RequestOperation.RESPONSES, True, True, RequestOperation.COMPACTION),
-        (RequestOperation.IMAGE_EDIT, True, True, RequestOperation.IMAGE_EDIT),
+        (RequestOperation.RESPONSES, False, None, RequestOperation.RESPONSES),
+        (RequestOperation.RESPONSES, False, '{"prediction_trigger":"manual"}', RequestOperation.RESPONSES),
+        (RequestOperation.RESPONSES, False, PREDICTION, RequestOperation.COMPOSER_PREDICTION),
+        (RequestOperation.RESPONSES, False, MANUAL_PREDICTION, RequestOperation.COMPOSER_PREDICTION_MANUAL),
+        (RequestOperation.RESPONSES, True, MANUAL_PREDICTION, RequestOperation.COMPACTION),
+        (RequestOperation.IMAGE_EDIT, True, PREDICTION, RequestOperation.IMAGE_EDIT),
     ],
 )
-def test_refinement_only_changes_responses(operation, compacting, predicting, expected):
+def test_refinement_only_changes_responses(operation, compacting, turn_metadata, expected):
     assert (
-        refine_responses_operation(operation, terminal_compaction=compacting, composer_prediction=predicting)
-        == expected
+        refine_responses_operation(operation, terminal_compaction=compacting, turn_metadata=turn_metadata) == expected
     )
+
+
+def test_a_frames_own_turn_metadata_outranks_the_handshake():
+    headers = {"X-Codex-Turn-Metadata": PREDICTION}
+    assert codex_turn_metadata({"x-codex-turn-metadata": "{}"}, headers) == "{}"
+    assert codex_turn_metadata({"other": "value"}, headers) == PREDICTION
+    assert codex_turn_metadata(None, {}) is None
 
 
 @pytest.mark.parametrize(

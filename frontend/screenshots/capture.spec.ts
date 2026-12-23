@@ -1331,6 +1331,7 @@ for (const theme of ["light", "dark"] as const) {
         provider: "openai_apikey",
         defaultContextWindow: null,
         maxContextWindow: null,
+        defaultPredictionMode: null,
       },
     );
     await page.route("**/api/settings/model-context-window-overrides", (route) => fulfill(route, catalogue));

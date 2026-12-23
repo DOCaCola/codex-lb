@@ -70,7 +70,7 @@ import {
   type RequestLogEntry,
   type UpstreamProxyAdmin,
 } from "@/test/mocks/factories";
-import type { ModelRedirect, ModelRedirects } from "@/features/settings/schemas";
+import { type ModelRedirect, type ModelRedirects, PredictionModeSchema } from "@/features/settings/schemas";
 
 const MODEL_OPTION_DELIMITER = ":::";
 const AccountModelPayloadSchema = z.object({
@@ -2116,6 +2116,35 @@ export const handlers = [
       ),
     };
     if (model.retired) state.listedRetiredModels.add(slug);
+    return HttpResponse.json(catalogueSettingsResponse());
+  }),
+
+  http.put("/api/settings/model-prediction-modes/:slug*", async ({ params, request }) => {
+    const slug = decodeURIComponent(String(params.slug));
+    const payload = await parseJsonBody(request, z.object({ mode: PredictionModeSchema }));
+    if (!payload) {
+      return HttpResponse.json(
+        { error: { code: "validation_error", message: "mode must be automatic, on_demand or off" } },
+        { status: 422 },
+      );
+    }
+    state.modelContextWindowOverrides = {
+      ...state.modelContextWindowOverrides,
+      models: state.modelContextWindowOverrides.models.map((entry) =>
+        entry.slug === slug ? { ...entry, predictionMode: payload.mode } : entry,
+      ),
+    };
+    return HttpResponse.json(catalogueSettingsResponse());
+  }),
+
+  http.delete("/api/settings/model-prediction-modes/:slug*", ({ params }) => {
+    const slug = decodeURIComponent(String(params.slug));
+    state.modelContextWindowOverrides = {
+      ...state.modelContextWindowOverrides,
+      models: state.modelContextWindowOverrides.models.map((entry) =>
+        entry.slug === slug ? { ...entry, predictionMode: null } : entry,
+      ),
+    };
     return HttpResponse.json(catalogueSettingsResponse());
   }),
 

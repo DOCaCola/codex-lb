@@ -62,6 +62,7 @@ from app.core.openai.hidden_models import get_hidden_models_cache
 from app.core.openai.model_display_names import get_model_display_names_cache
 from app.core.openai.model_redirects import get_model_redirects_cache, model_redirect_inactivity
 from app.core.openai.model_registry import get_model_registry
+from app.core.openai.prediction_modes import get_model_prediction_modes_cache
 from app.core.resilience.toggles import RESILIENCE_TOGGLE_SETTINGS
 from app.core.timeout_invariants import find_timeout_invariant_violations
 from app.core.upstream_proxy import UpstreamProxyRouteError, resolve_proxy_endpoint, sends_plaintext_credentials
@@ -88,6 +89,7 @@ from app.modules.dashboard_users.break_glass import BreakGlassRequiresTotpError
 from app.modules.model_sources.catalog import (
     DEFAULT_IMAGE_MODEL,
     IMAGE_REDIRECT_SOURCE_PREFIX,
+    default_prediction_mode,
     image_redirect_targets,
     is_image_only_source_model,
     list_redirect_target_catalogue,
@@ -111,6 +113,7 @@ from app.modules.settings.repository import (
     ModelCompactionRoutesRepository,
     ModelContextWindowOverridesRepository,
     ModelDisplayNamesRepository,
+    ModelPredictionModesRepository,
     ModelRedirectsRepository,
 )
 from app.modules.settings.schemas import (
@@ -130,6 +133,7 @@ from app.modules.settings.schemas import (
     ModelContextWindowOverridesResponse,
     ModelContextWindowOverrideUpsertRequest,
     ModelDisplayNameUpsertRequest,
+    ModelPredictionModeUpsertRequest,
     ModelRedirectProviderResponse,
     ModelRedirectResponse,
     ModelRedirectsResponse,
@@ -831,6 +835,7 @@ async def _model_context_window_overrides_response(context: SettingsContext) -> 
     resolved = resolve_context_window_overrides(dashboard, get_app_settings().model_context_window_overrides)
     hidden = await HiddenModelsRepository(context.session).slugs()
     names = await ModelDisplayNamesRepository(context.session).by_slug()
+    prediction_modes = await ModelPredictionModesRepository(context.session).by_slug()
     redirects = await ModelRedirectsRepository(context.session).list_all()
     catalogue = {model.slug: model for model in await list_model_catalogue()}
     targets = await list_redirect_target_catalogue() if redirects else {}
@@ -850,6 +855,8 @@ async def _model_context_window_overrides_response(context: SettingsContext) -> 
                 default_context_window=None if image else model.context_window,
                 max_context_window=None if image else context_window_ceiling(model),
                 listed=slug not in hidden,
+                prediction_mode=prediction_modes.get(slug),
+                default_prediction_mode=default_prediction_mode(model),
             )
         )
     for source, target in redirects.items():
@@ -1057,6 +1064,60 @@ async def delete_model_display_name(
         "settings_changed",
         actor_ip=request.client.host if request.client else None,
         details={"changed_fields": ["model_display_names"], "slug": normalized},
+    )
+    return await _model_context_window_overrides_response(context)
+
+
+# The operator's composer prediction modes (model_prediction_modes), read by the capability document.
+MODEL_PREDICTION_MODES_PATH = "/model-prediction-modes"
+
+
+@router.put(MODEL_PREDICTION_MODES_PATH + "/{slug:path}", response_model=ModelContextWindowOverridesResponse)
+async def put_model_prediction_mode(
+    request: Request,
+    slug: str,
+    payload: ModelPredictionModeUpsertRequest,
+    _write_access=Depends(require_dashboard_write_access),
+    context: SettingsContext = Depends(get_settings_context),
+) -> ModelContextWindowOverridesResponse:
+    normalized = _validate_model_slug(slug)
+    if normalized in await ModelRedirectsRepository(context.session).list_all():
+        raise DashboardBadRequestError(
+            "Uses the served model's prediction setting while redirected", code="model_redirect_conflict"
+        )
+    model = next((model for model in await list_model_catalogue() if model.slug == normalized), None)
+    if model is None:
+        raise DashboardBadRequestError(
+            "Model is not offered to clients; enable it before setting its predictions",
+            code="model_not_in_catalogue",
+        )
+    if default_prediction_mode(model) is None:
+        raise DashboardBadRequestError("Codex can't predict with this model", code="model_has_no_predictions")
+    await ModelPredictionModesRepository(context.session).upsert(normalized, payload.mode)
+    await get_model_prediction_modes_cache().invalidate()
+    AuditService.log_async(
+        "settings_changed",
+        actor_ip=request.client.host if request.client else None,
+        details={"changed_fields": ["model_prediction_modes"], "slug": normalized, "mode": payload.mode.value},
+    )
+    return await _model_context_window_overrides_response(context)
+
+
+@router.delete(MODEL_PREDICTION_MODES_PATH + "/{slug:path}", response_model=ModelContextWindowOverridesResponse)
+async def delete_model_prediction_mode(
+    request: Request,
+    slug: str,
+    _write_access=Depends(require_dashboard_write_access),
+    context: SettingsContext = Depends(get_settings_context),
+) -> ModelContextWindowOverridesResponse:
+    normalized = _validate_model_slug(slug)
+    if not await ModelPredictionModesRepository(context.session).delete(normalized):
+        raise DashboardNotFoundError("Model uses its default prediction mode", code="model_prediction_mode_not_found")
+    await get_model_prediction_modes_cache().invalidate()
+    AuditService.log_async(
+        "settings_changed",
+        actor_ip=request.client.host if request.client else None,
+        details={"changed_fields": ["model_prediction_modes"], "slug": normalized},
     )
     return await _model_context_window_overrides_response(context)
 

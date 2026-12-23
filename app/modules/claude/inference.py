@@ -124,6 +124,7 @@ async def prepare_responses(
                 conversation_id=conversation_id,
                 owner_source_id=replay.owner_source_id or retry_source_id,
                 preferred_source_id=replay.preferred_source_id,
+                fork_source_conversation_id=continuation.fork_source_conversation_id,
                 excluded_source_ids=excluded_source_ids,
                 reasoning_effort=requested_effort,
             )

@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field, StrictInt, StringConstraints, field_validator
 
+from app.core.openai.prediction_modes import PredictionMode
 from app.modules.shared.schemas import DashboardModel
 
 _DEFAULT_WEEKLY_PACE_WORKING_DAYS = "0,1,2,3,4,5,6"
@@ -420,7 +421,9 @@ class ModelContextWindowOverrideResponse(DashboardModel):
 # ``default_context_window`` is the window it reports without an override and
 # ``max_context_window`` the largest override it accepts (``None`` when its
 # provider declares no ceiling); image models have neither. ``listed`` is false
-# when the operator hid it from client model lists.
+# when the operator hid it from client model lists. ``prediction_mode`` is the
+# operator's choice (``None`` keeps ``default_prediction_mode``, which is
+# ``None`` where predictions don't apply).
 class ModelCatalogueEntryResponse(DashboardModel):
     slug: str
     display_name: str
@@ -431,6 +434,8 @@ class ModelCatalogueEntryResponse(DashboardModel):
     default_context_window: int | None
     max_context_window: int | None
     listed: bool
+    prediction_mode: PredictionMode | None = None
+    default_prediction_mode: PredictionMode | None = None
     redirect_target_model: str | None = None
     redirect_target_override_tokens: int | None = None
     retired: bool = False
@@ -455,6 +460,10 @@ class ModelContextWindowOverrideUpsertRequest(DashboardModel):
 
 class ModelDisplayNameUpsertRequest(DashboardModel):
     display_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
+
+
+class ModelPredictionModeUpsertRequest(DashboardModel):
+    mode: PredictionMode
 
 
 # Native compaction model routes. ``models`` are the native models a route may

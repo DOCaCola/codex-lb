@@ -144,6 +144,7 @@ async def select_account(
     conversation_id: str,
     excluded_source_ids: frozenset[str] = frozenset(),
     preferred_source_id: str | None = None,
+    fork_source_conversation_id: str | None = None,
     now: datetime | None = None,
 ) -> AntigravityAccount:
     now = now or datetime.now(UTC)
@@ -216,7 +217,11 @@ async def select_account(
             retry_at=retry_at,
         )
     scope = api_key.id if api_key else "anonymous"
-    for owner in (await session_owner(session, scope, conversation_id), preferred_source_id):
+    owners = [await session_owner(session, scope, conversation_id), preferred_source_id]
+    if fork_source_conversation_id is not None:
+        # A new fork replays its source thread's history, which is cached on that thread's account.
+        owners.append(await session_owner(session, scope, fork_source_conversation_id))
+    for owner in owners:
         chosen = next((account for account in eligible if account.source_id == owner), None)
         if chosen is not None:
             return chosen

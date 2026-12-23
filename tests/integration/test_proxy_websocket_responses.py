@@ -11178,6 +11178,8 @@ def test_backend_responses_websocket_oversized_turn_preserves_socket_and_account
     ]
     with TestClient(app_instance) as client:
         # The limit another account recorded decides until this one has its own.
+        # Neither account has a row, so the app's reloads would drop their limits.
+        upstream_websocket_message_limits.clear()
         asyncio.run(upstream_websocket_message_limits.record_handshake("acct_other", limit))
         with client.websocket_connect(
             "/backend-api/codex/responses", headers={"session_id": "http-replay-test"}
@@ -11403,6 +11405,8 @@ def test_backend_responses_websocket_oversized_anchored_turn_never_reaches_http_
     follow_up = {"type": "response.create", "model": "gpt-5.4", "previous_response_id": "resp_small", "input": delta}
     with TestClient(app_instance) as client:
         # The limit another account recorded decides until this one has its own.
+        # Neither account has a row, so the app's reloads would drop their limits.
+        upstream_websocket_message_limits.clear()
         asyncio.run(upstream_websocket_message_limits.record_handshake("acct_other", limit))
         with client.websocket_connect(
             "/backend-api/codex/responses", headers={"session_id": "anchor-http"}

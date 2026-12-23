@@ -208,6 +208,7 @@ async def select_account(
     conversation_id: str,
     owner_source_id: str | None = None,
     preferred_source_id: str | None = None,
+    fork_source_conversation_id: str | None = None,
     excluded_source_ids: frozenset[str] = frozenset(),
     require_streaming: bool = False,
     reasoning_effort: str | None = None,
@@ -343,6 +344,11 @@ async def select_account(
     if preferred_source_id is None:
         preferred_source_id = await NativeSessionOwnership(
             session, client_scope=scope, conversation_id=conversation_id, model=model
+        ).owner()
+    if preferred_source_id is None and fork_source_conversation_id is not None:
+        # A new fork replays its source thread's history, which is cached on that thread's account.
+        preferred_source_id = await NativeSessionOwnership(
+            session, client_scope=scope, conversation_id=fork_source_conversation_id, model=model
         ).owner()
     if preferred_source_id is not None:
         preferred = next((account for account in eligible if account.source_id == preferred_source_id), None)

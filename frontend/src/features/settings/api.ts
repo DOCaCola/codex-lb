@@ -19,6 +19,7 @@ import {
   UpstreamProxyPoolMemberRequestSchema,
   UpstreamProxyPoolSchema,
 } from "@/features/settings/schemas";
+import type { PredictionMode } from "@/features/settings/schemas";
 
 const SETTINGS_PATH = "/api/settings";
 const UPSTREAM_PROXY_PATH = `${SETTINGS_PATH}/upstream-proxy`;
@@ -27,6 +28,7 @@ const MODEL_COMPACTION_ROUTES_PATH = `${SETTINGS_PATH}/model-compaction-routes`;
 const MODEL_REDIRECTS_PATH = `${SETTINGS_PATH}/model-redirects`;
 const HIDDEN_MODELS_PATH = `${SETTINGS_PATH}/hidden-models`;
 const MODEL_DISPLAY_NAMES_PATH = `${SETTINGS_PATH}/model-display-names`;
+const MODEL_PREDICTION_MODES_PATH = `${SETTINGS_PATH}/model-prediction-modes`;
 
 export function getSettings() {
   return get(SETTINGS_PATH, DashboardSettingsSchema);
@@ -112,6 +114,16 @@ export function putModelDisplayName(slug: string, payload: unknown) {
 
 export function deleteModelDisplayName(slug: string) {
   return del(`${MODEL_DISPLAY_NAMES_PATH}/${encodeURIComponent(slug)}`, ModelContextWindowOverridesSchema);
+}
+
+export function putModelPredictionMode(slug: string, mode: PredictionMode) {
+  return put(`${MODEL_PREDICTION_MODES_PATH}/${encodeURIComponent(slug)}`, ModelContextWindowOverridesSchema, {
+    body: { mode },
+  });
+}
+
+export function deleteModelPredictionMode(slug: string) {
+  return del(`${MODEL_PREDICTION_MODES_PATH}/${encodeURIComponent(slug)}`, ModelContextWindowOverridesSchema);
 }
 
 // Native compaction model routes (one dashboard row per coding model).

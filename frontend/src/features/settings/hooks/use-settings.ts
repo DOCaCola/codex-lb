@@ -11,6 +11,7 @@ import {
   deleteHiddenModel,
   deleteModelContextWindowOverride,
   deleteModelDisplayName,
+  deleteModelPredictionMode,
   deleteModelRedirect,
   getModelCompactionRoutes,
   getModelContextWindowOverrides,
@@ -22,6 +23,7 @@ import {
   putHiddenModel,
   putModelContextWindowOverride,
   putModelDisplayName,
+  putModelPredictionMode,
   putModelRedirect,
   testUpstreamProxyEndpoint,
   updateSettings,
@@ -29,6 +31,7 @@ import {
 import type {
   CompactionRouteUpsertRequest,
   ModelContextWindowOverrides,
+  PredictionMode,
   SettingsUpdateRequest,
 } from "@/features/settings/schemas";
 import type {
@@ -247,7 +250,20 @@ export function useModelContextWindowOverrides() {
     },
   });
 
-  return { overridesQuery, saveMutation, visibilityMutation };
+  // `null` returns the model to its default.
+  const predictionMutation = useMutation({
+    mutationFn: ({ slug, mode }: { slug: string; mode: PredictionMode | null }) =>
+      mode === null ? deleteModelPredictionMode(slug) : putModelPredictionMode(slug, mode),
+    onSuccess: (catalogue) => {
+      toast.success(t("settings.modelCatalogue.toasts.saved"));
+      queryClient.setQueryData(queryKey, catalogue);
+    },
+    onError: (error: Error) => {
+      toast.error(error.message || t("settings.modelCatalogue.toasts.saveFailed"));
+    },
+  });
+
+  return { overridesQuery, saveMutation, visibilityMutation, predictionMutation };
 }
 
 // Native compaction model routes. The backend validates every write against

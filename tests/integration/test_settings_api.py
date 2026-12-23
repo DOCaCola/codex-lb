@@ -2493,6 +2493,8 @@ async def test_model_context_window_overrides_round_trip_with_provenance(async_c
         "maxContextWindow": 1_000_000,
         "listed": True,
         "retired": False,
+        "predictionMode": None,
+        "defaultPredictionMode": "automatic",
         "redirectTargetModel": None,
         "redirectTargetOverrideTokens": None,
     }

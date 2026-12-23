@@ -14,12 +14,14 @@ vi.mock("@/features/settings/hooks/use-settings", () => ({
 function mockHook(overrides = createModelContextWindowOverrides()) {
   const save = vi.fn().mockResolvedValue(overrides);
   const setVisibility = vi.fn();
+  const setPredictions = vi.fn();
   useModelContextWindowOverridesMock.mockReturnValue({
     overridesQuery: { data: overrides, error: null, isLoading: false },
     saveMutation: { mutateAsync: save, isPending: false, error: null },
     visibilityMutation: { mutate: setVisibility, isPending: false, error: null },
+    predictionMutation: { mutate: setPredictions, isPending: false, error: null },
   });
-  return { save, setVisibility };
+  return { save, setVisibility, setPredictions };
 }
 
 function withExtraModels() {
@@ -37,6 +39,8 @@ function withExtraModels() {
         defaultContextWindow: 256000,
         maxContextWindow: 256000,
         listed: true,
+        predictionMode: null,
+        defaultPredictionMode: "on_demand",
         redirectTargetModel: null,
         redirectTargetOverrideTokens: null,
         retired: false,
@@ -51,6 +55,8 @@ function withExtraModels() {
         defaultContextWindow: null,
         maxContextWindow: null,
         listed: true,
+        predictionMode: null,
+        defaultPredictionMode: null,
         redirectTargetModel: null,
         redirectTargetOverrideTokens: null,
         retired: false,
@@ -175,7 +181,8 @@ describe("ModelCatalogueSettings", () => {
 
     const image = row("openai-apikey/gpt-image-2.6-sunburst");
     expect(within(image).getByText("Image")).toBeInTheDocument();
-    expect(within(image).getByText("—")).toBeInTheDocument();
+    // Neither a context window nor predictions apply.
+    expect(within(image).getAllByText("—")).toHaveLength(2);
 
     await user.click(screen.getByRole("button", { name: "Edit openai-apikey/gpt-image-2.6-sunburst" }));
     expect(screen.getByText("Not applicable to image models.")).toBeInTheDocument();
@@ -241,6 +248,25 @@ describe("ModelCatalogueSettings", () => {
     expect(setVisibility).toHaveBeenCalledWith({ slug: "gpt-5.4", listed: false });
     await user.click(within(row("gpt-5.5")).getByRole("switch"));
     expect(setVisibility).toHaveBeenCalledWith({ slug: "gpt-5.5", listed: true });
+  });
+
+  it("sets a model's predictions and returns it to the default", async () => {
+    const user = userEvent.setup();
+    const { setPredictions } = mockHook();
+    render(<ModelCatalogueSettings />);
+
+    const opus = screen.getByRole("combobox", { name: "Predictions for anthropic/claude-opus-5-5" });
+    expect(opus).toHaveTextContent("Default (On demand)");
+    expect(screen.getByRole("combobox", { name: "Predictions for gpt-5.4" })).toHaveTextContent("Default (Automatic)");
+    await user.click(opus);
+    await user.click(screen.getByRole("option", { name: "Automatic" }));
+    expect(setPredictions).toHaveBeenCalledWith({ slug: "anthropic/claude-opus-5-5", mode: "automatic" });
+
+    const off = screen.getByRole("combobox", { name: "Predictions for gpt-5.5" });
+    expect(off).toHaveTextContent("Off");
+    await user.click(off);
+    await user.click(screen.getByRole("option", { name: "Default (Automatic)" }));
+    expect(setPredictions).toHaveBeenLastCalledWith({ slug: "gpt-5.5", mode: null });
   });
 
   it("filters by client list visibility", async () => {

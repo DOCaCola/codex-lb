@@ -255,7 +255,7 @@ class CodexLbCapability(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    id: Literal["composer_predictions", "usage"]
+    id: Literal["composer_predictions", "composer_predictions_manual", "usage"]
     models: list[str]
 
 

@@ -207,6 +207,7 @@ from app.core.openai.persistent_reasoning import (
     client_supports_persistent,
     persistent_harness_complete,
 )
+from app.core.openai.prediction_modes import PredictionMode, get_model_prediction_modes_cache
 from app.core.openai.requests import (
     ResponsesCompactRequest,
     ResponsesRequest,
@@ -217,7 +218,7 @@ from app.core.openai.requests import (
     strip_unstored_lookup_item_ids,
 )
 from app.core.openai.subagent_messages import lower_agent_messages
-from app.core.openai.turn_metadata import is_composer_prediction_turn
+from app.core.openai.turn_metadata import codex_turn_metadata
 from app.core.openai.v1_requests import V1ResponsesCompactRequest, V1ResponsesRequest
 from app.core.request_locality import (
     FORWARDED_CHAIN_HEADER_NAMES,
@@ -280,6 +281,7 @@ from app.modules.api_keys.service import (
 from app.modules.firewall.repository import FirewallRepository
 from app.modules.firewall.service import FirewallRepositoryPort, FirewallService
 from app.modules.model_sources.catalog import (
+    default_prediction_mode,
     image_redirect_targets,
     native_redirect_targets,
     source_model_audio_cost_usd,
@@ -1420,7 +1422,9 @@ async def responses(
             refine_responses_operation(
                 get_request_operation(),
                 terminal_compaction=terminal_compaction,
-                composer_prediction=is_composer_prediction_turn(request.headers.get("x-codex-turn-metadata")),
+                turn_metadata=codex_turn_metadata(
+                    (responses_payload.model_extra or {}).get("client_metadata"), request.headers
+                ),
             )
         )
         source_route_excluded = responses_source_route_excluded(
@@ -1686,7 +1690,9 @@ async def _serve_v1_responses(
             refine_responses_operation(
                 get_request_operation(),
                 terminal_compaction=terminal_compaction,
-                composer_prediction=is_composer_prediction_turn(request.headers.get("x-codex-turn-metadata")),
+                turn_metadata=codex_turn_metadata(
+                    (responses_payload.model_extra or {}).get("client_metadata"), request.headers
+                ),
             )
         )
         source_route_excluded = responses_source_route_excluded(
@@ -2064,24 +2070,52 @@ async def codex_lb_capabilities(
 ) -> CodexLbCapabilitiesResponse:
     # Resolved relative to a Codex provider base_url, like <base_url>/models.
     # A prediction fork re-sends its parent's history plus a prediction prompt
-    # under the parent's prompt-cache key. Predictions are offered for the
-    # native subscription models this key can call; routed sources (Claude,
-    # OpenRouter) stay excluded until the composer_prediction request-log label
-    # shows what predictions cost there.
-    allowed_models = _allowed_models_for_api_key(api_key)
+    # under the parent's prompt-cache key, so each one spends the model's quota
+    # or credit. The operator decides per model whether clients may start them
+    # on their own, only when the user asks, or not at all.
     native_models = await _operator_available_native_models(get_model_registry().get_models_with_fallback(), api_key)
-    prediction_models = sorted(
-        slug
-        for slug, model in native_models.items()
-        if _is_codex_backend_catalog_model(model) and (allowed_models is None or slug in allowed_models)
-    )
-    capabilities = [CodexLbCapability(id="composer_predictions", models=prediction_models)]
+    prediction_modes = await _prediction_modes(api_key, native_models)
+    models_by_mode = {
+        mode: sorted(slug for slug, model_mode in prediction_modes.items() if model_mode is mode)
+        for mode in PredictionMode
+    }
+    capabilities = [
+        CodexLbCapability(id="composer_predictions", models=models_by_mode[PredictionMode.AUTOMATIC]),
+        CodexLbCapability(id="composer_predictions_manual", models=models_by_mode[PredictionMode.ON_DEMAND]),
+    ]
     # Usage covers every model a quota pool serves, so a client can tell a thread's pool from its model.
     if not await _hide_upstream_quota_for_api_key_clients(api_key):
         scope = await _usage_scope(api_key, native_models)
         usage_models = [*scope.native_models, *(model.slug for model in scope.source_models)]
         capabilities.append(CodexLbCapability(id="usage", models=sorted(usage_models)))
     return CodexLbCapabilitiesResponse(capabilities=capabilities)
+
+
+async def _prediction_modes(
+    api_key: ApiKeyData | None, native_models: Mapping[str, UpstreamModel]
+) -> dict[str, PredictionMode]:
+    """The prediction mode of every chat model a key can call from Codex.
+
+    A redirected model follows the model that serves it, whose quota or credit it spends.
+    """
+    native, sources, _, redirects = await _catalog_redirects(
+        {slug: model for slug, model in native_models.items() if _is_codex_backend_catalog_model(model)},
+        await _list_enabled_source_catalog_models(api_key, require_responses=True),
+        {},
+        require_responses=True,
+    )
+    allowed_models = _allowed_models_for_api_key(api_key)
+    exact_source_allowed_models = _exact_source_allowed_models_for_api_key(api_key)
+    operator_modes = await get_model_prediction_modes_cache().get()
+    modes: dict[str, PredictionMode] = {}
+    for model in [*native.values(), *sources]:
+        slug = model.slug
+        exact = slug not in native and slug not in redirects
+        allowed = exact_source_allowed_models if exact else allowed_models
+        default = default_prediction_mode(model)
+        if default is not None and (allowed is None or slug in allowed):
+            modes.setdefault(slug, operator_modes.get(redirects.get(slug, slug), default))
+    return modes
 
 
 # The client's day began at most one calendar day ago; the day daylight saving time ends has 25 hours.

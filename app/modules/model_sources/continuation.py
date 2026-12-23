@@ -12,6 +12,7 @@ from starlette.requests import Request
 
 from app.core.config.settings import get_settings
 from app.core.openai.exceptions import ClientPayloadError
+from app.core.openai.turn_metadata import codex_turn_forked_from_thread_id, codex_turn_metadata
 from app.core.types import JsonValue
 from app.core.utils.sse import parse_sse_data_json
 from app.modules.api_keys.service import ApiKeyData
@@ -28,6 +29,7 @@ class SourceContinuation:
         self, request: Request, api_key: ApiKeyData | None, source_id: str, *, retain_incomplete: bool = False
     ) -> None:
         _, _, conversation_id = _request_log_client_fields(request.headers)
+        self.headers = request.headers
         self.session_id = _owner_lookup_session_id_from_headers(request.headers)
         self.scope = ReplayScope(
             api_key.id if api_key else None,
@@ -37,6 +39,8 @@ class SourceContinuation:
         self.source_id = source_id
         self.payload: dict[str, JsonValue] = {}
         self.continued_response_id: str | None = None
+        # The thread a Codex fork (prediction, side chat) copied its history from.
+        self.fork_source_conversation_id: str | None = None
         self.chat_input: list[JsonValue] | None = None
         self.chat_instructions: str | None = None
         self.retain_incomplete = retain_incomplete
@@ -46,6 +50,9 @@ class SourceContinuation:
         self, payload: dict[str, JsonValue], *, resolve: CheckpointResolver | None = None
     ) -> dict[str, JsonValue]:
         result = deepcopy(payload)
+        self.fork_source_conversation_id = codex_turn_forked_from_thread_id(
+            codex_turn_metadata(payload.get("client_metadata"), self.headers)
+        )
         previous = result.get("previous_response_id")
         if isinstance(previous, str) and previous:
             history = await self.store.load(self.scope, previous)

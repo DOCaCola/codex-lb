@@ -3,6 +3,9 @@
 from contextvars import ContextVar, Token
 from enum import StrEnum
 
+from app.core.openai.turn_metadata import is_composer_prediction_turn, is_manual_prediction_turn
+from app.core.types import JsonValue
+
 
 class RequestOperation(StrEnum):
     UNKNOWN = "unknown"
@@ -12,6 +15,7 @@ class RequestOperation(StrEnum):
     COUNT_TOKENS = "count_tokens"
     COMPACTION = "compaction"
     COMPOSER_PREDICTION = "composer_prediction"
+    COMPOSER_PREDICTION_MANUAL = "composer_prediction_manual"
     CHECKPOINT_HANDOFF = "checkpoint_handoff"
     IMAGE_GENERATION = "image_generation"
     IMAGE_EDIT = "image_edit"
@@ -50,18 +54,20 @@ def refine_responses_operation(
     operation: RequestOperation,
     *,
     terminal_compaction: bool,
-    composer_prediction: bool,
+    turn_metadata: JsonValue | None,
 ) -> RequestOperation:
     """Refine a Responses ingress label.
 
     Compaction comes from an already validated routing decision. A composer
-    prediction is the client's declared turn source; it only labels the log
-    and never influences routing or accounting.
+    prediction is what the client's turn metadata declares; it only labels the
+    log and never influences routing or accounting.
     """
     if operation != RequestOperation.RESPONSES:
         return operation
     if terminal_compaction:
         return RequestOperation.COMPACTION
-    if composer_prediction:
+    if is_manual_prediction_turn(turn_metadata):
+        return RequestOperation.COMPOSER_PREDICTION_MANUAL
+    if is_composer_prediction_turn(turn_metadata):
         return RequestOperation.COMPOSER_PREDICTION
     return operation
