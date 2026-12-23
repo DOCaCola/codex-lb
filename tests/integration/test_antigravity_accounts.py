@@ -26,6 +26,7 @@ from app.modules.antigravity.constants import (
     OAuthClient,
 )
 from app.modules.antigravity.errors import AntigravityError
+from app.modules.antigravity.repository import AntigravityRepository
 from app.modules.antigravity.scheduler import AntigravityRefreshScheduler
 from app.modules.antigravity.schemas import Credentials, UserInfo
 from app.modules.antigravity.service import AntigravityService
@@ -543,6 +544,43 @@ async def test_rate_limited_metadata_is_paced_by_google(async_client, pool, monk
     retry_at = datetime.fromisoformat(quota["retry_at"].replace("Z", "+00:00"))
     expected = before + (wait or INTERVALS["quota"])
     assert expected <= retry_at <= expected + timedelta(seconds=5)
+
+
+async def test_verification_challenge_pauses_metadata_checks_for_a_day(async_client, pool, monkeypatch):
+    from app.modules.antigravity.errors import MetadataHTTPError
+
+    challenge = {
+        "error": {
+            "code": 403,
+            "status": "PERMISSION_DENIED",
+            "message": "Verify your account to continue.",
+            "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "VALIDATION_REQUIRED"}],
+        }
+    }
+    quota_summary = AsyncMock(side_effect=MetadataHTTPError("retrieveUserQuota", 403, None, body=challenge))
+    monkeypatch.setattr(CloudCodeClient, "quota_summary", quota_summary)
+
+    before = datetime.now(UTC)
+    response = await async_client.post(f"/api/antigravity-accounts/{pool[0]}/refresh")
+
+    assert response.status_code == 200, response.text
+    state = response.json()["state"]
+    assert state["verification"] is not None
+    retry_at = datetime.fromisoformat(state["metadata"]["quota"]["retry_at"].replace("Z", "+00:00"))
+    expected = before + timedelta(hours=24)
+    assert expected <= retry_at <= expected + timedelta(seconds=5)
+
+    async with SessionLocal() as session:
+        await AntigravityService(AntigravityRepository(session)).refresh(pool[0], force=False)
+    assert quota_summary.await_count == 1
+
+    # The operator verified the account and asks right away.
+    quota_summary.side_effect = None
+    quota_summary.return_value = {"groups": []}
+    response = await async_client.post(f"/api/antigravity-accounts/{pool[0]}/refresh")
+    state = response.json()["state"]
+    assert quota_summary.await_count == 2
+    assert (state["verification"], state["metadata"]["quota"]["error"]) == (None, None)
 
 
 @pytest.mark.parametrize(

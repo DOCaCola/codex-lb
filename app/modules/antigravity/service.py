@@ -74,6 +74,8 @@ INTERVALS: dict[Endpoint, timedelta] = {
     "quota": QUOTA_REFRESH_INTERVAL,
 }
 FETCH_TIMEOUT_SECONDS = 45
+# Google keeps refusing until the operator verifies the account, so asking sooner only repeats the refusal.
+VERIFICATION_RECHECK_INTERVAL = timedelta(hours=24)
 OAUTH_FLOW_TTL = timedelta(minutes=15)
 
 
@@ -407,10 +409,14 @@ class AntigravityService:
                 failure = classify(exc.status, exc.body, retry_after_header=exc.retry_after)
                 error = f"{endpoint}: {failure.message}"
                 rate_limited = exc.status == 429
-                # Google's delay paces a rate-limited endpoint; without one it waits its normal interval.
-                retry_at = completed_at + (
-                    failure.retry_after if rate_limited and failure.retry_after is not None else INTERVALS[endpoint]
-                )
+                if failure.kind == "verification":
+                    wait = VERIFICATION_RECHECK_INTERVAL
+                elif rate_limited and failure.retry_after is not None:
+                    # Google's delay paces a rate-limited endpoint; without one it waits its normal interval.
+                    wait = failure.retry_after
+                else:
+                    wait = INTERVALS[endpoint]
+                retry_at = completed_at + wait
                 await record_failure(self.repository, source_id, generation, failure)
                 if failure.kind == "permission" and endpoint == "account":
                     await self.repository.update_account(

@@ -279,7 +279,8 @@ function AntigravityDetail({
               <p className="font-medium">Google asked to verify this account</p>
               <p className="text-xs text-muted-foreground">
                 Observed {formatDateTimeInline(account.state.verification.observed_at, dateFormat)}. Requests pause
-                briefly after each challenge.
+                briefly after each challenge. Limits are checked again after 24 hours; press Refresh once you have
+                verified.
                 {account.state.verification.url && (
                   <>
                     {" "}
