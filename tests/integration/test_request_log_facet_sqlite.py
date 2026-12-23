@@ -137,6 +137,7 @@ async def test_options_avoid_repeated_live_cohort_scans(
             {"model": "model-b", "reasoningEffort": "high"},
         ],
         "statuses": ["ok", "rate_limit"],
+        "requestOperations": [],
     }
     record_property("sqlite_vm_operations", operations)
     assert 0 < operations < 20_000, f"Unfiltered options executed {operations:,} SQLite VM operations"

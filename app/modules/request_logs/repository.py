@@ -1336,6 +1336,7 @@ class RequestLogsRepository:
         error_codes_in: list[str] | None = None,
         error_codes_excluding: list[str] | None = None,
         *,
+        request_operations: list[RequestOperation] | None = None,
         cache_mode: str = "since",
         timeframe: str | None = None,
         include_sensitive_metadata: bool = True,
@@ -1354,6 +1355,7 @@ class RequestLogsRepository:
             model_options=model_options,
             models=models,
             reasoning_efforts=reasoning_efforts,
+            request_operations=request_operations,
             include_success=include_success,
             cancelled_statuses=cancelled_statuses,
             include_error_other=include_error_other,
@@ -1385,6 +1387,8 @@ class RequestLogsRepository:
             search is None
             and not error_codes_in
             and not error_codes_excluding
+            # Demand rollups do not keep the request operation.
+            and not request_operations
             # Demand rollups fold cancelled rows without their error code, so
             # they can serve only all or none of the cancelled public statuses.
             and cancelled_statuses in (frozenset(), ALL_CANCELLED_PUBLIC_STATUSES)
@@ -1420,6 +1424,7 @@ class RequestLogsRepository:
             tuple(model_options or ()),
             tuple(models or ()),
             tuple(reasoning_efforts or ()),
+            tuple(request_operations or ()),
             include_success,
             tuple(sorted(cancelled_statuses)),
             include_error_other,
@@ -1573,7 +1578,7 @@ class RequestLogsRepository:
         model_options: list[tuple[str, str | None]] | None = None,
         models: list[str] | None = None,
         reasoning_efforts: list[str] | None = None,
-    ) -> tuple[list[str], list[tuple[str, str | None]], list[str], list[tuple[str, str | None]]]:
+    ) -> tuple[list[str], list[tuple[str, str | None]], list[str], list[tuple[str, str | None]], list[str]]:
         filters = self._build_filters(
             since=since,
             until=until,
@@ -1643,6 +1648,7 @@ class RequestLogsRepository:
                     if value
                 ],
                 await self._pair_facet_skip_scan(RequestLog.status, RequestLog.error_code, filters.conditions),
+                await self._distinct_skip_scan(RequestLog.request_operation, filters.conditions),
             )
 
         account_stmt = select(RequestLog.account_id).distinct().order_by(RequestLog.account_id.asc())
@@ -1674,13 +1680,25 @@ class RequestLogsRepository:
             .where(*filters.conditions, RequestLog.requested_model.is_not(None))
             .distinct()
         )
+        operation_values = await self._session.scalars(
+            select(RequestLog.request_operation)
+            .where(*filters.conditions, RequestLog.request_operation.is_not(None))
+            .distinct()
+            .order_by(RequestLog.request_operation)
+        )
 
         account_ids = [row[0] for row in account_rows.all() if row[0]] + source_options
         model_options = [(row[0], row[1]) for row in model_rows.all() if row[0]]
         requested_options = [(model, effort) for model, effort in requested_model_rows.all() if model]
         api_key_ids = [row[0] for row in api_key_rows.all() if row[0]]
         status_values = [(row[0], row[1]) for row in status_rows.all() if row[0]]
-        return account_ids, self._merge_model_options(model_options, requested_options), api_key_ids, status_values
+        return (
+            account_ids,
+            self._merge_model_options(model_options, requested_options),
+            api_key_ids,
+            status_values,
+            [value for value in operation_values if value is not None],
+        )
 
     def _merge_model_options(
         self, served: list[tuple[str, str | None]], requested: list[tuple[str, str | None]]
@@ -1787,6 +1805,7 @@ class RequestLogsRepository:
         model_options: list[tuple[str, str | None]] | None = None,
         models: list[str] | None = None,
         reasoning_efforts: list[str] | None = None,
+        request_operations: list[RequestOperation] | None = None,
         include_success: bool = True,
         cancelled_statuses: frozenset[str] = ALL_CANCELLED_PUBLIC_STATUSES,
         include_error_other: bool = True,
@@ -1820,6 +1839,8 @@ class RequestLogsRepository:
             )
         if api_key_ids:
             conditions.append(RequestLog.api_key_id.in_(api_key_ids))
+        if request_operations:
+            conditions.append(RequestLog.request_operation.in_(request_operations))
         if model_options:
             pair_conditions = []
             for model, effort in model_options:

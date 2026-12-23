@@ -3939,6 +3939,52 @@ async def test_new_codex_thread_is_seeded_from_process_preference_without_rewrit
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    ["source_moved", "source_unavailable", "source_unbound", "fork_bound"],
+)
+async def test_forked_thread_starts_on_its_source_threads_account(case: str) -> None:
+    """A fork re-sends its source's history, which is cached where the source runs now."""
+    balancer, owner, alternate, sticky_repo = _make_cap_spillover_balancer(f"thread-fork-{case}")
+    assert alternate is not None
+    process_session = "process-fork"
+    headers = {"session-id": process_session, "thread-id": "thread-fork"}
+    process_key = _codex_session_selection_key(process_session)
+    fork_key = _codex_backend_identity(headers).thread_selection_key
+    source_key = _codex_backend_identity(headers, thread_id="thread-source").thread_selection_key
+    assert fork_key is not None
+    assert source_key is not None
+    # The source thread left the account that its process first used.
+    rows = {process_key: owner.id, source_key: alternate.id}
+    if case == "source_unbound":
+        del rows[source_key]
+    if case == "fork_bound":
+        rows[fork_key] = owner.id
+    sticky_repo.account_ids_by_key = dict(rows)
+
+    selected = await balancer.select_account(
+        sticky_key=fork_key,
+        sticky_kind=StickySessionKind.PROMPT_CACHE,
+        sticky_source="thread_header",
+        legacy_sticky_key=process_session,
+        sticky_seed_key=process_key,
+        sticky_seed_kind=StickySessionKind.CODEX_SESSION,
+        fork_source_sticky_key=source_key,
+        sticky_max_age_seconds=300,
+        routing_strategy="usage_weighted",
+        exclude_account_ids={alternate.id} if case == "source_unavailable" else None,
+    )
+
+    expected = alternate if case == "source_moved" else owner
+    assert selected.account is not None
+    assert selected.account.id == expected.id
+    # Only the fork's own row is written; its source and process keep theirs.
+    assert sticky_repo.account_ids_by_key == {**rows, fork_key: expected.id}
+    assert sticky_repo.deleted == []
+    assert {key for key, _, _ in sticky_repo.upserts} == {fork_key}
+
+
+@pytest.mark.asyncio
 async def test_first_codex_thread_initializes_process_preference_once_for_later_siblings() -> None:
     balancer, owner, alternate, sticky_repo = _make_cap_spillover_balancer("thread-first-process")
     assert alternate is not None

@@ -81,6 +81,7 @@ describe("useRequestLogs", () => {
           apiKeys: [],
           modelOptions: [],
           statuses: [],
+          requestOperations: [],
         });
       }),
     );
@@ -142,6 +143,7 @@ describe("useRequestLogs", () => {
       apiKeyIds: ["key_1"],
       modelOptions: ["gpt-5.1:::high"],
       statuses: ["rate_limit"],
+      requestOperations: [],
       limit: 10,
       offset: 20,
     });
@@ -307,6 +309,7 @@ describe("useRequestLogs", () => {
           apiKeys: [],
           modelOptions: [],
           statuses: ["ok", "rate_limit", "quota", "error"],
+          requestOperations: [],
         });
       }),
     );
@@ -333,6 +336,37 @@ describe("useRequestLogs", () => {
     expect(matchingCall?.statuses).toEqual([]);
     expect(matchingCall?.timeframe).toBe("24h");
     expect(matchingCall?.since).toBeNull();
+  });
+
+  it("sends the request type filter to the list but not to its own options", async () => {
+    const listCalls: string[][] = [];
+    const optionCalls: string[][] = [];
+    server.use(
+      http.get("/api/request-logs", ({ request }) => {
+        listCalls.push(new URL(request.url).searchParams.getAll("requestOperation"));
+        return HttpResponse.json({ requests: [], total: 0, hasMore: false });
+      }),
+      http.get("/api/request-logs/options", ({ request }) => {
+        optionCalls.push(new URL(request.url).searchParams.getAll("requestOperation"));
+        return HttpResponse.json({
+          accountIds: [],
+          apiKeys: [],
+          modelOptions: [],
+          statuses: [],
+          requestOperations: ["composer_prediction", "responses"],
+        });
+      }),
+    );
+
+    const wrapper = createWrapper(createTestQueryClient(), "/logs?requestOperation=composer_prediction");
+    const { result } = renderHook(() => useRequestLogs(), { wrapper });
+
+    await waitFor(() => expect(result.current.logsQuery.isSuccess).toBe(true));
+    await waitFor(() => expect(result.current.optionsQuery.isSuccess).toBe(true));
+    expect(result.current.filters.requestOperations).toEqual(["composer_prediction"]);
+    expect(listCalls).toEqual([["composer_prediction"]]);
+    expect(optionCalls).toEqual([[]]);
+    expect(requestLogFiltersApplied(result.current.filters)).toBe(true);
   });
 
   it("removes stale status from request parameters immediately after unselect", async () => {
@@ -601,6 +635,7 @@ describe("requestLogFiltersApplied", () => {
     apiKeyIds: [],
     modelOptions: [],
     statuses: [],
+    requestOperations: [],
     conversationId: null,
     limit: 25,
     offset: 0,

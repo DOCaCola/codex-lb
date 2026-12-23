@@ -1053,6 +1053,7 @@
   "dashboard.filters.overviewTimeframe": "Overview timeframe",
   "dashboard.filters.conversationTimeframe": "Conversation timeframe",
   "dashboard.filters.removeStale": "Remove stale {{label}}",
+  "dashboard.filters.requestTypes": "Types",
   "dashboard.filters.searchPlaceholder": "Search request id, account, API key, model, error...",
   "dashboard.filters.stale": "Stale",
   "dashboard.filters.statuses": "Statuses",

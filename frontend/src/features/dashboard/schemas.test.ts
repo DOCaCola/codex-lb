@@ -607,8 +607,10 @@ describe("RequestLogsResponseSchema", () => {
       apiKeys: [{ id: "key-1", name: "Key A", keyPrefix: "sk-key-a" }],
       modelOptions: [{ model: "gpt-5.1", reasoningEffort: null }],
       statuses: ["ok"],
+      requestOperations: ["composer_prediction"],
     });
 
+    expect(parsed.requestOperations).toEqual(["composer_prediction"]);
     expect(parsed.apiKeys[0]?.id).toBe("key-1");
     expect(parsed.apiKeys[0]?.keyPrefix).toBe("sk-key-a");
   });
@@ -623,6 +625,7 @@ describe("FilterStateSchema", () => {
       apiKeyIds: [],
       modelOptions: [],
       statuses: [],
+      requestOperations: [],
       conversationId: "conv_abc123",
       limit: 25,
       offset: 0,
@@ -639,6 +642,7 @@ describe("FilterStateSchema", () => {
       apiKeyIds: [],
       modelOptions: [],
       statuses: [],
+      requestOperations: [],
       limit: 25,
       offset: 0,
     };

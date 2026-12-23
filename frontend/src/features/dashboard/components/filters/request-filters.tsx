@@ -14,6 +14,7 @@ export type RequestFiltersProps = {
   apiKeyOptions: MultiSelectOption[];
   modelOptions: MultiSelectOption[];
   statusOptions: MultiSelectOption[];
+  operationOptions: MultiSelectOption[];
   /** Hide the API key filter (read-only guests receive no key options). */
   showApiKeyFilter?: boolean;
   /** Controls placed at the end of the row, after the reset button. */
@@ -23,6 +24,7 @@ export type RequestFiltersProps = {
   onApiKeyChange: (values: string[]) => void;
   onModelChange: (values: string[]) => void;
   onStatusChange: (values: string[]) => void;
+  onOperationChange: (values: string[]) => void;
   onConversationDismiss: () => void;
   onReset: () => void;
 };
@@ -33,6 +35,7 @@ export function RequestFilters({
   apiKeyOptions,
   modelOptions,
   statusOptions,
+  operationOptions,
   showApiKeyFilter = true,
   trailing,
   onSearchChange,
@@ -40,6 +43,7 @@ export function RequestFilters({
   onApiKeyChange,
   onModelChange,
   onStatusChange,
+  onOperationChange,
   onConversationDismiss,
   onReset,
 }: RequestFiltersProps) {
@@ -75,6 +79,12 @@ export function RequestFilters({
         values={filters.modelOptions}
         options={modelOptions}
         onChange={onModelChange}
+      />
+      <MultiSelectFilter
+        label={t("dashboard.filters.requestTypes")}
+        values={filters.requestOperations}
+        options={operationOptions}
+        onChange={onOperationChange}
       />
       <MultiSelectFilter
         label={t("dashboard.filters.statuses")}

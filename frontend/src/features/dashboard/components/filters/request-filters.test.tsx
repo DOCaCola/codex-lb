@@ -13,6 +13,7 @@ const BASE_FILTERS: FilterState = {
   apiKeyIds: [],
   modelOptions: [],
   statuses: [],
+  requestOperations: [],
   conversationId: null,
   limit: 25,
   offset: 0,
@@ -30,12 +31,14 @@ function renderFilters(
     apiKeyOptions: EMPTY_OPTIONS,
     modelOptions: EMPTY_OPTIONS,
     statusOptions,
+    operationOptions: EMPTY_OPTIONS,
     ...extraProps,
     onSearchChange: vi.fn(),
     onAccountChange: vi.fn(),
     onApiKeyChange: vi.fn(),
     onModelChange: vi.fn(),
     onStatusChange: vi.fn(),
+    onOperationChange: vi.fn(),
     onConversationDismiss: vi.fn(),
     onReset: vi.fn(),
   };
@@ -59,6 +62,18 @@ describe("RequestFilters API key filter", () => {
 });
 
 describe("RequestFilters conversation badge", () => {
+  it("offers the logged request types", async () => {
+    const user = userEvent.setup();
+    const props = renderFilters({}, EMPTY_OPTIONS, {
+      operationOptions: [{ value: "composer_prediction", label: "Prediction" }],
+    });
+
+    await user.click(screen.getByRole("button", { name: "Types" }));
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: "Prediction" }));
+
+    expect(props.onOperationChange).toHaveBeenCalledWith(["composer_prediction"]);
+  });
+
   it("renders cancelled as a selectable status option", async () => {
     const user = userEvent.setup();
     const props = renderFilters({}, [{ value: "cancelled", label: "Cancelled" }]);

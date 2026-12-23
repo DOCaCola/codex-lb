@@ -109,6 +109,7 @@ class RequestLogFilterOptionsResponse(DashboardModel):
     model_options: list[RequestLogModelOption] = Field(default_factory=list)
     api_keys: list[RequestLogApiKeyOption] = Field(default_factory=list)
     statuses: list[str] = Field(default_factory=list)
+    request_operations: list[RequestOperation] = Field(default_factory=list)
 
 
 class ConversationModelEffort(DashboardModel):

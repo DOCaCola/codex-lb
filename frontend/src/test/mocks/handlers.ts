@@ -655,6 +655,7 @@ function filterRequestLogs(
   const models = new Set(url.searchParams.getAll("model"));
   const reasoningEfforts = new Set(url.searchParams.getAll("reasoningEffort"));
   const modelOptions = new Set(url.searchParams.getAll("modelOption"));
+  const requestOperations = new Set(url.searchParams.getAll("requestOperation"));
   const search = (url.searchParams.get("search") || "").trim().toLowerCase();
   const since = parseDateValue(url.searchParams.get("since"));
   const until = parseDateValue(url.searchParams.get("until"));
@@ -700,6 +701,13 @@ function filterRequestLogs(
       )) {
         return false;
       }
+    }
+
+    if (
+      requestOperations.size > 0 &&
+      (!entry.requestOperation || !requestOperations.has(entry.requestOperation))
+    ) {
+      return false;
     }
 
     const timestamp = new Date(entry.requestedAt).getTime();
@@ -786,12 +794,16 @@ function requestLogOptionsFromEntries(
 
   const presentStatuses = new Set(entries.map((entry) => entry.status));
   const statuses = STATUS_ORDER.filter((status) => presentStatuses.has(status));
+  const requestOperations = [
+    ...new Set(entries.flatMap((entry) => (entry.requestOperation ? [entry.requestOperation] : []))),
+  ].sort();
 
   return createRequestLogFilterOptions({
     accountIds,
     modelOptions: modelOptionsList,
     apiKeys,
     statuses: [...statuses],
+    requestOperations,
   });
 }
 

@@ -11,6 +11,7 @@ from app.core.auth.dependencies import (
     set_dashboard_error_format,
     validate_dashboard_session,
 )
+from app.core.usage.request_operation import RequestOperation
 from app.core.utils.time import to_utc_naive, utcnow
 from app.dependencies import RequestLogsContext, get_request_logs_context
 from app.modules.dashboard.timeframes import (
@@ -84,6 +85,7 @@ async def list_request_logs(
     model: list[str] | None = Query(default=None),
     reasoning_effort: list[str] | None = Query(default=None, alias="reasoningEffort"),
     model_option: list[str] | None = Query(default=None, alias="modelOption"),
+    request_operation: list[RequestOperation] | None = Query(default=None, alias="requestOperation"),
     timeframe: str | None = Query(default=None, pattern="^(1h|24h|7d)$"),
     since: datetime | None = Query(default=None),
     until: datetime | None = Query(default=None),
@@ -111,6 +113,7 @@ async def list_request_logs(
         models=model,
         reasoning_efforts=reasoning_effort,
         status=status,
+        request_operations=request_operation,
         cache_mode="timeframe" if cache_timeframe is not None else "since",
         timeframe=cache_timeframe,
         include_sensitive_metadata=principal.has(Permission.CONVERSATIONS_READ),
@@ -186,6 +189,7 @@ async def list_request_log_filter_options(
         if principal.has(Permission.API_KEYS_READ)
         else [],
         statuses=options.statuses,
+        request_operations=options.request_operations,
     )
 
 

@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import update
 
 from app.core.crypto import TokenEncryptor
+from app.core.usage.request_operation import RequestOperation
 from app.core.utils.time import utcnow
 from app.db.models import Account, AccountStatus, ApiKey
 from app.db.session import SessionLocal
@@ -200,6 +201,55 @@ async def test_request_logs_status_error_excludes_cancelled(async_client, db_set
     assert [(request["requestId"], request["status"]) for request in payload["requests"]] == [
         ("req_cancelled_error_control", "error")
     ]
+
+
+@pytest.mark.asyncio
+async def test_request_logs_filter_by_request_operation(async_client, db_setup):
+    now = utcnow()
+    async with SessionLocal() as session:
+        await AccountsRepository(session).upsert(_make_account("acc_operation", "operation@example.com"))
+        logs_repo = RequestLogsRepository(session)
+        for index, (operation, model) in enumerate(
+            (
+                (RequestOperation.COMPOSER_PREDICTION, "gpt-5.1"),
+                (RequestOperation.RESPONSES, "gpt-5.1"),
+                (RequestOperation.COMPACTION, "gpt-4o"),
+                (None, "gpt-5.1"),
+            )
+        ):
+            await logs_repo.add_log(
+                account_id="acc_operation",
+                request_id=f"req_{operation or 'historical'}",
+                model=model,
+                input_tokens=1,
+                output_tokens=1,
+                latency_ms=10,
+                status="success",
+                error_code=None,
+                request_operation=operation,
+                requested_at=now - timedelta(minutes=index),
+            )
+
+    async def listed(query: str) -> tuple[list[str], int]:
+        response = await async_client.get(f"/api/request-logs?limit=10&{query}")
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        return [request["requestId"] for request in payload["requests"]], payload["total"]
+
+    # The unfiltered total is cached first; a filtered listing must not reuse it.
+    assert (await listed(""))[1] == 4
+    assert await listed("requestOperation=composer_prediction") == (["req_composer_prediction"], 1)
+    assert await listed("requestOperation=composer_prediction&requestOperation=compaction") == (
+        ["req_composer_prediction", "req_compaction"],
+        2,
+    )
+    assert await listed("requestOperation=compaction&model=gpt-5.1") == ([], 0)
+    assert (await async_client.get("/api/request-logs?requestOperation=bogus")).status_code == 422
+
+    options = await async_client.get("/api/request-logs/options")
+    assert options.json()["requestOperations"] == ["compaction", "composer_prediction", "responses"]
+    narrowed = await async_client.get("/api/request-logs/options?model=gpt-4o")
+    assert narrowed.json()["requestOperations"] == ["compaction"]
 
 
 @pytest.mark.asyncio

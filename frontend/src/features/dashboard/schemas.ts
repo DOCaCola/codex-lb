@@ -357,6 +357,7 @@ export const RequestLogFilterOptionsSchema = z.object({
   modelOptions: z.array(RequestLogModelOptionSchema),
   apiKeys: z.array(RequestLogApiKeyOptionSchema),
   statuses: z.array(z.string()),
+  requestOperations: z.array(RequestOperationSchema),
 });
 
 const RequestLogTimeframeSchema = z.enum(["all", "1h", "24h", "7d"]);
@@ -369,6 +370,7 @@ export const FilterStateSchema = z.object({
   apiKeyIds: z.array(z.string()),
   modelOptions: z.array(z.string()),
   statuses: z.array(z.string()),
+  requestOperations: z.array(z.string()),
   conversationId: z.string().nullable().optional().default(null),
   limit: z.number().int().positive(),
   offset: z.number().int().nonnegative(),

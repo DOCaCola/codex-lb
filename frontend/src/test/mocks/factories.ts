@@ -508,6 +508,7 @@ export function createRequestLogFilterOptions(
 			{ id: "key_2", name: "Read only key", keyPrefix: "sk-second" },
 		],
 		statuses: ["ok", "rate_limit", "quota"],
+		requestOperations: ["responses", "compaction"],
 		...overrides,
 	});
 }

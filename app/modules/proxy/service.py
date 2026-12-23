@@ -1725,6 +1725,7 @@ class ProxyService(
         legacy_continuity_source: _CodexSessionSource | None = None,
         sticky_seed_key: str | None = None,
         sticky_seed_kind: StickySessionKind | None = None,
+        fork_source_sticky_key: str | None = None,
         spill_bare_session_on_account_cap: bool = False,
         abandon_unavailable_legacy_owner: bool = False,
         sticky_owner_holds_no_upstream_state: bool = False,
@@ -1961,6 +1962,7 @@ class ProxyService(
                     legacy_continuity_source=legacy_continuity_source,
                     sticky_seed_key=sticky_seed_key,
                     sticky_seed_kind=sticky_seed_kind,
+                    fork_source_sticky_key=fork_source_sticky_key,
                     spill_bare_session_on_account_cap=_AffinityPolicy.cap_spillover_allowed(
                         spill_bare_session_on_account_cap,
                         preferred_account_id,

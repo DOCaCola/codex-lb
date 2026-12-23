@@ -10,6 +10,7 @@ for the derived-key cohort the column exists to measure.
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from typing import Any, cast
 
@@ -18,7 +19,7 @@ import pytest
 from app.core.openai.requests import ResponsesCompactRequest, ResponsesRequest
 from app.db.models import StickySessionKind
 from app.modules.proxy._service.compact import _sticky_key_for_compact_request
-from app.modules.proxy.affinity import _AffinityPolicy, _sticky_key_for_responses_request
+from app.modules.proxy.affinity import _AffinityPolicy, _codex_backend_identity, _sticky_key_for_responses_request
 from app.modules.proxy.affinity_observation import AFFINITY_SOURCES, AffinityObservation
 
 pytestmark = pytest.mark.unit
@@ -226,3 +227,43 @@ def test_a_routing_adjustment_can_retain_the_originally_resolved_source() -> Non
 
     assert retained.source == "session_header"
     assert (retained.kind, retained.key_hash) == (None, None)
+
+
+# --------------------------------------------------------------------------
+# Forked threads
+# --------------------------------------------------------------------------
+
+
+def _turn_metadata(**fields: str) -> dict[str, str]:
+    return {"x-codex-turn-metadata": json.dumps(fields)}
+
+
+def test_a_fork_prefers_the_row_of_the_thread_it_copied() -> None:
+    headers = {"session_id": "sid-1", "thread-id": "thread-fork"}
+    source_key = _codex_backend_identity(headers, thread_id="thread-source").thread_selection_key
+    fork = _turn_metadata(forked_from_thread_id="thread-source")
+
+    over_http = _policy({**headers, **fork})
+    assert over_http.fork_source_selection_key == source_key
+    assert over_http.selection_key == _policy(headers).selection_key
+
+    # A WebSocket handshake keeps its first turn's header; each frame carries its own.
+    over_websocket = _policy(
+        {**headers, **_turn_metadata(forked_from_thread_id="thread-older")},
+        payload=_payload(client_metadata=fork),
+    )
+    assert over_websocket.fork_source_selection_key == source_key
+
+
+@pytest.mark.parametrize(
+    ("headers", "metadata"),
+    [
+        ({"session_id": "sid-1", "thread-id": "thread-1"}, {}),
+        ({"session_id": "sid-1", "thread-id": "thread-1"}, _turn_metadata(thread_source="composer_predictions")),
+        ({"session_id": "sid-1", "thread-id": "thread-1"}, _turn_metadata(forked_from_thread_id="thread-1")),
+        ({"session_id": "sid-1", "thread-id": "thread-1"}, {"x-codex-turn-metadata": "not json"}),
+        ({"session_id": "sid-1"}, _turn_metadata(forked_from_thread_id="thread-source")),
+    ],
+)
+def test_only_a_forked_thread_has_a_source_row(headers: dict[str, str], metadata: dict[str, str]) -> None:
+    assert _policy({**headers, **metadata}).fork_source_selection_key is None

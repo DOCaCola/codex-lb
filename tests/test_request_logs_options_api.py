@@ -590,12 +590,15 @@ _PROBE_ROW_BOUND = 1
 # Statement -> live-row index it must be served by. Every facet statement
 # carries the status clause, so the status/error-code pair is matched last,
 # and ``model_source_id`` precedes its ``model`` prefix; account probes have no
-# live index (soft deletion detaches account_id).
+# live index (soft deletion detaches account_id), and requested-model probes use
+# their own partial index over redirected rows.
 _LIVE_FACET_INDEX_BY_COLUMN: tuple[tuple[str, str | None], ...] = (
     ("request_logs.api_key_id", "idx_logs_live_api_key"),
     ("request_logs.model_source_id", "idx_logs_model_source_live"),
     ("request_logs.model", "idx_logs_live_model_effort"),
     ("request_logs.account_id", None),
+    ("request_logs.requested_model", None),
+    ("request_logs.request_operation", "idx_logs_request_operation_time"),
     ("request_logs.status", "idx_logs_live_status_error"),
 )
 
@@ -623,17 +626,18 @@ async def _seed_live_facet_corpus() -> None:
             "(ARRAY['gpt-4o', 'gpt-5.1', 'o4-mini'])[1 + n % 3], "
             "CASE WHEN (n / 3) % 2 = 0 THEN 'high' END, "
             "(ARRAY['success', 'error', 'cancelled'])[1 + (n / 6) % 3], "
-            "CASE WHEN (n / 6) % 3 = 1 AND n % 2 = 0 THEN 'rate_limit_exceeded' END"
+            "CASE WHEN (n / 6) % 3 = 1 AND n % 2 = 0 THEN 'rate_limit_exceeded' END, "
+            "(ARRAY['compaction', 'responses'])[1 + n % 2]"
         )
         columns = (
             "(account_id, api_key_id, request_id, requested_at, deleted_at, "
-            "model, reasoning_effort, status, error_code)"
+            "model, reasoning_effort, status, error_code, request_operation)"
         )
         await session.execute(
             text(
                 f"INSERT INTO request_logs {columns} "
-                "SELECT 'acc_facets', k, 'req_live_' || n, now() - n * interval '1 second', NULL, m, e, s, c "
-                f"FROM generate_series(1, :rows) AS n, LATERAL (SELECT {live_values}) AS v(k, m, e, s, c)"
+                "SELECT 'acc_facets', k, 'req_live_' || n, now() - n * interval '1 second', NULL, m, e, s, c, o "
+                f"FROM generate_series(1, :rows) AS n, LATERAL (SELECT {live_values}) AS v(k, m, e, s, c, o)"
             ),
             {"rows": _LIVE_FACET_SEED_ROWS},
         )
@@ -642,8 +646,8 @@ async def _seed_live_facet_corpus() -> None:
             text(
                 f"INSERT INTO request_logs {columns} "
                 "SELECT NULL, k, 'req_dead_shared_' || n, now() - interval '30 days' - n * interval '1 second', "
-                "now(), m, e, s, c "
-                f"FROM generate_series(1, :rows) AS n, LATERAL (SELECT {live_values}) AS v(k, m, e, s, c)"
+                "now(), m, e, s, c, o "
+                f"FROM generate_series(1, :rows) AS n, LATERAL (SELECT {live_values}) AS v(k, m, e, s, c, o)"
             ),
             {"rows": _DEAD_SHARED_SEED_ROWS},
         )
@@ -653,7 +657,7 @@ async def _seed_live_facet_corpus() -> None:
                 f"INSERT INTO request_logs {columns} "
                 "SELECT NULL, 'key_ghost', 'req_dead_cohort_' || n, "
                 "now() - interval '30 days' - n * interval '1 second', now(), "
-                "'gpt-ghost', 'high', 'error', 'ghost_error' FROM generate_series(1, :rows) AS n"
+                "'gpt-ghost', 'high', 'error', 'ghost_error', 'messages' FROM generate_series(1, :rows) AS n"
             ),
             {"rows": _DEAD_COHORT_SEED_ROWS},
         )
@@ -703,6 +707,7 @@ async def test_request_logs_options_facet_probes_use_live_row_indexes_postgresql
     assert sorted({option["model"] for option in payload["modelOptions"]}) == ["gpt-4o", "gpt-5.1", "o4-mini"]
     assert [key["id"] for key in payload["apiKeys"]] == ["key_live_a", "key_live_b"]
     assert payload["statuses"] == ["ok", "cancelled", "rate_limit", "error"]
+    assert payload["requestOperations"] == ["compaction", "responses"]
 
     facet_statements = [sql for sql in captured if "FROM request_logs" in sql]
     assert any("facet_skip" in sql for sql in facet_statements)

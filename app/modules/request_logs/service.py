@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 
+from app.core.usage.request_operation import RequestOperation
 from app.db.models import RequestLog
 from app.modules.request_logs.mappers import (
     ALL_CANCELLED_PUBLIC_STATUSES,
@@ -61,6 +62,7 @@ class RequestLogFilterOptions:
     model_options: list[RequestLogModelOption]
     api_keys: list[RequestLogApiKeyOption]
     statuses: list[str]
+    request_operations: list[RequestOperation]
     account_labels: dict[str, str] = field(default_factory=dict)
 
 
@@ -110,6 +112,7 @@ class RequestLogsService:
         reasoning_efforts: list[str] | None = None,
         status: list[str] | None = None,
         *,
+        request_operations: list[RequestOperation] | None = None,
         cache_mode: str = "since",
         timeframe: str | None = None,
         include_sensitive_metadata: bool,
@@ -132,6 +135,7 @@ class RequestLogsService:
             model_options=normalized_model_options,
             models=models,
             reasoning_efforts=reasoning_efforts,
+            request_operations=request_operations,
             include_success=status_filter.include_success,
             cancelled_statuses=status_filter.cancelled_statuses,
             include_error_other=status_filter.include_error_other,
@@ -188,6 +192,7 @@ class RequestLogsService:
             option_model_options,
             option_api_key_ids,
             status_values,
+            operation_values,
         ) = await self._repo.list_filter_options(
             since=since,
             until=until,
@@ -218,6 +223,7 @@ class RequestLogsService:
             ],
             api_keys=option_api_keys,
             statuses=_normalize_status_values(status_values),
+            request_operations=[RequestOperation(value) for value in operation_values],
         )
 
     async def list_conversations(

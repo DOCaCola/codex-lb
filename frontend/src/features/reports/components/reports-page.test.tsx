@@ -76,7 +76,7 @@ describe("ReportsPage", () => {
       }),
     );
     useThreadIdentityMock.mockReset().mockReturnValue(queryResult({ data: THREAD_IDENTITY }));
-    getRequestLogOptionsMock.mockReset().mockResolvedValue({ accountIds: [], apiKeys: [], modelOptions: [], statuses: [] });
+    getRequestLogOptionsMock.mockReset().mockResolvedValue({ accountIds: [], apiKeys: [], modelOptions: [], statuses: [], requestOperations: [] });
   });
 
   afterEach(() => {

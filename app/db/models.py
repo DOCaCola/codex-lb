@@ -3494,6 +3494,15 @@ Index("idx_logs_account_time", RequestLog.account_id, RequestLog.requested_at)
 Index("idx_logs_model_source_time", RequestLog.model_source_id, RequestLog.requested_at)
 Index("idx_logs_api_key_time", RequestLog.api_key_id, RequestLog.requested_at.desc(), RequestLog.id.desc())
 Index("idx_logs_request_kind_time", RequestLog.request_kind, RequestLog.requested_at.desc(), RequestLog.id.desc())
+# PostgreSQL facet probes and listings both ask for live rows only. SQLite
+# skip-scans facets before it checks visibility, so its index covers every row.
+Index(
+    "idx_logs_request_operation_time",
+    RequestLog.request_operation,
+    RequestLog.requested_at.desc(),
+    RequestLog.id.desc(),
+    postgresql_where=text("deleted_at IS NULL"),
+)
 Index(
     "idx_logs_account_kind_deleted_latest",
     RequestLog.account_id,

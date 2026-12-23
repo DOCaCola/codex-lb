@@ -1056,6 +1056,7 @@
   "dashboard.filters.overviewTimeframe": "Overview 기간",
   "dashboard.filters.conversationTimeframe": "대화 기간",
   "dashboard.filters.removeStale": "Stale {{label}} 제거",
+  "dashboard.filters.requestTypes": "유형",
   "dashboard.filters.searchPlaceholder": "request id, Account, API Key, Model, error 검색...",
   "dashboard.filters.stale": "Stale",
   "dashboard.filters.statuses": "상태",

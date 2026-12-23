@@ -169,7 +169,7 @@ async def test_http_compact_preserves_readable_local_history(async_client, opus_
 
 
 @asynccontextmanager
-async def websocket(app, path):
+async def websocket(app, path, headers=()):
     incoming, outgoing = asyncio.Queue(), asyncio.Queue()
     scope = {
         "type": "websocket",
@@ -179,7 +179,11 @@ async def websocket(app, path):
         "raw_path": path.encode(),
         "query_string": b"",
         "root_path": "",
-        "headers": [(b"user-agent", b"codex_cli_rs/0.159.2"), (b"session_id", HEADERS["session_id"].encode())],
+        "headers": [
+            (b"user-agent", b"codex_cli_rs/0.159.2"),
+            (b"session_id", HEADERS["session_id"].encode()),
+            *headers,
+        ],
         "client": ("127.0.0.1", 12345),
         "server": ("testserver", 80),
         "subprotocols": [],

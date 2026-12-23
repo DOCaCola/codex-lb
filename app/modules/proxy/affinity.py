@@ -16,6 +16,7 @@ from hashlib import sha256
 from typing import TypedDict
 from uuid import uuid4
 
+from app.core.clients.proxy import CODEX_TURN_METADATA_HEADER
 from app.core.metrics.prometheus import (
     PROMETHEUS_AVAILABLE,
     prompt_cache_key_derivation_total,
@@ -26,6 +27,9 @@ from app.core.openai.requests import (
     extract_input_file_ids,
     responses_request_contains_goal_continuation_context,
 )
+from app.core.openai.turn_metadata import codex_turn_forked_from_thread_id
+from app.core.types import JsonValue
+from app.core.utils.json_guards import is_json_mapping
 from app.db.models import StickySessionKind
 from app.modules.api_keys.service import ApiKeyData
 from app.modules.proxy.replay_safety import responses_payload_is_account_neutral_fresh_replay
@@ -57,6 +61,7 @@ class _AffinitySelectionKwargs(TypedDict):
     legacy_continuity_source: _CodexSessionSource | None
     sticky_seed_key: str | None
     sticky_seed_kind: StickySessionKind | None
+    fork_source_sticky_key: str | None
     spill_bare_session_on_account_cap: bool
     abandon_unavailable_legacy_owner: bool
     sticky_owner_holds_no_upstream_state: bool
@@ -99,6 +104,11 @@ class _AffinityPolicy:
     # no thread request may update or delete an established process row.
     seed_selection_key: str | None = None
     seed_selection_kind: StickySessionKind | None = None
+    # The PROMPT_CACHE row of the thread a fork copied its history from. The
+    # fork re-sends that history, so its prompt cache is warm on the account
+    # the source thread uses now, which the process preference above does not
+    # follow. Read-only: selection never creates, rebinds or refreshes it.
+    fork_source_selection_key: str | None = None
     # ``conversation`` has no dedicated owner index. Preserve that provenance
     # until selection can prove one hard owner or a one-account pool.
     require_unambiguous_account: bool = False
@@ -160,6 +170,7 @@ class _AffinityPolicy:
             ),
             "sticky_seed_key": self.seed_selection_key,
             "sticky_seed_kind": self.seed_selection_kind,
+            "fork_source_sticky_key": self.fork_source_selection_key,
             "spill_bare_session_on_account_cap": self.spill_on_account_cap,
             "abandon_unavailable_legacy_owner": self.abandon_unavailable_legacy_owner,
             "sticky_owner_holds_no_upstream_state": self.owner_holds_no_upstream_state,
@@ -636,6 +647,34 @@ def _with_subagent_lineage(
     )
 
 
+def _with_fork_source(
+    policy: _AffinityPolicy,
+    payload: ResponsesRequest,
+    headers: Mapping[str, str],
+) -> _AffinityPolicy:
+    """Point a forked thread at the row of the thread it copied its history from.
+
+    The source shares the fork's process session, as desktop predictions do.
+    """
+    if policy.codex_session_source != "thread_header":
+        return policy
+    source_thread_id = codex_turn_forked_from_thread_id(_codex_turn_metadata(payload, headers))
+    if source_thread_id is None or source_thread_id == _thread_id_from_headers(headers):
+        return policy
+    return replace(
+        policy,
+        fork_source_selection_key=_codex_backend_identity(headers, thread_id=source_thread_id).thread_selection_key,
+    )
+
+
+def _codex_turn_metadata(payload: ResponsesRequest, headers: Mapping[str, str]) -> JsonValue | None:
+    """The turn metadata of this request: a WebSocket frame's own copy outranks the handshake header."""
+    client_metadata = (payload.model_extra or {}).get("client_metadata")
+    if is_json_mapping(client_metadata) and CODEX_TURN_METADATA_HEADER in client_metadata:
+        return client_metadata[CODEX_TURN_METADATA_HEADER]
+    return _normalized_header_value(headers, (CODEX_TURN_METADATA_HEADER,))
+
+
 def _affinity_with_payload_continuity(
     policy: _AffinityPolicy,
     payload: ResponsesRequest | ResponsesCompactRequest,
@@ -1023,4 +1062,4 @@ def _sticky_key_for_responses_request(
         policy = replace(policy, abandon_unavailable_legacy_owner=True)
     policy = replace(policy, prompt_cache_derivation_outcome=resolution.outcome)
     policy = _affinity_with_payload_continuity(policy, payload)
-    return _with_subagent_lineage(policy, payload, headers)
+    return _with_fork_source(_with_subagent_lineage(policy, payload, headers), payload, headers)

@@ -32,6 +32,7 @@ import { useConversations } from "@/features/dashboard/hooks/use-conversations";
 import { useRequestLogTablePreferences } from "@/features/dashboard/hooks/use-request-log-table-preferences";
 import { useRequestLogs } from "@/features/dashboard/hooks/use-request-logs";
 import { REQUEST_LOG_COLUMN_OPTIONS } from "@/features/dashboard/request-log-columns";
+import { requestOperationLabel } from "@/features/dashboard/request-operation";
 import {
   parseDashboardView,
   type ConversationTimeframe,
@@ -192,6 +193,15 @@ export function LogsPage() {
         }),
       })),
     [optionsQuery.data?.statuses, t],
+  );
+
+  const operationOptions = useMemo(
+    () =>
+      (optionsQuery.data?.requestOperations ?? []).map((requestOperation) => ({
+        value: requestOperation,
+        label: requestOperationLabel({ requestOperation }, t),
+      })),
+    [optionsQuery.data?.requestOperations, t],
   );
 
   const errorMessage =
@@ -381,6 +391,7 @@ export function LogsPage() {
               apiKeyOptions={apiKeyOptions}
               modelOptions={modelOptions}
               statusOptions={statusOptions}
+              operationOptions={operationOptions}
               showApiKeyFilter={canReadApiKeys}
               trailing={columnControls}
               onSearchChange={(search) => updateFilters({ search, offset: 0 })}
@@ -390,6 +401,9 @@ export function LogsPage() {
                 updateFilters({ modelOptions: modelOptionsSelected, offset: 0 })
               }
               onStatusChange={(statuses) => updateFilters({ statuses, offset: 0 })}
+              onOperationChange={(requestOperations) =>
+                updateFilters({ requestOperations, offset: 0 })
+              }
               onConversationDismiss={handleConversationDismiss}
               onReset={() =>
                 updateFilters({
@@ -399,6 +413,7 @@ export function LogsPage() {
                   apiKeyIds: [],
                   modelOptions: [],
                   statuses: [],
+                  requestOperations: [],
                   conversationId: null,
                   offset: 0,
                 })

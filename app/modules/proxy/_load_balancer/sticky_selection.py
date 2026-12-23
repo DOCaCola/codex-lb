@@ -144,6 +144,7 @@ class InitialStickyOwnerLookups:
     legacy_owner_conflict: bool = False
     sticky_seed_account_id: str | None = None
     initial_sticky_owner_lookup: StickyOwnerLookup | None = None
+    fork_source_account_id: str | None = None
 
 
 async def lookup_initial_sticky_owners(
@@ -157,12 +158,14 @@ async def lookup_initial_sticky_owners(
     legacy_continuity_source: _CodexSessionSource | None,
     sticky_seed_key: str | None,
     sticky_seed_kind: StickySessionKind | None,
+    fork_source_sticky_key: str | None,
     required_account_id: str | None,
 ) -> InitialStickyOwnerLookups:
     needs_owner_lookups = (
         legacy_sticky_key is not None
         or (sticky_seed_key is not None and sticky_seed_kind is not None)
         or (sticky_key is not None and sticky_kind is not None)
+        or fork_source_sticky_key is not None
     )
     if not needs_owner_lookups:
         return InitialStickyOwnerLookups()
@@ -171,6 +174,7 @@ async def lookup_initial_sticky_owners(
     legacy_abandoned_account_id: str | None = None
     sticky_seed_account_id: str | None = None
     initial_sticky_owner_lookup: StickyOwnerLookup | None = None
+    fork_source_account_id: str | None = None
     # One shared session serves the legacy/seed/first-sticky owner
     # lookups. The SELECTs stay separate on purpose so the per-source
     # predicate semantics of get_account_id_and_abandonment (tombstone
@@ -220,11 +224,24 @@ async def lookup_initial_sticky_owners(
                 max_age_seconds=sticky_max_age_seconds,
                 continuity_source=sticky_source,
             )
+            owner_snapshot_pinned = True
+        # The fork's own row wins, so only its first selection reads the source.
+        if fork_source_sticky_key is not None and (
+            initial_sticky_owner_lookup is None or initial_sticky_owner_lookup.account_id is None
+        ):
+            if owner_snapshot_pinned:
+                await repos.sticky_sessions.release_read_snapshot()
+            fork_source_account_id = await repos.sticky_sessions.get_account_id(
+                fork_source_sticky_key,
+                kind=StickySessionKind.PROMPT_CACHE,
+                max_age_seconds=sticky_max_age_seconds,
+            )
     return InitialStickyOwnerLookups(
         legacy_existing_account_id=legacy_existing_account_id,
         legacy_abandoned_account_id=legacy_abandoned_account_id,
         sticky_seed_account_id=sticky_seed_account_id,
         initial_sticky_owner_lookup=initial_sticky_owner_lookup,
+        fork_source_account_id=fork_source_account_id,
     )
 
 
@@ -497,6 +514,7 @@ class StickySelectionRequest(Generic[SelectionInputsT]):
     sticky_seed_key: str | None
     sticky_seed_kind: StickySessionKind | None
     sticky_seed_account_id: str | None
+    fork_source_account_id: str | None
     spill_bare_session_on_account_cap: bool
     abandon_unavailable_legacy_owner: bool
     # The caller proved the conversation holds no upstream state on the row's
@@ -638,6 +656,7 @@ async def run_sticky_selection_path(
     sticky_seed_key = request.sticky_seed_key
     sticky_seed_kind = request.sticky_seed_kind
     sticky_seed_account_id = request.sticky_seed_account_id
+    fork_source_account_id = request.fork_source_account_id
     spill_bare_session_on_account_cap = request.spill_bare_session_on_account_cap
     abandon_unavailable_legacy_owner = request.abandon_unavailable_legacy_owner
     sticky_owner_holds_no_upstream_state = request.sticky_owner_holds_no_upstream_state
@@ -1139,7 +1158,7 @@ async def run_sticky_selection_path(
                         sticky_repo=repos.sticky_sessions,
                         sticky_existing_account_id=sticky_existing_account_id,
                         initial_preferred_account_id=(
-                            sticky_seed_account_id
+                            (fork_source_account_id or sticky_seed_account_id)
                             if not isinstance(sticky_existing_account_id, str) and not sticky_continuity_abandoned
                             else None
                         ),
