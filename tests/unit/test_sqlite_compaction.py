@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import sys
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -108,6 +109,27 @@ def test_compaction_reclaims_space_and_preserves_backup(tmp_path: Path, monkeypa
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "test_revision"
     assert check_sqlite_integrity(source, mode=SqliteIntegrityCheckMode.QUICK).ok
     assert not Path(f"{source}.compact.lock").exists()
+
+
+def test_compaction_releases_the_displaced_source_without_committing(tmp_path: Path, monkeypatch) -> None:
+    """Apple's SQLite can refuse a commit on a renamed database (SQLITE_IOERR_VNODE)."""
+    source = tmp_path / "store.db"
+    _create_fragmented_database(source)
+    real_connection = compact._existing_sqlite_connection
+    statements: list[str] = []
+
+    @contextmanager
+    def traced_connection(path: Path) -> Generator[sqlite3.Connection]:
+        with real_connection(path) as connection:
+            connection.set_trace_callback(statements.append)
+            yield connection
+
+    monkeypatch.setattr(compact, "_existing_sqlite_connection", traced_connection)
+
+    compact.execute_sqlite_compaction(_database_url(source), confirm_stopped=True)
+
+    assert "BEGIN EXCLUSIVE" in statements
+    assert "COMMIT" not in statements
 
 
 def test_compaction_restores_read_only_source_mode_after_output_mutation(tmp_path: Path) -> None:

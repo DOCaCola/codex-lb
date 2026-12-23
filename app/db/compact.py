@@ -319,11 +319,16 @@ def _checkpoint_wal(connection: sqlite3.Connection) -> None:
 
 @contextmanager
 def _existing_sqlite_connection(path: Path) -> Generator[sqlite3.Connection]:
+    """Open an existing database to read and lock it; closing ends any transaction uncommitted.
+
+    The exclusive transaction taken here is only a lock. By the time it ends the
+    file may have been renamed away, and Apple's SQLite can refuse a commit then
+    (``SQLITE_IOERR_VNODE``).
+    """
     encoded_path = urllib.parse.quote(str(path), safe="/:")
     connection = sqlite3.connect(f"file:{encoded_path}?mode=rw", uri=True)
     try:
-        with connection:
-            yield connection
+        yield connection
     finally:
         connection.close()
 
@@ -702,6 +707,10 @@ def execute_sqlite_compaction(
             temporary_sync_descriptor = _open_sync_descriptor(temporary)
             replacement_stat = os.fstat(temporary_sync_descriptor)
             replacement_identity = (replacement_stat.st_dev, replacement_stat.st_ino)
+            # Apple's SQLite refuses the lock on a renamed file with a bare I/O
+            # error, so name a swapped source here; the check under the lock decides.
+            if not _path_matches_identity(source, original_source_identity):
+                raise RuntimeError("source path changed during compaction")
             # Block SQLite writers until the verified replacement is durable. A
             # file lock alone cannot prevent a process with an open SQLite
             # connection from committing between the final checks and rename.
