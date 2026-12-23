@@ -436,6 +436,10 @@ def _finish_websocket_terminal_output(*args: Any, **kwargs: Any) -> Any:
     return _service_global("_finish_websocket_terminal_output")(*args, **kwargs)
 
 
+def _is_response_output_event(*args: Any, **kwargs: Any) -> Any:
+    return _service_global("_is_response_output_event")(*args, **kwargs)
+
+
 def _match_websocket_request_state_for_anonymous_event(*args: Any, **kwargs: Any) -> Any:
     return _service_global("_match_websocket_request_state_for_anonymous_event")(*args, **kwargs)
 

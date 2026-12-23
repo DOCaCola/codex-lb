@@ -660,6 +660,7 @@ from app.modules.proxy._service.websocket.helpers import (
     _find_websocket_request_state_by_response_id,  # noqa: F401
     _finish_websocket_terminal_output,  # noqa: F401
     _install_verified_fresh_replay,  # noqa: F401
+    _is_response_output_event,  # noqa: F401
     _is_websocket_response_create,  # noqa: F401
     _match_websocket_request_state_for_anonymous_event,  # noqa: F401
     _match_websocket_request_state_for_precreated_terminal_event,  # noqa: F401
