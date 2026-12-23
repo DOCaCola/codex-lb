@@ -2239,6 +2239,11 @@ class _WebSocketUpstreamControl:
     # connection; a late event naming one is not attributed to another turn.
     finished_response_ids: deque[str] = field(default_factory=lambda: deque(maxlen=64))
 
+    def retire_socket(self) -> None:
+        """Send nothing more on this socket; replace it once its sent turns end."""
+        self.reconnect_requested = True
+        self.retire_after_drain = True
+
 
 def _no_active_work() -> bool:
     return False

@@ -27971,6 +27971,7 @@ async def test_websocket_does_not_retry_security_work_after_exposed_sequence(mon
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=1.0,
+        response_create_sent_at=0.0,
         awaiting_response_created=True,
         request_text=anchored_request_text,
         previous_response_id="resp_proxy_anchor",
@@ -32438,6 +32439,7 @@ async def test_websocket_lite_prewarm_acceptance_preserves_incremental_marker(
     assert first.request_state.generate_false_prewarm is True
     assert continuity_state.responses_lite_model is None
     first.request_state.response_create_gate_acquired = True
+    first.request_state.response_create_sent_at = 0.0
     response_create_gate = asyncio.Semaphore(0)
     account = _make_account("acc_ws_lite_prewarm")
     await service._process_upstream_websocket_text(
@@ -35986,6 +35988,7 @@ async def test_fail_expired_pending_websocket_requests_keeps_newer_requests(monk
         account_id_value="acc_ws_budget",
         pending_requests=pending_requests,
         pending_lock=anyio.Lock(),
+        upstream_control=proxy_service._WebSocketUpstreamControl(),
         request_budget_seconds=5.0,
         error_code="upstream_request_timeout",
         error_message="Proxy request budget exhausted",
@@ -36494,6 +36497,7 @@ async def test_websocket_terminal_hands_log_off_before_health_and_isolates_healt
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=asyncio.get_running_loop().time(),
+        response_create_sent_at=0.0,
     )
     pending_requests = deque([request_state])
     upstream_control = proxy_service._WebSocketUpstreamControl()
@@ -37338,6 +37342,7 @@ async def test_finalize_replayed_websocket_empty_prewarm_records_client_visible_
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         request_kind="prewarm",
         input_item_count=1,
         input_full_fingerprint="prewarm-fingerprint",
@@ -37374,6 +37379,7 @@ async def test_process_upstream_websocket_text_commits_lite_state_when_response_
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         responses_lite_model="gpt-5.6-sol",
         response_create_gate_acquired=True,
     )
@@ -37407,6 +37413,7 @@ async def test_process_upstream_websocket_text_commits_lite_state_when_response_
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         response_create_gate_acquired=True,
     )
     await service._process_upstream_websocket_text(
@@ -37446,6 +37453,7 @@ async def test_process_upstream_websocket_text_records_visible_replay_id_for_lit
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         responses_lite_model="gpt-5.6-sol",
         response_create_gate_acquired=True,
         awaiting_response_created=True,
@@ -37596,6 +37604,7 @@ async def test_process_upstream_websocket_text_clears_ambiguous_anonymous_error(
                 reasoning_effort=None,
                 api_key_reservation=None,
                 started_at=0.0,
+                response_create_sent_at=0.0,
             ),
             proxy_service._WebSocketRequestState(
                 request_id="ws_req_raw_error_b",
@@ -37604,6 +37613,7 @@ async def test_process_upstream_websocket_text_clears_ambiguous_anonymous_error(
                 reasoning_effort=None,
                 api_key_reservation=None,
                 started_at=0.0,
+                response_create_sent_at=0.0,
             ),
         ]
     )
@@ -37765,6 +37775,7 @@ async def test_process_upstream_websocket_text_masks_foreign_previous_response_n
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         response_id="resp_ws_followup_created",
         previous_response_id="resp_anchor",
     )
@@ -37816,6 +37827,7 @@ async def test_process_upstream_websocket_text_finalizes_unanchored_previous_res
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         awaiting_response_created=True,
         previous_response_id="resp_anchor",
     )
@@ -37926,6 +37938,7 @@ async def test_process_upstream_websocket_text_matches_foreign_prev_nf_to_anchor
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         response_id="resp_ws_followup_created_a",
         previous_response_id="resp_anchor_a",
     )
@@ -37936,6 +37949,7 @@ async def test_process_upstream_websocket_text_matches_foreign_prev_nf_to_anchor
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         response_id="resp_ws_followup_created_b",
         previous_response_id="resp_anchor_b",
     )
@@ -38016,6 +38030,7 @@ async def test_process_upstream_websocket_text_matches_foreign_prev_nf_with_over
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         response_id="resp_ws_followup_overlap_a",
         previous_response_id="resp_anchor_123",
     )
@@ -38026,6 +38041,7 @@ async def test_process_upstream_websocket_text_matches_foreign_prev_nf_with_over
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         response_id="resp_ws_followup_overlap_b",
         previous_response_id="resp_anchor_1234",
     )
@@ -38179,6 +38195,7 @@ async def test_process_upstream_websocket_text_matches_anonymous_prev_nf_to_anch
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         response_id="resp_ws_followup_created_a",
         previous_response_id="resp_anchor_a",
     )
@@ -38189,6 +38206,7 @@ async def test_process_upstream_websocket_text_matches_anonymous_prev_nf_to_anch
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         response_id="resp_ws_followup_created_b",
         previous_response_id="resp_anchor_b",
     )
@@ -38267,6 +38285,7 @@ async def test_process_upstream_websocket_text_matches_anonymous_prev_nf_with_ov
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         response_id="resp_ws_followup_overlap_anonymous_a",
         previous_response_id="resp_anchor_123",
     )
@@ -38277,6 +38296,7 @@ async def test_process_upstream_websocket_text_matches_anonymous_prev_nf_with_ov
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         response_id="resp_ws_followup_overlap_anonymous_b",
         previous_response_id="resp_anchor_1234",
     )
@@ -38355,6 +38375,7 @@ async def test_process_upstream_websocket_text_masks_anonymous_previous_response
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         response_id="resp_ws_inflight",
     )
     followup_request = proxy_service._WebSocketRequestState(
@@ -38364,6 +38385,7 @@ async def test_process_upstream_websocket_text_masks_anonymous_previous_response
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         response_id="resp_ws_followup_created",
         previous_response_id="resp_anchor",
     )
@@ -38444,6 +38466,7 @@ async def test_process_upstream_websocket_text_masks_anonymous_previous_response
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         previous_response_id="resp_anchor",
         request_text='{"type":"response.create","previous_response_id":"resp_anchor"}',
     )
@@ -38454,6 +38477,7 @@ async def test_process_upstream_websocket_text_masks_anonymous_previous_response
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         previous_response_id="resp_anchor",
         request_text='{"type":"response.create","previous_response_id":"resp_anchor"}',
     )
@@ -38509,6 +38533,7 @@ async def test_process_upstream_websocket_text_masks_anonymous_missing_tool_outp
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         previous_response_id="resp_anchor",
         request_text='{"type":"response.create","previous_response_id":"resp_anchor"}',
         expose_stale_previous_response_classifier=True,
@@ -38520,6 +38545,7 @@ async def test_process_upstream_websocket_text_masks_anonymous_missing_tool_outp
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         previous_response_id="resp_anchor",
         request_text='{"type":"response.create","previous_response_id":"resp_anchor"}',
         expose_stale_previous_response_classifier=True,
@@ -38698,6 +38724,7 @@ async def test_process_upstream_websocket_text_masks_unmatched_previous_response
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         previous_response_id="resp_different_anchor",
         awaiting_response_created=True,
         request_text='{"type":"response.create"}',
@@ -38850,6 +38877,7 @@ async def test_process_upstream_websocket_text_transparently_retries_precreated_
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         awaiting_response_created=True,
         request_text=json.dumps(request_payload, separators=(",", ":")),
         error_code_override="upstream_unavailable",
@@ -38934,6 +38962,7 @@ async def test_process_upstream_websocket_text_retries_account_model_rejection_w
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         awaiting_response_created=True,
         response_create_gate=response_create_gate,
         response_create_gate_acquired=True,
@@ -39008,6 +39037,7 @@ async def test_process_upstream_websocket_text_does_not_replay_id_bearing_accoun
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         awaiting_response_created=True,
         request_text='{"type":"response.create","model":"gpt-5.6-sol","input":"do not replay"}',
     )
@@ -39064,6 +39094,7 @@ async def test_process_upstream_websocket_text_does_not_replay_id_bearing_auth_f
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         awaiting_response_created=True,
         request_text='{"type":"response.create","model":"gpt-5.6-sol","input":"do not replay"}',
     )
@@ -39115,6 +39146,7 @@ async def test_process_upstream_websocket_text_tracks_anonymous_sequence_candida
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         awaiting_response_created=True,
         request_text='{"type":"response.create","input":"test"}',
     )
@@ -39174,6 +39206,7 @@ async def test_process_upstream_websocket_text_does_not_retry_after_exposed_sequ
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         awaiting_response_created=True,
         request_text=json.dumps(request_payload, separators=(",", ":")),
         previous_response_id="resp_proxy_anchor",
@@ -39247,6 +39280,7 @@ async def test_process_upstream_websocket_text_transparently_retries_precreated_
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         awaiting_response_created=True,
         request_text=json.dumps(request_payload, separators=(",", ":")),
         error_code_override="upstream_unavailable",
@@ -39335,6 +39369,7 @@ async def test_process_upstream_websocket_text_owner_replay_releases_old_account
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         awaiting_response_created=True,
         response_create_gate=response_create_gate,
         response_create_gate_acquired=True,
@@ -39435,6 +39470,7 @@ async def test_process_upstream_websocket_text_does_not_fresh_retry_injected_too
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         awaiting_response_created=True,
         request_text=json.dumps(trimmed_payload, separators=(",", ":")),
         previous_response_id="resp_completed_anchor",
@@ -39504,6 +39540,7 @@ async def test_process_upstream_websocket_text_maps_previous_response_usage_limi
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         awaiting_response_created=True,
         request_text=json.dumps(request_payload, separators=(",", ":")),
         previous_response_id="resp_anchor",
@@ -39594,6 +39631,7 @@ async def test_process_upstream_websocket_text_replays_proxy_verified_anchor_aft
         reasoning_effort="high",
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         awaiting_response_created=True,
         request_text=json.dumps(anchored_payload, separators=(",", ":")),
         previous_response_id="resp_proxy_anchor",
@@ -39666,6 +39704,7 @@ async def test_process_upstream_websocket_text_replays_proxy_verified_anchor_aft
         reasoning_effort="high",
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         awaiting_response_created=True,
         request_text=json.dumps(anchored_payload, separators=(",", ":")),
         previous_response_id="resp_proxy_anchor_capacity",
@@ -40282,6 +40321,7 @@ async def test_process_upstream_websocket_text_keeps_file_backed_verified_anchor
         reasoning_effort="high",
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         awaiting_response_created=True,
         request_text=json.dumps(anchored_payload, separators=(",", ":")),
         previous_response_id="resp_proxy_file_anchor",
@@ -42547,6 +42587,7 @@ async def test_relay_upstream_websocket_emits_keepalive_while_upstream_is_silent
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=time.monotonic(),
+        response_create_sent_at=0.0,
     )
     pending_requests = deque([request_state])
 
@@ -45925,6 +45966,7 @@ async def test_process_upstream_websocket_text_retries_precreated_previous_respo
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         awaiting_response_created=True,
         request_text=json.dumps(request_payload, separators=(",", ":")),
         previous_response_id="resp_anchor",
@@ -46419,6 +46461,7 @@ async def test_process_upstream_websocket_text_masks_previous_response_not_found
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         awaiting_response_created=True,
         request_text=json.dumps(
             {
@@ -46436,6 +46479,7 @@ async def test_process_upstream_websocket_text_masks_previous_response_not_found
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         awaiting_response_created=True,
         request_text=json.dumps(
             {
@@ -56991,6 +57035,7 @@ async def test_websocket_duplicate_tool_call_replay_completion_reaches_client_wi
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         response_create_gate_acquired=True,
         archive_request_id="archive_ws_duplicate_terminal_path",
     )
@@ -61474,6 +61519,7 @@ async def test_process_upstream_websocket_text_validates_only_lifecycle_frames(m
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         response_create_gate_acquired=True,
     )
     pending_requests = deque([request_state])
@@ -61611,6 +61657,7 @@ async def test_process_upstream_websocket_text_keeps_frame_bytes_when_response_i
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         response_id="resp_ws_identity",
         replay_downstream_response_id="resp_ws_identity",
     )
@@ -61669,6 +61716,7 @@ async def test_process_and_forward_upstream_websocket_text_decodes_once_and_vali
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         response_create_gate_acquired=True,
         archive_request_id="archive_ws_forward_parse_once",
     )
@@ -62508,7 +62556,8 @@ async def test_process_upstream_websocket_text_forwards_sequenced_accepted_capac
     requirement "Direct WebSocket replay never mixes numeric response
     sequences" (scenario "Sequenced retryable terminal event is not replayed")
     applies to the accepted capacity terminal too: it is finalized and
-    surfaced unchanged, with no reconnect and no replay staged."""
+    surfaced unchanged, with no replay staged. The error names no response, so
+    the socket takes no further turn."""
     request_logs = _RequestLogsRecorder()
     service = proxy_service.ProxyService(_repo_factory(request_logs))
     finalize_request_state = AsyncMock()
@@ -62538,7 +62587,7 @@ async def test_process_upstream_websocket_text_forwards_sequenced_accepted_capac
     assert downstream_text == upstream_text
     finalize_request_state.assert_awaited_once()
     handle_stream_error.assert_not_awaited()
-    assert upstream_control.reconnect_requested is False
+    assert upstream_control.reconnect_requested is True
     assert upstream_control.suppress_downstream_event is False
     assert upstream_control.replay_request_state is None
     assert pending_requests == deque()
@@ -62603,7 +62652,9 @@ class _YoungerTurnAdmittedDuringAffinityTouch:
 
     def assert_accepted_replay_refused(self) -> None:
         self.sticky_sessions.upsert.assert_awaited_once()
-        assert self.upstream_control.reconnect_requested is False
+        # The capacity error names no response, so the socket takes no further
+        # turn, but it stays open for the younger one already sent on it.
+        assert self.upstream_control.reconnect_requested is True
         assert self.upstream_control.suppress_downstream_event is False
         assert self.upstream_control.replay_request_state is None
         # The younger turn keeps the socket and the gate it holds.
@@ -65328,6 +65379,7 @@ async def test_process_upstream_websocket_text_routes_anonymous_output_to_create
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         response_id="resp_ws_active_created",
         awaiting_response_created=False,
         archive_request_id="archive_ws_active_created",
@@ -65340,6 +65392,7 @@ async def test_process_upstream_websocket_text_routes_anonymous_output_to_create
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        response_create_sent_at=0.0,
         response_id=None,
         awaiting_response_created=True,
         archive_request_id="archive_ws_waiting_created",

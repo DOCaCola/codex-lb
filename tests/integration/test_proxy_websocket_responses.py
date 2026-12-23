@@ -6091,17 +6091,17 @@ def test_v1_responses_websocket_reconnects_when_owner_auth_outlives_socket(app_i
 
 def test_v1_responses_websocket_archives_multiplexed_upstream_frames_by_response_id(app_instance, monkeypatch):
     fake_upstream = _SequencedUpstreamWebSocket(
-        [
-            _FakeUpstreamMessage(
-                "text",
-                text=json.dumps(
-                    {"type": "response.created", "response": {"id": "resp_ws_first", "status": "in_progress"}},
-                    separators=(",", ":"),
-                ),
-            ),
-        ],
+        [],
         deferred_message_batches=[
-            [],
+            [
+                _FakeUpstreamMessage(
+                    "text",
+                    text=json.dumps(
+                        {"type": "response.created", "response": {"id": "resp_ws_first", "status": "in_progress"}},
+                        separators=(",", ":"),
+                    ),
+                ),
+            ],
             [
                 _FakeUpstreamMessage(
                     "text",
@@ -21651,3 +21651,80 @@ def test_backend_responses_websocket_preserves_developer_messages_in_non_lite_pr
     assert sent_payloads[0]["input"] == [reference_developer]
     assert sent_payloads[1]["previous_response_id"] == "resp_nonlite_prewarm"
     assert sent_payloads[1]["input"] == [question_user]
+
+
+def _late_reply_turn(response_id: str, text: str) -> list[_FakeUpstreamMessage]:
+    usage = {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+    return [
+        _FakeUpstreamMessage("text", text=json.dumps(payload))
+        for payload in (
+            {"type": "response.created", "response": {"id": response_id, "status": "in_progress"}},
+            {"type": "response.output_text.delta", "delta": text},
+            {
+                "type": "response.completed",
+                "response": {"id": response_id, "status": "completed", "usage": usage},
+            },
+        )
+    ]
+
+
+@pytest.mark.parametrize("after_created", [False, True], ids=["before-created", "after-created"])
+@pytest.mark.parametrize("code", ["invalid_response", None])
+def test_websocket_late_reply_after_unnamed_error_does_not_reach_the_next_request(
+    app_instance, monkeypatch, code, after_created
+):
+    error = {"type": "invalid_request_error", "message": "boom"}
+    failure = _FakeUpstreamMessage(
+        "text",
+        text=json.dumps({"type": "error", "error": error if code is None else {**error, "code": code}}),
+    )
+    late = _late_reply_turn("resp_first", "first answer")
+    created = 1 if after_created else 0
+    first_socket = _SequencedUpstreamWebSocket(
+        [],
+        deferred_message_batches=[
+            [*late[:created], failure],
+            [*late[created:], *_late_reply_turn("resp_crossed", "second answer")],
+        ],
+    )
+    second_socket = _SequencedUpstreamWebSocket(
+        [], deferred_message_batches=[_late_reply_turn("resp_second", "second answer")]
+    )
+    sockets = [first_socket, second_socket]
+
+    class _FakeSettingsCache:
+        async def get(self):
+            return _websocket_settings()
+
+    async def allow(*_args, **_kwargs):
+        return None
+
+    async def fake_connect_proxy_websocket(self, headers, **_kwargs):
+        return account_fixture(id="acct_ws_late_reply"), sockets.pop(0)
+
+    monkeypatch.setattr(proxy_api_module, "_websocket_firewall_denial_response", allow)
+    monkeypatch.setattr(proxy_api_module, "validate_proxy_api_key_authorization", allow)
+    monkeypatch.setattr(proxy_module, "get_settings_cache", lambda: _FakeSettingsCache())
+    monkeypatch.setattr(proxy_module.ProxyService, "_connect_proxy_websocket", fake_connect_proxy_websocket)
+    monkeypatch.setattr(proxy_module.ProxyService, "_write_request_log", allow)
+
+    def run_turn(websocket, text: str) -> list[dict[str, Any]]:
+        websocket.send_text(json.dumps({"type": "response.create", "model": "gpt-5.4", "input": text, "stream": True}))
+        events = []
+        while not events or events[-1]["type"] not in {"error", "response.failed", "response.completed"}:
+            events.append(json.loads(websocket.receive_text()))
+        return events
+
+    with TestClient(app_instance) as client, client.websocket_connect("/v1/responses") as websocket:
+        first_events = run_turn(websocket, "first question")
+        second_events = run_turn(websocket, "second question")
+
+    assert [event["type"] for event in first_events] == ["response.created"] * created + ["error"]
+    assert [event["type"] for event in second_events] == [
+        "response.created",
+        "response.output_text.delta",
+        "response.completed",
+    ]
+    assert second_events[0]["response"]["id"] == "resp_second"
+    assert second_events[1]["delta"] == "second answer"
+    assert len(first_socket.sent_text) == len(second_socket.sent_text) == 1

@@ -1251,6 +1251,21 @@ def _websocket_event_error_type(event_type: str | None, payload: dict[str, JsonV
     return stripped or None
 
 
+def _is_request_input_error(event_type: str | None, payload: dict[str, JsonValue] | None) -> bool:
+    """True when upstream refused the create for its input, so no reply follows.
+
+    ``invalid_response`` is about the reply, not the input: upstream has been
+    seen to answer the request after it. An error without a code does not tell
+    the two apart, so it is not taken as a refusal.
+    """
+    code = _websocket_event_error_code(event_type, payload)
+    return (
+        _websocket_event_error_type(event_type, payload) == "invalid_request_error"
+        and code is not None
+        and code != "invalid_response"
+    )
+
+
 def _websocket_event_error_param(
     event_type: str | None,
     payload: dict[str, JsonValue] | None,

@@ -1337,6 +1337,7 @@ async def test_terminal_message_ownership_survives_relay_cancellation(
         reasoning_effort="high",
         api_key_reservation=reservation,
         started_at=asyncio.get_running_loop().time(),
+        response_create_sent_at=0.0,
     )
     pending_requests = deque([request_state])
     terminal_payload = {
@@ -2052,7 +2053,7 @@ async def test_scope_cancellation_finalizes_turn_when_connection_lease_release_f
             request_state.started_at -= settings.proxy_request_budget_seconds + 1
         return account_create_lease
 
-    original_fail_expired = service._fail_expired_pending_websocket_requests
+    original_fail_pending = service._fail_pending_websocket_requests
 
     async def cancel_during_expiry_handoff(*, pending_requests, pending_lock, **kwargs) -> None:
         nonlocal expiry_claim_cancelled
@@ -2072,7 +2073,7 @@ async def test_scope_cancellation_finalizes_turn_when_connection_lease_release_f
 
         with monkeypatch.context() as patch:
             patch.setattr(lock_type, "release", release_and_cancel)
-            await original_fail_expired(pending_requests=pending_requests, pending_lock=pending_lock, **kwargs)
+            await original_fail_pending(pending_requests=pending_requests, pending_lock=pending_lock, **kwargs)
 
     async def release_lease(lease: object | None) -> None:
         release_calls.append(lease)
@@ -2100,7 +2101,7 @@ async def test_scope_cancellation_finalizes_turn_when_connection_lease_release_f
     monkeypatch.setattr(service, "_refresh_websocket_api_key_policy", AsyncMock(return_value=api_key))
     monkeypatch.setattr(service, "_next_websocket_receive_timeout", AsyncMock(return_value=None))
     if expire_before_dispatch:
-        monkeypatch.setattr(service, "_fail_expired_pending_websocket_requests", cancel_during_expiry_handoff)
+        monkeypatch.setattr(service, "_fail_pending_websocket_requests", cancel_during_expiry_handoff)
     monkeypatch.setattr(service._load_balancer, "release_account_lease", release_lease)
     caplog.set_level(logging.WARNING)
 

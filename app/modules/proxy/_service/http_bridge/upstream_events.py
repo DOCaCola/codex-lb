@@ -130,6 +130,7 @@ from app.modules.proxy._service.http_bridge.service_stubs import (
     _is_account_neutral_transport_drop,
     _is_missing_tool_output_error,
     _is_previous_response_not_found_error,
+    _is_request_input_error,
     _is_response_output_event,
     _is_security_work_authorization_required_error,
     _match_websocket_request_state_for_anonymous_event,
@@ -2118,21 +2119,6 @@ async def _replay_http_bridge_terminal_request(
             session.pending_requests.remove(request_state)
             session.queued_request_count = max(0, session.queued_request_count - 1)
     return "failed" if staged else "gate_busy"
-
-
-def _is_request_input_error(event_type: str | None, payload: dict[str, JsonValue] | None) -> bool:
-    """True when upstream refused the create for its input, so no reply follows.
-
-    ``invalid_response`` is about the reply, not the input: upstream has been
-    seen to answer the request after it. An error without a code does not tell
-    the two apart, so it is not taken as a refusal.
-    """
-    code = _websocket_event_error_code(event_type, payload)
-    return (
-        _websocket_event_error_type(event_type, payload) == "invalid_request_error"
-        and code is not None
-        and code != "invalid_response"
-    )
 
 
 class _HTTPBridgeUpstreamEventsMixin:

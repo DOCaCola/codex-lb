@@ -458,6 +458,7 @@ from app.modules.proxy._service.websocket.helpers import (
     _finish_websocket_terminal_output,
     _forget_websocket_stale_previous_response,
     _install_verified_fresh_replay,
+    _is_request_input_error,
     _is_websocket_interrupted_terminal,
     _is_websocket_response_create,
     _is_websocket_stale_previous_response,
@@ -1323,7 +1324,9 @@ async def _process_and_forward_upstream_websocket_text(
         should_reconnect = upstream_control.replay_request_state is not None
         if not should_reconnect:
             async with pending_lock:
-                should_reconnect = not pending_requests
+                # An unsent request moves to the next socket, so it does not
+                # keep this one open.
+                should_reconnect = not _sent_websocket_requests(pending_requests)
         if should_reconnect:
             try:
                 await upstream.close()
@@ -1386,6 +1389,13 @@ async def _claim_unsent_websocket_request_for_reconnect(
         pending_lock.release()
 
 
+def _sent_websocket_requests(pending_requests: deque[_WebSocketRequestState]) -> deque[_WebSocketRequestState]:
+    """The pending requests upstream can answer: those sent on its socket."""
+    return deque(
+        request_state for request_state in pending_requests if request_state.response_create_sent_at is not None
+    )
+
+
 async def _claim_sent_websocket_requests_for_reader(
     pending_requests: deque[_WebSocketRequestState],
     *,
@@ -1395,9 +1405,7 @@ async def _claim_sent_websocket_requests_for_reader(
 
     await pending_lock.acquire()
     try:
-        reader_owned = deque(
-            request_state for request_state in pending_requests if request_state.response_create_sent_at is not None
-        )
+        reader_owned = _sent_websocket_requests(pending_requests)
         if reader_owned:
             sender_owned = [
                 request_state for request_state in pending_requests if request_state.response_create_sent_at is None
@@ -3408,17 +3416,19 @@ class _WebSocketMixin:
                                     now=clock.monotonic(),
                                 )
                                 assert expired_timeout is not None
-                                await proxy._fail_expired_pending_websocket_requests(
+                                # The reader ends expired turns that were sent.
+                                expired_request_state = request_state
+                                await proxy._fail_pending_websocket_requests(
                                     account_id_value=account.id,
                                     pending_requests=pending_requests,
                                     pending_lock=pending_lock,
-                                    request_budget_seconds=request_budget_seconds,
                                     error_code=expired_timeout.error_code,
                                     error_message=expired_timeout.error_message,
                                     api_key=api_key,
                                     websocket=websocket,
                                     client_send_lock=client_send_lock,
                                     response_create_gate=response_create_gate,
+                                    claim_pending_request=lambda state: state is expired_request_state,
                                 )
                                 continue
                             if not dispatch_owner_bound:
@@ -6495,6 +6505,7 @@ class _WebSocketMixin:
                         account_id_value=account_id_value,
                         pending_requests=pending_requests,
                         pending_lock=pending_lock,
+                        upstream_control=upstream_control,
                         request_budget_seconds=proxy_request_budget_seconds,
                         error_code=receive_timeout.error_code,
                         error_message=receive_timeout.error_message,
@@ -6503,6 +6514,16 @@ class _WebSocketMixin:
                         client_send_lock=client_send_lock,
                         response_create_gate=response_create_gate,
                     )
+                    if not upstream_control.reconnect_requested:
+                        continue
+                    async with pending_lock:
+                        drained = not _sent_websocket_requests(pending_requests)
+                    if drained:
+                        try:
+                            await upstream.close()
+                        except Exception:
+                            _facade().logger.debug("Failed to close upstream websocket after expiry", exc_info=True)
+                        break
                     continue
                 if message.kind == "text" and message.text is not None:
                     downstream_activity.mark()
@@ -6800,6 +6821,8 @@ class _WebSocketMixin:
             created_request_state = None
             has_other_pending_requests = False
             grouped_previous_response_request_states: list[_WebSocketRequestState] = []
+            # A request still waiting to be sent cannot be what this event answers.
+            sent_requests = _sent_websocket_requests(pending_requests)
             if (
                 response_id is not None
                 and response_id in upstream_control.finished_response_ids
@@ -6816,15 +6839,15 @@ class _WebSocketMixin:
                 upstream_control.suppress_downstream_event = True
                 return text
             if event_type == "response.created":
-                request_state = _assign_websocket_response_id(pending_requests, response_id)
+                request_state = _assign_websocket_response_id(sent_requests, response_id)
                 created_request_state = request_state
                 release_create_gate = request_state is not None
             elif response_id is not None:
-                request_state = _find_websocket_request_state_by_response_id(pending_requests, response_id)
+                request_state = _find_websocket_request_state_by_response_id(sent_requests, response_id)
                 release_create_gate = False
             elif response_id is None:
                 request_state = _match_websocket_request_state_for_anonymous_event(
-                    pending_requests,
+                    sent_requests,
                     prefer_previous_response_not_found=is_previous_response_not_found_matching_event
                     or is_missing_tool_output_event,
                     previous_response_id_hint=previous_response_id_hint,
@@ -6959,10 +6982,10 @@ class _WebSocketMixin:
                     upstream_control.downstream_sequence_number = None
             if (
                 event_type in {"response.completed", "response.failed", "response.incomplete", "error"}
-                and pending_requests
+                and sent_requests
             ):
                 request_state = _pop_terminal_websocket_request_state(
-                    pending_requests,
+                    sent_requests,
                     response_id=response_id,
                     fallback_request_state=request_state,
                     prefer_previous_response_not_found=is_previous_response_not_found_matching_event
@@ -6997,9 +7020,9 @@ class _WebSocketMixin:
                     is_previous_response_not_found_matching_event or is_missing_tool_output_event
                 ):
                     grouped_previous_response_request_states = _pop_matching_websocket_request_states(
-                        pending_requests,
+                        sent_requests,
                         _matching_websocket_request_states_for_previous_response_error(
-                            pending_requests,
+                            sent_requests,
                             previous_response_id_hint=previous_response_id_hint,
                             error_message=error_message,
                             allow_unanchored_previous_response_error=is_previous_response_not_found_matching_event,
@@ -7007,9 +7030,9 @@ class _WebSocketMixin:
                     )
                     if not grouped_previous_response_request_states and is_missing_tool_output_event:
                         grouped_previous_response_request_states = _pop_matching_websocket_request_states(
-                            pending_requests,
+                            sent_requests,
                             _matching_websocket_request_states_for_missing_tool_output_error(
-                                pending_requests,
+                                sent_requests,
                             ),
                         )
                 if (
@@ -7018,8 +7041,25 @@ class _WebSocketMixin:
                     and is_typeless_error_event
                     and not grouped_previous_response_request_states
                 ):
-                    grouped_previous_response_request_states = list(pending_requests)
-                    pending_requests.clear()
+                    grouped_previous_response_request_states = list(sent_requests)
+                    sent_requests.clear()
+                finished_request_states = (
+                    [request_state] if request_state is not None else []
+                ) + grouped_previous_response_request_states
+                for finished_request_state in finished_request_states:
+                    pending_requests.remove(finished_request_state)
+                    # An event that names no response is only a guess at the
+                    # request it ends: the real reply may still arrive, and the
+                    # next turn on this socket would receive it. An input
+                    # refusal is final, and so is the end of an HTTP exchange
+                    # that is the only turn in flight.
+                    if response_id is None and not (
+                        is_previous_response_not_found_matching_event
+                        or is_missing_tool_output_event
+                        or (finished_request_state.response_id is None and _is_request_input_error(event_type, payload))
+                        or (upstream_transport == "http" and not sent_requests)
+                    ):
+                        upstream_control.retire_socket()
                 if (
                     event_type == "response.completed"
                     and request_state is not None
@@ -7046,9 +7086,7 @@ class _WebSocketMixin:
                         reconnect_requested=True,
                         original_text=text,
                     )
-                for finished_request_state in (
-                    [request_state] if request_state is not None else []
-                ) + grouped_previous_response_request_states:
+                for finished_request_state in finished_request_states:
                     if finished_request_state.response_id is not None:
                         upstream_control.finished_response_ids.append(finished_request_state.response_id)
                 has_other_pending_requests = bool(pending_requests)
@@ -7895,6 +7933,7 @@ class _WebSocketMixin:
         account_id_value: str | None,
         pending_requests: deque[_WebSocketRequestState],
         pending_lock: anyio.Lock,
+        upstream_control: _WebSocketUpstreamControl,
         request_budget_seconds: float,
         error_code: str,
         error_message: str,
@@ -7916,6 +7955,7 @@ class _WebSocketMixin:
             websocket=websocket,
             client_send_lock=client_send_lock,
             response_create_gate=response_create_gate,
+            upstream_control=upstream_control,
             claim_pending_request=lambda state: now >= state.started_at + request_budget_seconds,
         )
 
@@ -8067,8 +8107,7 @@ class _WebSocketMixin:
         if settlement.account_health_error:
             # Connection safety must not wait on settlement or health
             # persistence. The health write remains ordered below.
-            upstream_control.reconnect_requested = True
-            upstream_control.retire_after_drain = True
+            upstream_control.retire_socket()
         lifecycle = request_state.deferred_account_backoff_lifecycle
         settlement_committed = await proxy._settle_stream_api_key_usage(
             effective_api_key,
@@ -8205,8 +8244,7 @@ class _WebSocketMixin:
                 )
 
         if settlement.account_health_error:
-            upstream_control.reconnect_requested = True
-            upstream_control.retire_after_drain = True
+            upstream_control.retire_socket()
             if not settlement_committed:
                 _facade().logger.warning(
                     "Skipped websocket account-health error write because API-key settlement did not commit "
@@ -8487,8 +8525,14 @@ class _WebSocketMixin:
         status: str = "error",
         penalize_account: bool = True,
         suppress_sequenced_downstream_errors: bool = False,
+        upstream_control: _WebSocketUpstreamControl | None = None,
         claim_pending_request: Callable[[_WebSocketRequestState], bool] | None = None,
     ) -> bool:
+        """Fail pending requests, all of them unless ``claim_pending_request`` selects some.
+
+        Pass ``upstream_control`` when the socket would otherwise stay in use:
+        upstream may still answer a failed request that was sent on it.
+        """
         proxy = cast(_WebSocketServiceProtocol, self)
         _ = proxy
         finalization_task: asyncio.Task[bool] | None = None
@@ -8501,6 +8545,8 @@ class _WebSocketMixin:
                 remaining = [state for state in pending_requests if claim_pending_request(state)]
                 for state in remaining:
                     pending_requests.remove(state)
+            if upstream_control is not None and any(state.response_create_sent_at is not None for state in remaining):
+                upstream_control.retire_socket()
             if remaining:
                 scheduler = scheduler_for(proxy)
                 finalization_task = scheduler.create_task(
