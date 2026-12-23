@@ -378,7 +378,6 @@ Compact `model_not_found` failover MUST require the serialized compact body to p
 - **WHEN** the selected account returns `model_not_found` before output and another account is eligible
 - **THEN** bounded failover may select that account without penalizing the rejected account
 
-
 #### Scenario: Encrypted-content rejection leaves account health untouched
 
 - **GIVEN** account A is selected for a request whose input replays encrypted reasoning or a compaction checkpoint
@@ -1052,7 +1051,7 @@ When every policy is disabled, the usage-policy and concurrency-cap projections 
 
 Each new logical HTTP bridge turn, synthetic bridge prewarm, and `response.create` on an existing proxy WebSocket MUST re-evaluate the pinned account's policy before dispatch, including when a bridge keeps or reacquires its stream lease. The final check MUST run after the waits for serialized dispatch, durable continuity preparation, and, on a WebSocket, response-create lease acquisition. A WebSocket MUST also check before lease acquisition so that concurrency exhaustion cannot hide a policy denial. Authorization reads MUST NOT hold the bridge pending-response lock, and each read MUST have a five-second deadline.
 
-A blocking policy MUST reject only the unsent work with `account_usage_limit_reached` and release its queue, waiter, lease, reservation, and gate accounting. Already-dispatched work MUST keep its ownership and settlement. A bridge MUST retire after its admitted turns drain; a WebSocket MUST keep its shared upstream. A failed or timed-out read MUST reject the new work with HTTP 503 `account_usage_limit_authorization_failed` without retiring the transport, and its request log MUST NOT record an upstream status code.
+A blocking policy MUST reject only the unsent work with `account_usage_limit_reached` and release its queue, waiter, lease, reservation, and gate accounting. Already-dispatched work MUST keep its ownership and settlement. A bridge MUST retire after its admitted turns drain. A WebSocket MUST keep its shared upstream for a turn bound to the blocked account and while another response streams on it; an unsent turn that can move MUST instead leave that upstream and reselect an account. A failed or timed-out read MUST reject the new work with HTTP 503 `account_usage_limit_authorization_failed` without retiring the transport, and its request log MUST NOT record an upstream status code.
 
 A missing, paused, or deactivated owner, or a `reauth_required` owner whose stored access token is known to be expired, MUST fail the new turn as owner-unavailable (`previous_response_owner_unavailable` on a WebSocket, the bridge continuity-lost response on a bridge) without creating a new lease. A `reauth_required` owner whose token is not known to be expired MUST be evaluated like an active owner. After the final check, a pending upstream reconnect MUST transfer the unsent frame through the existing reconnect path. The sender MUST atomically confirm that it still owns an unexpired pending frame before binding its owner or sending it; it MUST NOT dispatch or settle again a frame the reader already finalized, and MUST release any lease acquired for that frame. A rejected frame MUST keep ownership of its cleanup until settlement completes, and cancellation MUST propagate without abandoning that cleanup.
 
@@ -1758,12 +1757,24 @@ Sticky selection MUST preserve upstream exhaustion reset metadata for a hard own
 
 ### Requirement: Pinned WebSocket denial and expired-frame ownership
 
-When required-owner selection returns a local usage-limit denial, the WebSocket MUST forward the denial for that owner without selecting a sibling. The WebSocket MUST publish finalization ownership for an expired pending frame before cancellation can strand the removed frame.
+When required-owner selection or the dispatch check returns a local usage-limit denial, the WebSocket MUST NOT select a sibling for that turn. On the Codex-native `/backend-api/codex/responses` route, a turn bound to the owner only by the client's own `previous_response_id` MUST fail with `previous_response_not_found` and a message naming the usage limit, so the client resends its full history and ordinary selection serves it. Continuity telemetry MUST record reason `owner_usage_limited`. Every other turn MUST receive the usage-limit denial. The WebSocket MUST publish finalization ownership for an expired pending frame before cancellation can strand the removed frame.
 
 #### Scenario: Pinned WebSocket owner reaches its reserve
 
-- **WHEN** a previous-response WebSocket request requires an owner whose reserve blocks admission
+- **WHEN** a previous-response WebSocket request on a public route requires an owner whose reserve blocks admission
 - **THEN** it receives the local usage-limit denial and no sibling receives the request
+
+#### Scenario: Codex chat leaves an owner at its reserve
+
+- **GIVEN** a Codex-native WebSocket chat whose account reaches its reserve between two turns
+- **WHEN** the client sends the next turn anchored to its previous response
+- **THEN** it receives `previous_response_not_found` naming the usage limit and nothing is sent upstream
+- **AND** its full-history resend on the same connection runs on another account
+
+#### Scenario: No other account can serve the chat
+
+- **WHEN** that resend finds no selectable account
+- **THEN** it fails with `account_usage_limit_reached`
 
 #### Scenario: Cancellation during expired-frame handoff
 
