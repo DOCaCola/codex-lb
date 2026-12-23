@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AccountProvider } from "@/components/brand/account-provider";
@@ -13,6 +14,8 @@ export type RemainingPool = {
   items: RemainingItem[];
   total: number;
   remaining: number;
+  /** Amount the accounts' usage limits keep back; drawn hatched and not part of `remaining`. */
+  reserved?: number;
   /** Even-usage marker; shown only when the window is at risk. */
   safeLine?: SafeLineView | null;
 };
@@ -46,6 +49,7 @@ const SEGMENT_GAP = 1.5;
 
 function QuotaRing({ pool, format, testId }: { pool: RemainingPool; format: (value: number) => string; testId: string }) {
   const { t } = useTranslation();
+  const hatchId = useId().replaceAll(":", "");
   const center = RING_SIZE / 2;
   const radius = center - RING_STROKE / 2 - 4;
   const circumference = 2 * Math.PI * radius;
@@ -60,6 +64,7 @@ function QuotaRing({ pool, format, testId }: { pool: RemainingPool; format: (val
           return segment;
         })
     : [];
+  const reservedLength = pool.reserved && pool.total > 0 ? (circumference * pool.reserved) / pool.total : 0;
   const safeLine = pool.safeLine && pool.safeLine.riskLevel !== "safe" ? pool.safeLine : null;
   const safeAngle = safeLine ? ((100 - safeLine.safePercent) / 100) * 2 * Math.PI - Math.PI / 2 : 0;
   return (
@@ -79,6 +84,27 @@ function QuotaRing({ pool, format, testId }: { pool: RemainingPool; format: (val
           transform={"rotate(-90 " + center + " " + center + ")"}
         />
       ))}
+      {reservedLength > 0 ? (
+        <>
+          <defs>
+            <pattern id={hatchId} width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <line x1="0" y1="0" x2="0" y2="4" stroke="var(--muted-foreground)" strokeWidth="2" />
+            </pattern>
+          </defs>
+          <circle
+            data-testid="quota-ring-reserved"
+            r={radius}
+            cx={center}
+            cy={center}
+            fill="none"
+            stroke={"url(#" + hatchId + ")"}
+            strokeWidth={RING_STROKE}
+            strokeDasharray={Math.max(0, reservedLength - SEGMENT_GAP) + " " + circumference}
+            strokeDashoffset={-offset}
+            transform={"rotate(-90 " + center + " " + center + ")"}
+          />
+        </>
+      ) : null}
       {safeLine ? (
         <line
           data-testid="safe-line-tick"

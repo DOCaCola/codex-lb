@@ -82,6 +82,9 @@ export const AccountAdditionalQuotaSchema = z.object({
   secondaryWindow: AccountAdditionalWindowSchema.nullable().optional(),
 });
 
+// A maximum-used cap: 100 keeps nothing back, and 0 is rejected because it would block every request.
+const UsageLimitPercentSchema = z.number().gt(0).max(100);
+
 export const AccountSummarySchema = z.object({
   accountId: z.string(),
   chatgptAccountId: z.string().nullable().optional(),
@@ -94,6 +97,14 @@ export const AccountSummarySchema = z.object({
   planType: z.string(),
   routingPolicy: z.enum(["normal", "burn_first", "preserve"]).optional(),
   creditPolicy: z.enum(["spend", "never"]),
+  usageLimitEnabled: z.boolean().optional(),
+  usageLimitPercent: UsageLimitPercentSchema.nullable().optional(),
+  usageLimit5HPercent: UsageLimitPercentSchema.nullable().optional(),
+  usageLimitWeeklyPercent: UsageLimitPercentSchema.nullable().optional(),
+  effectiveLimitPrimary: z.number().nullable().optional(),
+  effectiveLimitSecondary: z.number().nullable().optional(),
+  effectiveLimitMonthly: z.number().nullable().optional(),
+  usageLimitState: z.enum(["disabled", "available", "reached", "data_unavailable"]).optional(),
   status: z.string(),
   securityWorkAuthorized: z.boolean().optional(),
   usage: AccountUsageSchema.nullable().optional(),
@@ -338,6 +349,22 @@ export const AccountRoutingPolicyUpdateResponseSchema = z.object({
   routingPolicy: AccountRoutingPolicySchema,
 });
 
+// An omitted percentage keeps the saved value; null clears it.
+export const AccountUsageLimitUpdateRequestSchema = z.object({
+  enabled: z.boolean(),
+  percent: UsageLimitPercentSchema.nullable().optional(),
+  percent5H: UsageLimitPercentSchema.nullable().optional(),
+  percentWeekly: UsageLimitPercentSchema.nullable().optional(),
+});
+
+export const AccountUsageLimitUpdateResponseSchema = z.object({
+  accountId: z.string(),
+  enabled: z.boolean(),
+  percent: UsageLimitPercentSchema.nullable(),
+  percent5H: UsageLimitPercentSchema.nullable(),
+  percentWeekly: UsageLimitPercentSchema.nullable(),
+});
+
 export const AccountUpdateRequestSchema = z.object({
   securityWorkAuthorized: z.boolean().optional(),
 });
@@ -408,6 +435,43 @@ export const ImportStateSchema = z.object({
   message: z.string().nullable(),
 });
 
+export const AccountBundlePortableMetadataSchema = z.object({
+  alias: z.string().nullable(),
+  planType: z.string(),
+  routingPolicy: AccountRoutingPolicySchema,
+  limitWarmupEnabled: z.boolean(),
+  securityWorkAuthorized: z.boolean(),
+});
+
+export const AccountBundlePreflightResponseSchema = z.object({
+  integrityToken: z.string(),
+  accountCount: z.number().int().nonnegative(),
+  newCount: z.number().int().nonnegative(),
+  matchingCount: z.number().int().nonnegative(),
+  accounts: z.array(z.object({
+    index: z.number().int().nonnegative(),
+    maskedIdentity: z.string(),
+    state: z.enum(["new", "matching"]),
+    metadata: AccountBundlePortableMetadataSchema,
+  })),
+});
+
+export const AccountBundleCommitResponseSchema = z.object({
+  summary: z.object({
+    imported: z.number().int().nonnegative(),
+    replaced: z.number().int().nonnegative(),
+    skipped: z.number().int().nonnegative(),
+    failed: z.number().int().nonnegative(),
+  }),
+  results: z.array(z.object({
+    index: z.number().int().nonnegative(),
+    outcome: z.enum(["imported", "replaced", "skipped", "failed"]),
+    destinationAccountId: z.string().nullable(),
+    warning: z.string().nullable(),
+  })),
+  warnings: z.array(z.string()),
+});
+
 export type UsageTrendPoint = z.infer<typeof UsageTrendPointSchema>;
 export type AccountSummary = z.infer<typeof AccountSummarySchema>;
 export type RateLimitResetCreditItem = z.infer<typeof RateLimitResetCreditItemSchema>;
@@ -419,6 +483,12 @@ export type ConsumeRateLimitResetCreditResponse = z.infer<
 >;
 export type AccountRoutingPolicy = z.infer<typeof AccountRoutingPolicySchema>;
 export type AccountCreditPolicy = z.infer<typeof AccountCreditPolicySchema>;
+export type AccountUsageLimitUpdateRequest = z.infer<
+  typeof AccountUsageLimitUpdateRequestSchema
+>;
+export type AccountUsageLimitUpdateResponse = z.infer<
+  typeof AccountUsageLimitUpdateResponseSchema
+>;
 export type AccountAliasResponse = z.infer<typeof AccountAliasResponseSchema>;
 export type AccountLimitWarmupStatus = z.infer<
   typeof AccountLimitWarmupStatusSchema
@@ -457,3 +527,5 @@ export type RuntimeConnectAddressResponse = z.infer<
 >;
 export type OAuthState = z.infer<typeof OAuthStateSchema>;
 export type ImportState = z.infer<typeof ImportStateSchema>;
+export type AccountBundlePreflightResponse = z.infer<typeof AccountBundlePreflightResponseSchema>;
+export type AccountBundleCommitResponse = z.infer<typeof AccountBundleCommitResponseSchema>;

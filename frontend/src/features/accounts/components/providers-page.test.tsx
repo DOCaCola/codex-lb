@@ -124,6 +124,7 @@ function mockAccountsQuery(accounts: AccountSummary[], mutations: Record<string,
     limitWarmupMutation: idleMutation(),
     routingPolicyMutation: idleMutation(),
     creditPolicyMutation: idleMutation(),
+    usageLimitMutation: idleMutation(),
     updateMutation: idleMutation(),
     ...mutations,
   } as unknown as ReturnType<typeof useAccounts>);

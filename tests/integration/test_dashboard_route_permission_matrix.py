@@ -61,6 +61,9 @@ DASHBOARD_AUTH_GATED: dict[tuple[str, str], PermissionRequirement] = {
 EXPECTED_REQUIREMENTS: dict[tuple[str, str], PermissionRequirement] = {
     ("GET", "/api/accounts/{account_id}/models"): PermissionRequirement(Permission.ACCOUNTS_READ),
     ("PUT", "/api/accounts/{account_id}/models"): PermissionRequirement(Permission.ACCOUNTS_WRITE),
+    ("POST", "/api/accounts/bundle/export"): PermissionRequirement(Permission.ACCOUNTS_EXPORT),
+    ("POST", "/api/accounts/bundle/import/preflight"): PermissionRequirement(Permission.ACCOUNTS_WRITE),
+    ("POST", "/api/accounts/bundle/import/commit"): PermissionRequirement(Permission.ACCOUNTS_WRITE),
     ("POST", "/api/accounts/{account_id}/export/auth"): PermissionRequirement(Permission.ACCOUNTS_EXPORT),
     ("GET", "/api/audit-logs"): PermissionRequirement(Permission.AUDIT_READ),
     ("GET", "/api/conversation-archive/records"): PermissionRequirement(Permission.CONVERSATIONS_READ),
@@ -107,6 +110,7 @@ EXPECTED_REQUIREMENTS: dict[tuple[str, str], PermissionRequirement] = {
     ("PUT", "/api/account-colors/model-sources/{source_id}"): PermissionRequirement(Permission.ACCOUNTS_WRITE),
     ("PUT", "/api/accounts/{account_id}/limit-warmup"): PermissionRequirement(Permission.ACCOUNTS_WRITE),
     ("PUT", "/api/accounts/{account_id}/routing-policy"): PermissionRequirement(Permission.ACCOUNTS_WRITE),
+    ("PUT", "/api/accounts/{account_id}/usage-limit"): PermissionRequirement(Permission.ACCOUNTS_WRITE),
     ("POST", "/api/accounts/{account_id}/usage-reset-credits/consume"): PermissionRequirement(
         Permission.ACCOUNTS_WRITE
     ),
@@ -147,8 +151,9 @@ STEP_UP_GATED: frozenset[tuple[str, str]] = frozenset(
     {
         # ``POST /api/accounts/{id}/export`` and ``.../export/opencode-auth`` are the
         # retired predecessors that ``unified-auth-export`` forbids serving; only the
-        # single export route below exists.
+        # single-account export route below exists alongside encrypted bundles.
         ("POST", "/api/accounts/{account_id}/export/auth"),
+        ("POST", "/api/accounts/bundle/export"),
         ("POST", "/api/firewall/ips"),
         ("DELETE", "/api/firewall/ips/{ip_address}"),
         ("POST", "/api/settings/upstream-proxy/endpoints"),

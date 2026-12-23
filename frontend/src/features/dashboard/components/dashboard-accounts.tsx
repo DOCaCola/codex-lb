@@ -9,6 +9,7 @@ import { EmptyState } from "@/components/empty-state";
 import { PlanBadge } from "@/components/plan-badge";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
+import { ReservedShare } from "@/components/usage-quota-bar";
 import type { AccountColorHexes } from "@/features/accounts/account-colors";
 import type { AccountActivity } from "@/features/accounts/hooks/use-provider-activity";
 import { TurboBadge } from "@/features/accounts/components/turbo-mode";
@@ -103,8 +104,13 @@ function LimitFill({ limit, color }: { limit: LimitSummary; color: string | unde
       : recentPeriod === "today"
         ? t("dashboard.accounts.recentToday", { value: recentValue })
         : t("dashboard.accounts.recentUsage", { value: recentValue, period: recentPeriodLabel(t, recentPeriod) });
+  const reservedLabel =
+    limit.reservedPercent > 0
+      ? t("dashboard.accounts.reserved", { value: formatPercentNullable(limit.reservedPercent, 1) })
+      : undefined;
+  const label = [reservedLabel, recentLabel].filter(Boolean).join(" · ") || undefined;
   return (
-    <div className="relative h-[5px] rounded-full bg-muted" title={recentLabel}>
+    <div className="relative h-[5px] rounded-full bg-muted" title={label}>
       {recentWidth > 0 && percent !== null ? (
         <span
           aria-hidden="true"
@@ -123,7 +129,8 @@ function LimitFill({ limit, color }: { limit: LimitSummary; color: string | unde
           style={{ width: percent + "%", backgroundColor: percent === 0 ? undefined : color }}
         />
       ) : null}
-      {recentLabel ? <span className="sr-only">{recentLabel}</span> : null}
+      <ReservedShare percent={limit.reservedPercent} />
+      {label ? <span className="sr-only">{label}</span> : null}
       {limit.pacePercent !== null ? (
         <span
           aria-hidden="true"
@@ -569,7 +576,7 @@ export function DashboardAccountList({ summaries, colors, activity, activityAvai
             </div>
             <div className="relative z-10 flex min-w-0 items-center gap-2 justify-self-end lg:justify-self-start">
               <div className="min-w-0">
-                <StatusBadge status={summary.status} />
+                <StatusBadge status={summary.displayStatus} />
                 {summary.notice ? (
                   <span className={cn("mt-0.5 block max-w-48 truncate text-[11px]", noticeClass(summary.notice.tone))} title={summary.notice.text}>
                     {noticeHeadline(summary.notice)}

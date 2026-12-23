@@ -50,6 +50,7 @@ def _input(
     return PaceAccountInput(
         account_id=account_id,
         full_units=1.0,
+        provider_full_units=1.0,
         remaining_units=1.0 - used_percent / 100.0,
         reset_at_ms=NOW_MS + reset_in_hours * HOUR_MS,
         window_ms=WEEK_MS,

@@ -13,6 +13,7 @@ from app.core.utils.time import utcnow
 from app.db.models import Account, AccountStatus
 from app.modules.cache_isolation_probe import sender as probe_module
 from app.modules.limit_warmup import service as warmup_module
+from app.modules.usage.authorization import OwnerAuthorization, OwnerAuthorizationKind
 
 pytestmark = pytest.mark.unit
 
@@ -44,10 +45,16 @@ async def test_synthetic_request_headers_are_unmarked(monkeypatch, kind):
     async def route(_account):
         return None
 
+    async def authorized(_account_id):
+        return warmup_module._LimitWarmupAuthorization(
+            account=account, decision=OwnerAuthorization(OwnerAuthorizationKind.ALLOWED)
+        )
+
     if kind == "limit_warmup":
         module: Any = warmup_module
         sender: Any = warmup_module.StreamingLimitWarmupSender(cast(Any, object()))
         monkeypatch.setattr(sender, "_ensure_fresh", fresh)
+        monkeypatch.setattr(sender, "_load_fresh_usage_authorization", authorized)
         monkeypatch.setattr(sender, "_resolve_upstream_route", route)
         call = sender.send(account, model="gpt-test", prompt="Say OK.")
     else:

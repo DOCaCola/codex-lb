@@ -21,6 +21,7 @@ function renderDetail(account: AccountSummary, props: Partial<AccountDetailProps
     onExportAuth: vi.fn(),
     onResetCredit: vi.fn(),
     onLimitWarmupChange: vi.fn(),
+    onUsageLimitChange: vi.fn(),
     onRoutingPolicyChange: vi.fn(),
     onCreditPolicyChange: vi.fn(),
     onSecurityWorkAuthorizedChange: vi.fn(),

@@ -55,4 +55,14 @@ describe("AddAccountDialog", () => {
     expect(callbacks.onOpenChange).toHaveBeenCalledWith(false);
     expect(callbacks.onOpenChange.mock.invocationCallOrder[0]).toBeLessThan(handler.mock.invocationCallOrder[0]!);
   });
+
+  it("offers the encrypted bundle import for Codex only", async () => {
+    const onImportCodexBundle = vi.fn();
+    render(<AddAccountDialog {...props()} onImportCodexBundle={onImportCodexBundle} />);
+    const options = screen.getAllByRole("button", { name: /^Import bundle/ });
+    expect(options).toHaveLength(1);
+    expect(screen.getByRole("group", { name: "Codex" })).toContainElement(options[0]!);
+    await userEvent.click(options[0]!);
+    await vi.waitFor(() => expect(onImportCodexBundle).toHaveBeenCalledOnce());
+  });
 });

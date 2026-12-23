@@ -34,9 +34,15 @@ import {
 import type { OpenRouterAccount } from "@/features/openrouter/api";
 import { keyAllowance, money, openRouterBalance, openRouterStatus } from "@/features/openrouter/display-values";
 import type { AccountQuotaDisplayPreference } from "@/hooks/use-account-quota-display";
-import { normalizeStatus, type DashboardAccountStatus } from "@/utils/account-status";
+import {
+  getAccountDisplayStatus,
+  normalizeStatus,
+  type AccountDisplayStatus,
+  type DashboardAccountStatus,
+} from "@/utils/account-status";
 import { codexPlanLabel } from "@/utils/codex-plans";
 import { formatPercentNullable, formatQuotaResetLabel, parseDate, type CountdownKind } from "@/utils/formatters";
+import { quotaBreakdown } from "@/utils/quota";
 
 export type ProviderKind = AccountProvider;
 
@@ -94,6 +100,8 @@ export type LimitSummary = {
   short: string;
   /** Share left, 0–100; null when unknown. Drives the bar. */
   percentLeft: number | null;
+  /** Part of `percentLeft` the account's usage limit keeps back from routing. */
+  reservedPercent: number;
   /** Headline value, for example "41%" or "$42.18". */
   value: string;
   /** Next reset of a quota window. */
@@ -154,6 +162,8 @@ export type ProviderSummary = {
   /** Plan key for the plan badge colours. */
   planKey: string;
   status: DashboardAccountStatus;
+  /** Status shown to the user: an active account whose usage limit blocks routing says so. */
+  displayStatus: AccountDisplayStatus;
   tone: SummaryTone;
   /** One-line explanation when the account needs attention. */
   notice: ProviderNotice | null;
@@ -249,6 +259,7 @@ function percentLimit(
   pacePercent: number | null,
   recent: RecentUsage | null,
   stale = false,
+  cap?: number | null,
 ): LimitSummary {
   const left = clampPercent(percentLeft);
   return {
@@ -256,6 +267,7 @@ function percentLimit(
     label,
     short,
     percentLeft: left,
+    reservedPercent: left === null ? 0 : quotaBreakdown(left, cap).reserved,
     value: formatPercentNullable(left),
     resetAt: resetAt ?? null,
     caption: null,
@@ -313,12 +325,27 @@ function statusNotice(status: DashboardAccountStatus, t: TFunction): ProviderNot
   return null;
 }
 
+/** An account that has used everything up to its usage limit serves again after the last affected window resets. */
+function reserveNotice(account: AccountSummary, limits: LimitSummary[], t: TFunction, now: number): ProviderNotice | null {
+  if (account.usageLimitState === "data_unavailable") return notice("warn", t("providers.notice.usageUnavailable"));
+  if (account.usageLimitState !== "reached") return null;
+  const label = t("providers.notice.reserveReached");
+  const resets = limits
+    .filter((limit) => limit.percentLeft !== null && limit.percentLeft <= limit.reservedPercent)
+    .flatMap((limit) => (limit.resetAt ? [limit.resetAt] : []))
+    .sort((left, right) => Date.parse(left) - Date.parse(right));
+  const last = resets.at(-1);
+  if (!last) return notice("warn", label);
+  return notice("warn", `${label} · back ${formatQuotaResetLabel(last, now)}`, `${label} · back`, { at: last, kind: "cooldown" });
+}
+
 function codexSummary(account: AccountSummary, context: SummaryContext, now: number): ProviderSummary {
   const usage = account.usage;
   const hasPrimary = account.windowMinutesPrimary != null || usage?.primaryRemainingPercent != null || account.resetAtPrimary != null;
   const hasSecondary = account.windowMinutesSecondary != null || usage?.secondaryRemainingPercent != null || account.resetAtSecondary != null;
   const hasMonthly = account.windowMinutesMonthly != null || usage?.monthlyRemainingPercent != null || account.resetAtMonthly != null;
   const status = normalizeStatus(account.status);
+  const displayStatus = getAccountDisplayStatus(account.status, account.usageLimitState);
   // Usage of these accounts is not refreshed, so a reset on them cannot be observed.
   const announcement = status === "reauth" || status === "deactivated" ? null : context.announcement;
   const weeklyAnnounced = announcedWeeklyReset(announcement, account.accountId, account.resetAtSecondary, now);
@@ -336,16 +363,41 @@ function codexSummary(account: AccountSummary, context: SummaryContext, now: num
             account.automaticResetAt,
           ]),
           recentUsage(usage?.secondaryRecentUsedPercent, "long"),
+          false,
+          account.effectiveLimitSecondary,
         ),
         announced: weeklyAnnounced,
       }
     : null;
   const fiveHour = hasPrimary
-    ? percentLimit("5h", "5h", "5h", usage?.primaryRemainingPercent, account.resetAtPrimary, null, recentUsage(usage?.primaryRecentUsedPercent, "short"))
+    ? percentLimit(
+        "5h",
+        "5h",
+        "5h",
+        usage?.primaryRemainingPercent,
+        account.resetAtPrimary,
+        null,
+        recentUsage(usage?.primaryRecentUsedPercent, "short"),
+        false,
+        account.effectiveLimitPrimary,
+      )
+    : null;
+  const monthly = hasMonthly
+    ? percentLimit(
+        "monthly",
+        "Monthly",
+        "Month",
+        usage?.monthlyRemainingPercent,
+        account.resetAtMonthly,
+        null,
+        null,
+        false,
+        account.effectiveLimitMonthly,
+      )
     : null;
   const limits =
-    hasMonthly && !hasPrimary && !hasSecondary
-      ? [percentLimit("monthly", "Monthly", "Month", usage?.monthlyRemainingPercent, account.resetAtMonthly, null, null)]
+    monthly && !hasPrimary && !hasSecondary
+      ? [monthly]
       : preferredWindows(weekly, fiveHour, context.quotaDisplay);
   const alias = account.alias?.trim() || "";
   const name = alias || account.displayName || account.email;
@@ -361,10 +413,12 @@ function codexSummary(account: AccountSummary, context: SummaryContext, now: num
     plan: codexPlanLabel(account.planType, context.t),
     planKey: account.planType,
     status,
-    tone: STATUS_TONE[status],
+    displayStatus,
+    tone: displayStatus === "limitReached" || displayStatus === "usageUnavailable" ? "warn" : STATUS_TONE[status],
     notice:
       statusNotice(status, context.t) ??
       (status === "limited" || status === "exceeded" ? exhaustedNotice([weekly, fiveHour].filter((v) => v !== null), STATUS_TONE[status] === "bad" ? "bad" : "warn", now) : null) ??
+      (status === "active" ? reserveNotice(account, [weekly, fiveHour, monthly].filter((v) => v !== null), context.t, now) : null) ??
       subscriptionNotice(
         context.subscriptionEnds,
         target,
@@ -416,6 +470,7 @@ function claudeSummary(account: ClaudeAccount, context: SummaryContext, now: num
     plan,
     planKey: account.planType,
     status,
+    displayStatus: status,
     tone: STATUS_TONE[status],
     notice:
       (account.state.oauth_refused_at !== null ? notice("bad", context.t("providers.notice.subscriptionInactive")) : null) ??
@@ -475,6 +530,7 @@ function antigravitySummary(account: AntigravityAccount, context: SummaryContext
     plan,
     planKey: account.planType.startsWith("ultra") ? "ultra" : account.planType,
     status,
+    displayStatus: status,
     tone: STATUS_TONE[status],
     notice:
       holdNotice ??
@@ -503,6 +559,7 @@ function openAIApiSummary(account: OpenAIApiAccount, context: SummaryContext, no
     label: "Credit",
     short: "Credit",
     percentLeft: exhausted ? 0 : creditPercentLeft(account),
+    reservedPercent: 0,
     value: credit.monthlyCreditUsd === null ? "Not set" : creditMoney(credit.remainingUsd),
     resetAt: credit.monthlyCreditUsd === null ? null : credit.cycleEnd,
     caption: `${creditMoney(credit.spentUsd)} spent this cycle`,
@@ -525,6 +582,7 @@ function openAIApiSummary(account: OpenAIApiAccount, context: SummaryContext, no
     plan: null,
     planKey: "unknown",
     status,
+    displayStatus: status,
     tone: STATUS_TONE[status],
     notice:
       statusNotice(status, context.t) ??
@@ -556,6 +614,7 @@ function openRouterSummary(account: OpenRouterAccount, context: SummaryContext):
     label: "Balance",
     short: "Bal.",
     percentLeft: credits && credits.total_credits > 0 && balance !== null ? clampPercent((balance / credits.total_credits) * 100) : null,
+    reservedPercent: 0,
     value: account.hasManagementKey ? money(balance) : "No management key",
     resetAt: null,
     caption: credits ? `of ${money(credits.total_credits)}` : null,
@@ -569,6 +628,7 @@ function openRouterSummary(account: OpenRouterAccount, context: SummaryContext):
     label: "Key allowance",
     short: "Key",
     percentLeft: key && key.limit !== null && key.limit > 0 && key.limit_remaining !== null ? clampPercent((key.limit_remaining / key.limit) * 100) : null,
+    reservedPercent: 0,
     value: keyAllowance(account),
     resetAt: null,
     caption: key && key.limit !== null ? `of ${money(key.limit)}${key.limit_reset ? ` · ${key.limit_reset}` : ""}` : null,
@@ -591,6 +651,7 @@ function openRouterSummary(account: OpenRouterAccount, context: SummaryContext):
     plan,
     planKey: plan.toLowerCase(),
     status,
+    displayStatus: status,
     tone: STATUS_TONE[status],
     notice: statusNotice(status, context.t) ?? (monitoringStale ? notice("warn", context.t("providers.notice.monitoringStale")) : null),
     limits: [balanceLimit, allowanceLimit],
@@ -619,6 +680,7 @@ function modelSourceSummary(source: ModelSource, context: SummaryContext): Provi
     plan: null,
     planKey: "unknown",
     status,
+    displayStatus: status,
     tone: STATUS_TONE[status],
     notice: statusNotice(status, context.t),
     limits: [],

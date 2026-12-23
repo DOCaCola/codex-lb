@@ -80,6 +80,7 @@ def build_claude_weekly_pace(
             PaceAccountInput(
                 account_id=account.source_id,
                 full_units=float(weight),
+                provider_full_units=float(weight),
                 remaining_units=weight * (1.0 - window.utilization / 100.0),
                 reset_at_ms=window.resets_at.timestamp() * 1000.0,
                 window_ms=SEVEN_DAY_WINDOW_MINUTES * 60_000.0,

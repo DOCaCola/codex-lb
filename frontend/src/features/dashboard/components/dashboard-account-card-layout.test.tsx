@@ -56,6 +56,23 @@ describe("dashboard account card layout", () => {
     expect(within(empty).getByTestId("account-card-footer")).toHaveTextContent("0 + 0 credits");
   });
 
+  it("hatches the share a usage limit keeps back on the bar it applies to", () => {
+    renderDashboardAccounts({
+      accounts: [
+        createAccountSummary({
+          accountId: "acc_reserve",
+          effectiveLimitSecondary: 80,
+          usage: { primaryRemainingPercent: 82, secondaryRemainingPercent: 46, monthlyRemainingPercent: null },
+        }),
+        createAccountSummary({ accountId: "acc_plain" }),
+      ],
+    });
+    const [reserved, plain] = screen.getAllByTestId("dashboard-account-card");
+    expect(within(reserved).getByTestId("limit-reserved")).toHaveStyle({ width: "20%" });
+    expect(within(reserved).getByText("20% reserved for you")).toBeInTheDocument();
+    expect(within(plain).queryByTestId("limit-reserved")).not.toBeInTheDocument();
+  });
+
   it("reserves the status-strip slot on cards of every provider", () => {
     renderDashboardAccounts({ openRouterAccounts: [createOpenRouterAccount()] });
     const card = screen.getByTestId("dashboard-account-card");

@@ -17,6 +17,7 @@ import { AccountNotePanel } from "@/features/accounts/components/account-note-pa
 import { AccountProxyBinding } from "@/features/accounts/components/account-proxy-binding";
 import { AccountSubscriptionEndPanel } from "@/features/accounts/components/account-subscription-end-panel";
 import { AccountUsagePanel } from "@/features/accounts/components/account-usage-panel";
+import { AccountUsageLimitControl } from "@/features/accounts/components/account-usage-limit-control";
 import { CodexModelControls } from "@/features/accounts/components/codex-model-controls";
 import { AccountCreditPolicyControl } from "@/features/accounts/components/credit-policy";
 import {
@@ -42,6 +43,7 @@ import type {
   AccountRoutingPolicy,
   AccountSummary,
   AccountTurboUpdateRequest,
+  AccountUsageLimitUpdateRequest,
   AccountUsageResetCredits,
 } from "@/features/accounts/schemas";
 import type {
@@ -79,6 +81,7 @@ export type AccountDetailProps = {
   onLimitWarmupChange: (accountId: string, enabled: boolean) => void;
   onRoutingPolicyChange: (accountId: string, routingPolicy: AccountRoutingPolicy) => void;
   onCreditPolicyChange: (accountId: string, creditPolicy: AccountCreditPolicy) => void;
+  onUsageLimitChange: (accountId: string, update: AccountUsageLimitUpdateRequest) => void;
   onSecurityWorkAuthorizedChange: (accountId: string, enabled: boolean) => void;
   /** Whether the global "Prohibit fast mode" setting is on, which rules out turbo mode. */
   fastModeProhibited: boolean;
@@ -111,6 +114,7 @@ export function AccountDetail({
   onLimitWarmupChange,
   onRoutingPolicyChange,
   onCreditPolicyChange,
+  onUsageLimitChange,
   onSecurityWorkAuthorizedChange,
   fastModeProhibited,
   onTurboChange,
@@ -141,6 +145,7 @@ export function AccountDetail({
   const canResume = account.status === "paused" || account.status === "deactivated";
   const paused = account.status === "paused";
   const limitReached = summary.status === "limited" || summary.status === "exceeded";
+  const reserveReached = summary.displayStatus === "limitReached";
   const availableResetCredits = account.availableResetCredits ?? 0;
   const resetCountdown =
     showResetCreditExpiryBadge && account.resetCreditNearestExpiresAt
@@ -192,6 +197,10 @@ export function AccountDetail({
   ) : limitReached ? (
     <DetailBanner tone={summary.tone === "bad" ? "bad" : "warn"} icon={<Clock />} action={resetButton}>
       {summary.notice?.text ?? t("providers.banner.limited")}
+    </DetailBanner>
+  ) : reserveReached || summary.displayStatus === "usageUnavailable" ? (
+    <DetailBanner tone="warn" icon={<Clock />} action={reserveReached ? resetButton : undefined}>
+      {summary.notice?.text}
     </DetailBanner>
   ) : null;
 
@@ -270,7 +279,7 @@ export function AccountDetail({
       }
       plan={summary.plan}
       planKey={summary.planKey}
-      status={summary.status}
+      status={summary.displayStatus}
       badges={
         <TurboBadge
           account={account}
@@ -309,7 +318,7 @@ export function AccountDetail({
             <RefreshCw className="h-3.5 w-3.5" />
             {t("providers.detail.refresh")}
           </Button>
-          {limitReached && !recovery && !paused ? null : resetButton}
+          {(limitReached || reserveReached) && !recovery && !paused ? null : resetButton}
         </>
       }
       menu={menu}
@@ -380,6 +389,9 @@ export function AccountDetail({
                       disabled={disabled}
                       onChange={(policy) => onCreditPolicyChange(account.accountId, policy)}
                     />
+                  ) : null}
+                  {!recovery ? (
+                    <AccountUsageLimitControl account={account} busy={busy} readOnly={readOnly} onChange={onUsageLimitChange} />
                   ) : null}
                   <SettingRow
                     label={t("settings.routing.limitWarmup.label")}

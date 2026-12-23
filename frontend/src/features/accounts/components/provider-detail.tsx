@@ -18,7 +18,7 @@ import {
 import { useDetailTab, type DetailTab } from "@/features/accounts/hooks/use-detail-tab";
 import { accountHref, type ProviderKind } from "@/features/accounts/provider-summary";
 import { cn } from "@/lib/utils";
-import type { DashboardAccountStatus } from "@/utils/account-status";
+import type { AccountDisplayStatus } from "@/utils/account-status";
 
 export type DetailMenuItem = {
   key: string;
@@ -153,7 +153,7 @@ export type ProviderDetailProps = {
   name: ReactNode;
   plan?: ReactNode;
   planKey?: string;
-  status: DashboardAccountStatus;
+  status: AccountDisplayStatus;
   statusTitle?: string;
   /** Badges after the status, for example extra usage. */
   badges?: ReactNode;

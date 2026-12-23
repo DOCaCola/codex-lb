@@ -212,6 +212,32 @@ describe("provider summaries", () => {
     expect(codex({ status: "deactivated" }).routingPolicy).toBeNull();
   });
 
+  it("reports the share a usage limit keeps back, never more than what is left", () => {
+    const reservedOf = (secondaryRemainingPercent: number, effectiveLimitSecondary: number | null) =>
+      codex({ effectiveLimitSecondary, usage: { primaryRemainingPercent: 82, secondaryRemainingPercent, monthlyRemainingPercent: null } })
+        .limits.map((limit) => limit.reservedPercent);
+    expect(reservedOf(46, 80)).toEqual([20, 0]);
+    expect(reservedOf(12, 80)).toEqual([12, 0]);
+    expect(reservedOf(46, null)).toEqual([0, 0]);
+  });
+
+  it("says when an account at its usage limit serves again, or that its usage is unknown", () => {
+    const reached = codex({
+      usageLimitState: "reached",
+      effectiveLimitPrimary: 80,
+      effectiveLimitSecondary: 80,
+      resetAtPrimary: inHours(2),
+      resetAtSecondary: inHours(30),
+      usage: { primaryRemainingPercent: 82, secondaryRemainingPercent: 15, monthlyRemainingPercent: null },
+    });
+    expect(reached.displayStatus).toBe("limitReached");
+    expect(reached.tone).toBe("warn");
+    expect(reached.notice).toMatchObject({ tone: "warn", label: "Reserve reached · back", until: { at: inHours(30), kind: "cooldown" } });
+    expect(codex({ usageLimitState: "data_unavailable" }).notice?.text).toBe("Usage unavailable");
+    expect(codex({ usageLimitState: "available" }).notice).toBeNull();
+    expect(codex({ status: "paused", usageLimitState: "reached" }).notice?.text).toBe("Paused");
+  });
+
   describe("subscription end notice", () => {
     const endingIn = (hours: number, overrides: Parameters<typeof createAccountSummary>[0] = {}) =>
       summarizeEntry(

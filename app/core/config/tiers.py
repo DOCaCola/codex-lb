@@ -83,6 +83,8 @@ SETTING_TIERS: Final[dict[str, Tier]] = {
     "upstream_route_cache_ttl_seconds": "T1",
     "automations_scheduler_enabled": "T3",
     "encryption_key_file": "T0",
+    # Per-deployment ingress and memory budget for account bundle requests.
+    "account_bundle_max_bytes": "T1",
     "encryption_key_fingerprint_mode": "T0",
     "database_migrations_fail_fast": "T0",
     "trace": "T4",

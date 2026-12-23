@@ -21,6 +21,7 @@ RoutingExclusion = Literal[
     "balance",
     "rate_limit",
     "subscription",
+    "usage_limit",
 ]
 
 

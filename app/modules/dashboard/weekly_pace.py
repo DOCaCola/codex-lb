@@ -66,6 +66,10 @@ class PaceSample(Protocol):
 class PaceAccountInput:
     """A fresh, eligible weekly window expressed in the pool's capacity unit.
 
+    ``full_units`` is the capacity the pool may use. ``provider_full_units`` also
+    counts the share an account usage limit reserves: usage readings are percentages
+    of that provider capacity.
+
     ``ends_at_ms`` is the operator-set subscription end, still in the future:
     from then on the account holds no capacity. None means the subscription renews.
 
@@ -80,6 +84,7 @@ class PaceAccountInput:
 
     account_id: str
     full_units: float
+    provider_full_units: float
     remaining_units: float
     reset_at_ms: float
     window_ms: float
@@ -101,6 +106,7 @@ class PendingAnnouncedReset:
 class _PaceAccount:
     account_id: str
     full_credits: float
+    provider_full_credits: float
     remaining_credits: float
     # The next reset: the account's own, or an announced or automatic one that comes first.
     reset_at_ms: float
@@ -235,11 +241,12 @@ def build_weekly_credit_pace(
             stale_account_count += 1
             continue
 
-        full_credits, actual_remaining_credits, reset_at_ms, window_ms = timing
+        full_credits, provider_full_credits, actual_remaining_credits, reset_at_ms, window_ms = timing
         inputs.append(
             PaceAccountInput(
                 account_id=summary.account_id,
                 full_units=full_credits,
+                provider_full_units=provider_full_credits,
                 remaining_units=actual_remaining_credits,
                 reset_at_ms=reset_at_ms,
                 window_ms=window_ms,
@@ -335,15 +342,18 @@ def build_weekly_pace(
             working_days=working_days,
         )
         expected_remaining_credits = full_credits * (1.0 - used_schedule_fraction)
-        account_rate = _recent_burn_rate_credits_per_hour(rows, full_credits, now)
+        provider_full_credits = account_input.provider_full_units
+        reserved_credits = provider_full_credits - full_credits
+        account_rate = _recent_burn_rate_credits_per_hour(rows, provider_full_credits, now)
         smoothed_remaining_credits = _smoothed_remaining_credits(
             rows=rows,
-            full_credits=full_credits,
-            current_remaining_credits=actual_remaining_credits,
+            full_credits=provider_full_credits,
+            current_remaining_credits=actual_remaining_credits + reserved_credits,
             now=now,
             smoothing_window_minutes=smoothing_window_minutes,
         )
 
+        smoothed_remaining_credits = max(0.0, smoothed_remaining_credits - reserved_credits)
         total_full_credits += full_credits
         total_actual_remaining_credits += actual_remaining_credits
         total_smoothed_remaining_credits += smoothed_remaining_credits
@@ -361,6 +371,7 @@ def build_weekly_pace(
             _PaceAccount(
                 account_id=account_input.account_id,
                 full_credits=full_credits,
+                provider_full_credits=provider_full_credits,
                 remaining_credits=actual_remaining_credits,
                 reset_at_ms=effective_reset_at_ms,
                 own_reset_at_ms=own_reset_at_ms,
@@ -425,7 +436,7 @@ def build_weekly_pace(
     add_pro_accounts = None
     if trailing_demand_used_percent_by_account is not None:
         trailing_demand_credits = sum(
-            account.full_credits
+            account.provider_full_credits
             * max(0.0, trailing_demand_used_percent_by_account.get(account.account_id, 0.0))
             / 100.0
             for account in pace_accounts
@@ -503,7 +514,7 @@ def _fleet_recent_burn_rate_credits_per_hour(
         for previous, current in zip(rows, rows[1:]):
             delta_percent = current.used_percent - previous.used_percent
             if delta_percent > 0:
-                total_burn_credits += account.full_credits * delta_percent / 100.0
+                total_burn_credits += account.provider_full_credits * delta_percent / 100.0
 
     if not considered_recorded_at:
         return None
@@ -750,7 +761,8 @@ def _used_percent(account: _PaceAccount) -> float:
     return 100.0 * (account.full_credits - account.remaining_credits) / account.full_credits
 
 
-def _weekly_timing(summary: AccountSummary) -> tuple[float, float, float, float] | None:
+def _weekly_timing(summary: AccountSummary) -> tuple[float, float, float, float, float] | None:
+    """Return usable and provider capacity, usable remainder, reset time and window length."""
     raw_full_credits = summary.capacity_credits_secondary
     raw_remaining_credits = summary.remaining_credits_secondary
     reset_at = summary.reset_at_secondary
@@ -766,14 +778,20 @@ def _weekly_timing(summary: AccountSummary) -> tuple[float, float, float, float]
     ):
         return None
 
-    full_credits = float(raw_full_credits)
+    provider_full_credits = float(raw_full_credits)
+    full_credits = provider_full_credits
     remaining_credits = float(raw_remaining_credits)
+    cap = summary.effective_limit_secondary
+    if cap is not None:
+        usable_capacity = full_credits * cap / 100.0
+        remaining_credits = max(0.0, remaining_credits - (full_credits - usable_capacity))
+        full_credits = usable_capacity
     window_minutes = float(raw_window_minutes)
     reset_at_ms = naive_utc_to_epoch(reset_at) * 1000.0
     window_ms = window_minutes * 60_000.0
     if not _is_finite_positive(reset_at_ms) or not _is_finite_positive(window_ms):
         return None
-    return full_credits, remaining_credits, reset_at_ms, window_ms
+    return full_credits, provider_full_credits, remaining_credits, reset_at_ms, window_ms
 
 
 def _recent_burn_rate_credits_per_hour(

@@ -6,6 +6,7 @@ from typing import List, Literal
 from pydantic import Field, PrivateAttr, field_validator
 
 from app.core.model_routing import ReasoningRestrictions
+from app.core.usage.account_limits import AccountUsageLimitState
 from app.modules.shared.schemas import DashboardModel
 
 
@@ -108,6 +109,14 @@ class AccountSummary(DashboardModel):
     plan_type: str
     routing_policy: str = Field(default="normal", pattern=r"^(normal|burn_first|preserve)$")
     credit_policy: str = Field(default="spend", pattern=r"^(spend|never)$")
+    usage_limit_enabled: bool = False
+    usage_limit_percent: float | None = None
+    usage_limit_5h_percent: float | None = None
+    usage_limit_weekly_percent: float | None = None
+    effective_limit_primary: float | None = None
+    effective_limit_secondary: float | None = None
+    effective_limit_monthly: float | None = None
+    usage_limit_state: AccountUsageLimitState = AccountUsageLimitState.DISABLED
     status: str
     security_work_authorized: bool = False
     usage: AccountUsage | None = None
@@ -167,6 +176,54 @@ class AccountImportResponse(DashboardModel):
     seat_type: str | None = None
     plan_type: str
     status: str
+
+
+class AccountBundleExportRequest(DashboardModel):
+    account_ids: list[str] | None = None
+    passphrase: str = Field(min_length=1)
+
+
+class AccountBundlePortableMetadata(DashboardModel):
+    alias: str | None = None
+    plan_type: str
+    routing_policy: str = Field(pattern=r"^(normal|burn_first|preserve)$")
+    limit_warmup_enabled: bool
+    security_work_authorized: bool
+
+
+class AccountBundlePreflightAccount(DashboardModel):
+    index: int
+    masked_identity: str
+    state: Literal["new", "matching"]
+    metadata: AccountBundlePortableMetadata
+
+
+class AccountBundlePreflightResponse(DashboardModel):
+    integrity_token: str
+    account_count: int
+    new_count: int
+    matching_count: int
+    accounts: list[AccountBundlePreflightAccount]
+
+
+class AccountBundleImportResult(DashboardModel):
+    index: int
+    outcome: Literal["imported", "replaced", "skipped", "failed"]
+    destination_account_id: str | None = None
+    warning: str | None = None
+
+
+class AccountBundleImportSummary(DashboardModel):
+    imported: int = 0
+    replaced: int = 0
+    skipped: int = 0
+    failed: int = 0
+
+
+class AccountBundleCommitResponse(DashboardModel):
+    summary: AccountBundleImportSummary
+    results: list[AccountBundleImportResult]
+    warnings: list[str] = Field(default_factory=list)
 
 
 class OpenCodeOAuthAuth(DashboardModel):
@@ -262,6 +319,21 @@ class AccountCreditPolicyUpdateRequest(DashboardModel):
 class AccountCreditPolicyUpdateResponse(DashboardModel):
     account_id: str
     credit_policy: str
+
+
+class AccountUsageLimitUpdateRequest(DashboardModel):
+    enabled: bool
+    percent: float | None = Field(default=None, gt=0, le=100)
+    percent_5h: float | None = Field(default=None, gt=0, le=100)
+    percent_weekly: float | None = Field(default=None, gt=0, le=100)
+
+
+class AccountUsageLimitUpdateResponse(DashboardModel):
+    account_id: str
+    enabled: bool
+    percent: float | None = None
+    percent_5h: float | None = None
+    percent_weekly: float | None = None
 
 
 class AccountDeleteResponse(DashboardModel):

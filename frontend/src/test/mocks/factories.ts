@@ -139,6 +139,9 @@ export function createAccountSummary(
 		planType: "plus",
 		routingPolicy: "normal",
 		creditPolicy: "spend",
+		usageLimitEnabled: false,
+		usageLimitPercent: null,
+		usageLimitState: "disabled",
 		status: "active",
 		securityWorkAuthorized: false,
 		usage: {

@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, Plus, UserX } from "lucide-react";
+import { ChevronDown, ChevronUp, Download, Plus, UserX } from "lucide-react";
 import { Suspense, lazy, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -15,6 +15,7 @@ import { AccountDetail } from "@/features/accounts/components/account-detail";
 import { AccountsSkeleton } from "@/features/accounts/components/accounts-skeleton";
 import { AddAccountDialog } from "@/features/accounts/components/add-account-dialog";
 import { ImportDialog } from "@/features/accounts/components/import-dialog";
+import { ExportAccountBundleDialog, ImportAccountBundleDialog } from "@/features/accounts/components/account-bundle-dialogs";
 import { ProviderRail } from "@/features/accounts/components/provider-rail";
 import { ProvidersList } from "@/features/accounts/components/providers-list";
 import { useRailCollapsed } from "@/features/accounts/hooks/use-rail-collapsed";
@@ -77,6 +78,7 @@ export function ProvidersPage() {
   const [railCollapsed, toggleRail] = useRailCollapsed();
   const {
     accountsQuery,
+    invalidateAccounts,
     importMutation,
     pauseMutation,
     resumeMutation,
@@ -90,10 +92,12 @@ export function ProvidersPage() {
     deleteMutation,
     routingPolicyMutation,
     creditPolicyMutation,
+    usageLimitMutation,
     exportAuthMutation,
   } = useAccounts();
   const { settingsQuery } = useSettings();
   const canWrite = usePermission("accounts:write");
+  const canExport = usePermission("accounts:export");
   const openRouterQuery = useOpenRouterAccounts();
   const openAIApiQuery = useOpenAIApiAccounts();
   const claudeQuery = useClaudeAccounts();
@@ -132,6 +136,8 @@ export function ProvidersPage() {
   const { t: summaryT, quotaDisplay, subscriptionEnds } = useSummaryContext();
 
   const importDialog = useDialogState();
+  const importBundleDialog = useDialogState();
+  const exportBundleDialog = useDialogState();
   const oauthDialog = useDialogState();
   const deleteDialog = useDialogState<string>();
   type ResetCreditDialogTarget = {
@@ -196,6 +202,7 @@ export function ProvidersPage() {
     deleteMutation.isPending ||
     routingPolicyMutation.isPending ||
     creditPolicyMutation.isPending ||
+    usageLimitMutation.isPending ||
     exportAuthMutation.isPending ||
     updateMutation.isPending ||
     accountBindingMutation.isPending ||
@@ -214,6 +221,7 @@ export function ProvidersPage() {
     getErrorMessageOrNull(deleteMutation.error) ||
     getErrorMessageOrNull(routingPolicyMutation.error) ||
     getErrorMessageOrNull(creditPolicyMutation.error) ||
+    getErrorMessageOrNull(usageLimitMutation.error) ||
     getErrorMessageOrNull(exportAuthMutation.error) ||
     getErrorMessageOrNull(updateMutation.error) ||
     getErrorMessageOrNull(settingsQuery.error) ||
@@ -284,6 +292,12 @@ export function ProvidersPage() {
                                 {helpOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
                               </Button>
                             ) : null}
+                            {canExport && accounts.length > 0 ? (
+                              <Button type="button" variant="outline" size="sm" className="gap-1.5" onClick={() => exportBundleDialog.show()}>
+                                <Download className="h-3.5 w-3.5" />
+                                {t("accounts.bundle.exportTitle")}
+                              </Button>
+                            ) : null}
                             <Button type="button" size="sm" className="gap-1.5" disabled={!canWrite} onClick={() => setChooserOpen(true)}>
                               <Plus className="h-3.5 w-3.5" />
                               {t("accounts.list.addAccount")}
@@ -327,6 +341,11 @@ export function ProvidersPage() {
                       {mutationError ? (
                         <AlertMessage variant="error">{mutationError}</AlertMessage>
                       ) : null}
+                      {accountsQuery.error && (
+                        <AlertMessage variant="error">
+                          {accountsQuery.error.message}
+                        </AlertMessage>
+                      )}
                       {openRouterQuery.error && (
                         <AlertMessage variant="error">
                           {openRouterQuery.error.message}
@@ -447,6 +466,7 @@ export function ProvidersPage() {
                                   creditPolicy,
                                 })
                               }
+                              onUsageLimitChange={(accountId, update) => usageLimitMutation.mutate({ accountId, update })}
                               onSecurityWorkAuthorizedChange={(accountId, enabled) =>
                                 void updateMutation.mutateAsync({
                                   accountId,
@@ -502,6 +522,7 @@ export function ProvidersPage() {
                           },
                           onImport: () => importDialog.show(),
                         }}
+                        onImportCodexBundle={() => importBundleDialog.show()}
                         claude={{ onSignIn: onClaudeSignIn, onImport: onClaudeImport }}
                         antigravity={{ onSignIn: onAntigravitySignIn, onImport: onAntigravityImport }}
                         onOpenAIApi={onAddOpenAIApi}
@@ -517,6 +538,18 @@ export function ProvidersPage() {
                         onImport={async (file) => {
                           await importMutation.mutateAsync(file);
                         }}
+                      />
+
+                      <ExportAccountBundleDialog
+                        open={exportBundleDialog.open}
+                        accounts={accounts}
+                        onOpenChange={exportBundleDialog.onOpenChange}
+                      />
+
+                      <ImportAccountBundleDialog
+                        open={importBundleDialog.open}
+                        onOpenChange={importBundleDialog.onOpenChange}
+                        onCommitted={invalidateAccounts}
                       />
 
                       <Suspense fallback={null}>

@@ -74,6 +74,12 @@ function windowNotes(t: Translate, fiveHour: string | null, weekly: string | nul
   return [fiveHour, weekly].filter((note): note is string => note !== null);
 }
 
+const sumReserved = (items: RemainingItem[]) => items.reduce((sum, item) => sum + (item.reservedValue ?? 0), 0);
+
+function reservedNote(t: Translate, reserved: number): string | null {
+  return reserved > 0 ? t("dashboard.remaining.reserved", { value: formatCompactNumber(reserved) }) : null;
+}
+
 function limitReset(summary: ProviderSummary | undefined, key: string): string | null {
   return summary?.limits.find((limit) => limit.key === key)?.resetAt ?? null;
 }
@@ -166,6 +172,8 @@ export function QuotaSection({
     [antigravityAccounts, modelSourceColors],
   );
   const antigravityPace = tightestAntigravityPace(view.antigravityWeeklyPace);
+  const codexFiveHourReserved = sumReserved(view.primaryUsageItems);
+  const codexWeeklyReserved = sumReserved(view.secondaryUsageItems);
 
   return (
     <section className="flex flex-col gap-2.5" data-testid="quota-section" data-provider={provider}>
@@ -197,16 +205,18 @@ export function QuotaSection({
                   items: view.primaryUsageItems,
                   total: primaryCapacityCredits,
                   remaining: view.primaryTotal,
+                  reserved: codexFiveHourReserved,
                   safeLine: view.safeLinePrimary,
                 }}
                 weekly={{
                   items: view.secondaryUsageItems,
                   total: secondaryCapacityCredits,
                   remaining: view.secondaryTotal,
+                  reserved: codexWeeklyReserved,
                   safeLine: view.safeLineSecondary,
                 }}
                 rows={codexRows}
-                notes={[]}
+                notes={windowNotes(t, reservedNote(t, codexFiveHourReserved), reservedNote(t, codexWeeklyReserved))}
               />
               <WeeklyCreditsPaceCard
                 pace={view.weeklyCreditPace}

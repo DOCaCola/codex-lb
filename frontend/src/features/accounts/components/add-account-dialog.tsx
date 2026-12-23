@@ -1,4 +1,4 @@
-import { LogIn, Upload } from "lucide-react";
+import { LogIn, PackageOpen, Upload } from "lucide-react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -7,6 +7,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import type { AccountProvider } from "@/components/brand/account-provider";
+import { cn } from "@/lib/utils";
 
 /** The two enrollment methods every subscription provider offers. */
 export type EnrollmentHandlers = { onSignIn: () => void; onImport: () => void };
@@ -15,6 +16,8 @@ export type AddAccountDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   codex: EnrollmentHandlers;
+  /** Restores Codex accounts from an encrypted bundle. */
+  onImportCodexBundle?: () => void;
   claude?: EnrollmentHandlers;
   antigravity?: EnrollmentHandlers;
   onOpenAIApi?: () => void;
@@ -22,15 +25,16 @@ export type AddAccountDialogProps = {
   onOpenAICompatible?: () => void;
 };
 
-function AccountOption({ icon, title, description, onClick }: {
+function AccountOption({ icon, title, description, className, onClick }: {
   icon: ReactNode;
   title: string;
   description: string;
+  className?: string;
   onClick: () => void;
 }) {
   return (
     <button type="button" onClick={onClick}
-      className="flex w-full cursor-pointer items-start gap-3 rounded-lg border p-3 text-left transition-colors hover:bg-muted/50 outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]">
+      className={cn("flex w-full cursor-pointer items-start gap-3 rounded-lg border p-3 text-left transition-colors hover:bg-muted/50 outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]", className)}>
       <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border bg-muted/50 text-muted-foreground">
         {icon}
       </span>
@@ -44,13 +48,14 @@ function AccountOption({ icon, title, description, onClick }: {
 
 const methodIcon = (Icon: typeof LogIn) => <Icon aria-hidden="true" className="h-4 w-4 shrink-0" />;
 
-function SubscriptionProvider({ provider, name, handlers, signInDescription, importDescription, select }: {
+function SubscriptionProvider({ provider, name, handlers, signInDescription, importDescription, select, children }: {
   provider: AccountProvider;
   name: string;
   handlers: EnrollmentHandlers;
   signInDescription: string;
   importDescription: string;
   select: (action: () => void) => void;
+  children?: ReactNode;
 }) {
   const { t } = useTranslation();
   return (
@@ -64,13 +69,14 @@ function SubscriptionProvider({ provider, name, handlers, signInDescription, imp
           description={signInDescription} onClick={() => select(handlers.onSignIn)} />
         <AccountOption icon={methodIcon(Upload)} title={t("accounts.addDialog.importFile")}
           description={importDescription} onClick={() => select(handlers.onImport)} />
+        {children}
       </div>
     </fieldset>
   );
 }
 
 export function AddAccountDialog({
-  open, onOpenChange, codex, claude, antigravity, onOpenAIApi, onOpenRouter, onOpenAICompatible,
+  open, onOpenChange, codex, onImportCodexBundle, claude, antigravity, onOpenAIApi, onOpenRouter, onOpenAICompatible,
 }: AddAccountDialogProps) {
   const { t } = useTranslation();
   // Close first so Radix releases its pointer lock before the next modal opens.
@@ -94,7 +100,12 @@ export function AddAccountDialog({
             </h3>
             <SubscriptionProvider provider="codex" name="Codex" handlers={codex} select={select}
               signInDescription={t("accounts.addDialog.codex.signIn")}
-              importDescription={t("accounts.addDialog.codex.import")} />
+              importDescription={t("accounts.addDialog.codex.import")}>
+              {onImportCodexBundle ? (
+                <AccountOption className="sm:col-span-2" icon={methodIcon(PackageOpen)} title={t("accounts.addDialog.importBundle")}
+                  description={t("accounts.addDialog.bundleDescription")} onClick={() => select(onImportCodexBundle)} />
+              ) : null}
+            </SubscriptionProvider>
             {claude ? (
               <SubscriptionProvider provider="claude" name="Claude" handlers={claude} select={select}
                 signInDescription={t("accounts.addDialog.claude.signIn")}

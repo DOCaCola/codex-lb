@@ -7,6 +7,7 @@ import { ProviderLogo } from "@/components/brand/provider-account-name";
 import { PlanBadge } from "@/components/plan-badge";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
+import { ReservedShare } from "@/components/usage-quota-bar";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -39,16 +40,29 @@ import { usePrivacyStore } from "@/hooks/use-privacy";
 import { cn } from "@/lib/utils";
 import { quotaBarColor } from "@/utils/account-status";
 import { formatCompactAccountId } from "@/utils/account-identifiers";
-import { formatCompactNumber, formatCurrency, formatDateTimeInline, formatQuotaResetLabel, formatSlug } from "@/utils/formatters";
+import {
+  formatCompactNumber,
+  formatCurrency,
+  formatDateTimeInline,
+  formatPercentNullable,
+  formatQuotaResetLabel,
+  formatSlug,
+} from "@/utils/formatters";
 
 /** Fill bar of a limit with the even-pace tick. */
 export function LimitBar({ limit, className }: { limit: LimitSummary; className?: string }) {
+  const { t } = useTranslation();
   const percent = limit.percentLeft;
+  const reserved = limit.reservedPercent;
   return (
-    <div className={cn("relative h-[5px] rounded-full bg-muted", className)}>
+    <div
+      className={cn("relative h-[5px] rounded-full bg-muted", className)}
+      title={reserved > 0 ? t("dashboard.accounts.reserved", { value: formatPercentNullable(reserved, 1) }) : undefined}
+    >
       {percent !== null ? (
-        <div className={cn("h-full rounded-full", quotaBarColor(percent))} style={{ width: percent + "%" }} />
+        <div className={cn("h-full rounded-full", quotaBarColor(percent - reserved))} style={{ width: percent + "%" }} />
       ) : null}
+      <ReservedShare percent={reserved} />
       {limit.pacePercent !== null ? (
         <span
           aria-hidden="true"
@@ -240,7 +254,7 @@ function AccountRow({
         </div>
       </div>
       <div className="col-start-2 row-start-1 min-w-0 justify-self-end lg:col-start-auto lg:row-start-auto lg:justify-self-start">
-        <StatusBadge status={summary.status} title={statusHint} />
+        <StatusBadge status={summary.displayStatus} title={statusHint} />
         {summary.notice ? (
           <span className={cn("mt-0.5 block max-w-48 truncate text-[11px]", noticeClass(summary.notice.tone))} title={summary.notice.text}>
             {summary.notice.text}

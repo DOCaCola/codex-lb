@@ -232,11 +232,11 @@ function AccountUsagePanelContent({
     <div className="min-w-0 space-y-4">
       <div className={cn("grid gap-4", weeklyOnly || monthlyOnly ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2")}>
         {monthlyOnly ? (
-          <QuotaRow label={t("common.quota.monthly")} percent={monthly} resetAt={account.resetAtMonthly} />
+          <QuotaRow label={t("common.quota.monthly")} percent={monthly} cap={account.effectiveLimitMonthly} resetAt={account.resetAtMonthly} />
         ) : (
           <>
-            {!weeklyOnly && <QuotaRow label="5h" percent={primary} resetAt={account.resetAtPrimary} />}
-            <QuotaRow label={t("common.quota.weekly")} percent={secondary} resetAt={account.resetAtSecondary} />
+            {!weeklyOnly && <QuotaRow label="5h" percent={primary} cap={account.effectiveLimitPrimary} resetAt={account.resetAtPrimary} />}
+            <QuotaRow label={t("common.quota.weekly")} percent={secondary} cap={account.effectiveLimitSecondary} resetAt={account.resetAtSecondary} />
           </>
         )}
       </div>

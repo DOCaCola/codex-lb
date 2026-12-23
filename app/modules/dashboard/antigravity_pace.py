@@ -88,6 +88,7 @@ def build_antigravity_weekly_pace(
                 PaceAccountInput(
                     account_id=account.source_id,
                     full_units=float(weight),
+                    provider_full_units=float(weight),
                     remaining_units=weight * weekly.remaining_fraction,
                     reset_at_ms=weekly.resets_at.timestamp() * 1000.0,
                     window_ms=WEEKLY_WINDOW_MINUTES * 60_000.0,

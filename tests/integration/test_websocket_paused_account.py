@@ -369,8 +369,9 @@ def test_first_send_reconciles_a_missing_routing_snapshot(app_instance, monkeypa
                 assert upstream.closed is (change == "remove_after_first")
                 assert not replacement_upstream.sent_text
                 assert replica.is_unavailable(fixture.account.id)
-            # Each socket's first send reconciles the missing snapshot entry once.
-            assert status_reads == 1 + int(change == "remove_after_first")
+                # The first send reconciles the missing snapshot entry once. The replacement
+                # socket's turn is refused by the owner check before it gets that far.
+                assert status_reads == 1
             assert len(fixture.connects) == 1 + int(change == "remove_after_first")
 
 

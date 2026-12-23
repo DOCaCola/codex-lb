@@ -365,7 +365,11 @@ from app.modules.proxy.http_bridge_forwarding import (
 from app.modules.proxy.http_bridge_forwarding import (
     OwnerForwardRelayFailure as OwnerForwardRelayFailure,
 )
-from app.modules.proxy.owner_quota_loss import OwnerQuotaLoss, owner_quota_loss_message
+from app.modules.proxy.owner_quota_loss import (
+    OWNER_USAGE_LIMITED_MESSAGE,
+    OwnerQuotaLoss,
+    owner_quota_loss_message,
+)
 from app.modules.proxy.replay_safety import (
     owner_loss_failure_detail,
     project_responses_input_for_account_neutral_fresh_replay,
@@ -1499,6 +1503,40 @@ def _websocket_owner_loss_failure_detail(request_state: _WebSocketRequestState, 
         else request_state.request_text
     )
     return owner_loss_failure_detail(reason, _request_body_account_neutral_refusal(request_state, candidate))
+
+
+def _websocket_leave_usage_limited_owner_error(
+    request_state: _WebSocketRequestState,
+    *,
+    surface: str,
+) -> ProxyResponseError | None:
+    """Fail an anchored Codex turn so its client moves off a usage-limited owner.
+
+    The operator's usage limit holds the owner back like a spent upstream limit
+    does, so the client is asked the same way to resend the full history without
+    its anchor. Returns ``None`` on public routes and when something other than
+    the client's anchor binds the turn; those keep the usage-limit denial.
+    """
+    if not (
+        request_state.expose_stale_previous_response_classifier
+        and _websocket_owner_bound_only_by_client_anchor(request_state)
+    ):
+        return None
+    reason = "owner_usage_limited"
+    request_state.failure_detail_override = _websocket_owner_loss_failure_detail(request_state, reason)
+    # Already the public failure: the stale-anchor sanitizer would replace the message.
+    request_state.websocket_terminal_error_fields_sanitized = True
+    _record_continuity_fail_closed(
+        surface=surface,
+        reason=reason,
+        previous_response_id=request_state.previous_response_id,
+        session_id=request_state.session_id,
+        upstream_error_code=None,
+    )
+    return ProxyResponseError(
+        502,
+        openai_error(PREVIOUS_RESPONSE_NOT_FOUND_CODE, OWNER_USAGE_LIMITED_MESSAGE, error_type="server_error"),
+    )
 
 
 def _websocket_request_requires_preferred_account(request_state: _WebSocketRequestState) -> bool:

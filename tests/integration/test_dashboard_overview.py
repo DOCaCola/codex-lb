@@ -76,7 +76,7 @@ def test_weekly_credit_pace_timing_treats_naive_reset_as_utc():
         time.tzset()
 
     assert timing is not None
-    assert timing[2] == pytest.approx(naive_utc_to_epoch(reset_at) * 1000.0)
+    assert timing[3] == pytest.approx(naive_utc_to_epoch(reset_at) * 1000.0)
 
 
 @pytest.mark.asyncio
@@ -95,12 +95,14 @@ async def test_dashboard_overview_combines_data(async_client, db_setup):
             "acc_dash",
             20.0,
             window="primary",
+            window_minutes=300,
             recorded_at=primary_time,
         )
         await usage_repo.add_entry(
             "acc_dash",
             40.0,
             window="secondary",
+            window_minutes=10080,
             recorded_at=secondary_time,
         )
         await logs_repo.add_log(

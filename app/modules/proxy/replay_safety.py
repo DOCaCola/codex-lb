@@ -233,6 +233,7 @@ def project_responses_input_for_account_neutral_fresh_replay(
     stored_count: int,
     preserve_developer_message_ids: bool = False,
     strip_encrypted_client_tool_calls: bool = False,
+    hoisted_instruction_positions: Sequence[int] = (),
 ) -> AccountNeutralReplayProjection | None:
     """Remove known response-owned bookkeeping after durable prefix proof.
 

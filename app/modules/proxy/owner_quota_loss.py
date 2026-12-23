@@ -24,6 +24,12 @@ logger = logging.getLogger(__name__)
 # ``REAUTH_REQUIRED`` stays selectable and therefore never causes owner loss.
 OWNER_QUOTA_UNAVAILABLE_STATUSES = frozenset({AccountStatus.RATE_LIMITED, AccountStatus.QUOTA_EXCEEDED})
 
+# The operator's own usage limit keeps the account back although upstream quota
+# is left. A reset or a changed limit lifts it, so no time is named.
+OWNER_USAGE_LIMITED_MESSAGE = (
+    "Previous response owner account reached the usage limit set for it; retry without previous_response_id."
+)
+
 
 @dataclass(frozen=True, slots=True)
 class OwnerQuotaLoss:
