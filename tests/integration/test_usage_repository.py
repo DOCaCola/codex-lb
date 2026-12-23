@@ -3,7 +3,7 @@ from __future__ import annotations
 import csv
 import json
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from io import BytesIO, StringIO
 
 import pytest
@@ -1190,6 +1190,37 @@ async def test_trends_by_bucket_uses_latest_sample_window_metadata(db_setup):
     assert trends[0].reset_at == 1111
     assert trends[0].window_minutes == 300
     assert trends[0].recorded_at == recorded_at + timedelta(minutes=5)
+
+
+@pytest.mark.asyncio
+async def test_trends_by_bucket_separates_groups_and_breaks_ties_by_insertion(db_setup):
+    day = datetime(2026, 1, 1, 12, 0, 0)
+    async with SessionLocal() as session:
+        accounts_repo = AccountsRepository(session)
+        repo = UsageRepository(session)
+        for account_id in ("acc1", "acc2"):
+            await accounts_repo.upsert(_make_account(account_id))
+        # The first group's newest sample is stored first; the second group's two samples share a time.
+        for account_id, window, used, reset_at, recorded_at in (
+            ("acc1", None, 40.0, 2, day + timedelta(minutes=5)),
+            ("acc1", "primary", 20.0, 1, day),
+            ("acc1", "secondary", 10.0, 3, day),
+            ("acc1", "secondary", 30.0, 4, day),
+            ("acc2", "secondary", 50.0, 5, day),
+            ("acc1", "secondary", 70.0, 6, day + timedelta(days=1)),
+        ):
+            await repo.add_entry(account_id, used, window=window, reset_at=reset_at, recorded_at=recorded_at)
+
+        trends = await repo.trends_by_bucket(since=day - timedelta(minutes=1), bucket_seconds=86400)
+
+    first, second = (int(datetime(2026, 1, d, tzinfo=timezone.utc).timestamp()) for d in (1, 2))
+    assert {(t.bucket_epoch, t.account_id, t.window): (t.avg_used_percent, t.samples, t.reset_at) for t in trends} == {
+        (first, "acc1", "primary"): (30.0, 2, 2),
+        (first, "acc1", "secondary"): (20.0, 2, 4),
+        (first, "acc2", "secondary"): (50.0, 1, 5),
+        (second, "acc1", "secondary"): (70.0, 1, 6),
+    }
+    assert trends[-1].bucket_epoch == second
 
 
 @pytest.mark.asyncio

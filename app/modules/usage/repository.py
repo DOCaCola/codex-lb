@@ -1582,81 +1582,27 @@ class UsageRepository:
 
         window_expr = _normalized_window_expr()
         if dialect == "sqlite":
-            base_rows = (
-                select(
-                    bucket_col,
-                    UsageHistory.id.label("usage_id"),
-                    UsageHistory.account_id.label("account_id"),
-                    window_expr.label("window"),
-                    UsageHistory.used_percent.label("used_percent"),
-                    UsageHistory.recorded_at.label("recorded_at"),
-                )
-                .where(*conditions)
-                .subquery()
+            # With a single max() aggregate, SQLite takes the plain columns from the row that holds the
+            # maximum. Joining the newest sample back instead returns no rows on SQLite 3.43, whose planner
+            # mishandles joins over the indexes on the normalized window.
+            newest = func.max(
+                sqlalchemy_cast(UsageHistory.recorded_at, String).concat(func.printf(" %020d", UsageHistory.id))
             )
-
-            aggregate_rows = (
-                select(
-                    base_rows.c.bucket_epoch,
-                    base_rows.c.account_id,
-                    base_rows.c.window,
-                    func.avg(base_rows.c.used_percent).label("avg_used_percent"),
-                    func.count(base_rows.c.usage_id).label("samples"),
-                    func.max(base_rows.c.recorded_at).label("max_recorded_at"),
-                )
-                .group_by(
-                    base_rows.c.bucket_epoch,
-                    base_rows.c.account_id,
-                    base_rows.c.window,
-                )
-                .subquery()
-            )
-
-            latest_ids = (
-                select(
-                    aggregate_rows.c.bucket_epoch,
-                    aggregate_rows.c.account_id,
-                    aggregate_rows.c.window,
-                    func.max(base_rows.c.usage_id).label("usage_id"),
-                )
-                .join(
-                    base_rows,
-                    and_(
-                        base_rows.c.bucket_epoch == aggregate_rows.c.bucket_epoch,
-                        base_rows.c.account_id == aggregate_rows.c.account_id,
-                        base_rows.c.window == aggregate_rows.c.window,
-                        base_rows.c.recorded_at == aggregate_rows.c.max_recorded_at,
-                    ),
-                )
-                .group_by(
-                    aggregate_rows.c.bucket_epoch,
-                    aggregate_rows.c.account_id,
-                    aggregate_rows.c.window,
-                )
-                .subquery()
-            )
-
             stmt = (
                 select(
-                    aggregate_rows.c.bucket_epoch,
-                    aggregate_rows.c.account_id,
-                    aggregate_rows.c.window,
-                    aggregate_rows.c.avg_used_percent,
-                    aggregate_rows.c.samples,
+                    bucket_col,
+                    UsageHistory.account_id,
+                    window_expr.label("window"),
+                    func.avg(UsageHistory.used_percent).label("avg_used_percent"),
+                    func.count(UsageHistory.id).label("samples"),
                     UsageHistory.reset_at,
                     UsageHistory.window_minutes,
                     UsageHistory.recorded_at,
+                    newest.label("newest"),
                 )
-                .join(
-                    latest_ids,
-                    and_(
-                        latest_ids.c.bucket_epoch == aggregate_rows.c.bucket_epoch,
-                        latest_ids.c.account_id == aggregate_rows.c.account_id,
-                        latest_ids.c.window == aggregate_rows.c.window,
-                    ),
-                )
-                .join(UsageHistory, UsageHistory.id == latest_ids.c.usage_id)
-                .order_by(aggregate_rows.c.bucket_epoch)
+                .where(*conditions)
+                .group_by(bucket_expr, UsageHistory.account_id, window_expr)
+                .order_by(bucket_col)
             )
         else:
             base_rows = (
