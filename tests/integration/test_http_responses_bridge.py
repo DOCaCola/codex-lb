@@ -22475,6 +22475,11 @@ async def test_v1_responses_http_bridge_stops_reinjecting_an_anchor_upstream_den
     it has already refused.
     """
     _install_bridge_settings(monkeypatch, enabled=True)
+    from app.modules.proxy import api as proxy_api_module
+
+    # The denial must land inside the startup probe to surface as a 502, even on
+    # a loaded host. The probe returns at the first item, so this costs nothing.
+    monkeypatch.setattr(proxy_api_module, "_HTTP_BRIDGE_STARTUP_ERROR_PROBE_SECONDS", 30.0)
     account_id = await _import_account(
         async_client,
         "acc_http_bridge_denied_anchor",

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import os
 import tempfile
 from pathlib import Path
@@ -207,6 +208,16 @@ async def app_instance(_reset_db_state, monkeypatch):
     await _reap_leaked_http_bridge_recovery_settlement_tasks(app)
 
 
+def pytest_collection_finish() -> None:
+    """Keep the collected suite out of every later garbage collection.
+
+    Each worker holds over a million objects once the suite is imported and
+    collected. They live until exit, yet every full collection rescanned them,
+    pausing the event loop long enough to trip tests' short timeouts."""
+    gc.collect()
+    gc.freeze()
+
+
 @pytest.fixture(autouse=True)
 def _disable_request_log_count_cache(monkeypatch):
     """Zero the request-log COUNT cache TTL so listing totals stay exact
@@ -243,6 +254,18 @@ def _clear_upstream_websocket_message_limits():
     upstream_websocket_message_limits.clear()
     yield
     upstream_websocket_message_limits.clear()
+
+
+@pytest.fixture(autouse=True)
+def _allow_slow_native_helper_start(monkeypatch):
+    """Give stand-in native helpers time to start on a loaded host.
+
+    Most are Python scripts, and interpreter startup alone can outlast the
+    production handshake timeout when parallel workers saturate the machine.
+    The handshake returns at the helper's first line, so this costs nothing."""
+    import app.core.clients.native_egress as native_egress_module
+
+    monkeypatch.setattr(native_egress_module, "_NATIVE_PROTOCOL_HANDSHAKE_TIMEOUT_SECONDS", 30.0)
 
 
 @pytest.fixture(autouse=True)

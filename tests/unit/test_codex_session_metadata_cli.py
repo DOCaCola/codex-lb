@@ -592,6 +592,7 @@ def test_unreadable_state_database_fails_without_partial_result(
 
 
 @pytest.mark.parametrize("writable", [True, False])
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux SQLite rollback locking required")
 def test_mounted_backup_retains_rows_before_targeted_repair(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writable: bool
 ) -> None:
@@ -1045,7 +1046,11 @@ def test_connect_sqlite_reads_wal_commit_before_first_page_read(tmp_path: Path) 
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT)")
         conn.execute("INSERT INTO threads VALUES ('s1', 'openai')")
-    assert not (tmp_path / "state_5.sqlite-wal").exists()
+        conn.commit()
+        assert conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone() == (0, 0, 0)
+    # Apple's SQLite leaves the emptied sidecars behind after the last close.
+    for suffix in ("-wal", "-shm"):
+        db_path.with_name(db_path.name + suffix).unlink(missing_ok=True)
 
     with contextlib.closing(codex_session_sqlite.connect_sqlite(db_path, read_only=True)) as reader:
         with contextlib.closing(sqlite3.connect(db_path)) as writer, writer:

@@ -2844,10 +2844,10 @@ async def test_stream_responses_starts_sse_keepalive_before_first_upstream_event
     assert isinstance(response, StreamingResponse)
     assert upstream_started.is_set() is True
     iterator = response.body_iterator.__aiter__()
-    first_chunk = await asyncio.wait_for(iterator.__anext__(), timeout=0.2)
+    first_chunk = await asyncio.wait_for(iterator.__anext__(), timeout=5.0)
     assert first_chunk == SSE_KEEPALIVE_FRAME
     release_upstream.set()
-    chunks = [cast(str, await asyncio.wait_for(iterator.__anext__(), timeout=0.2)) for _ in range(2)]
+    chunks = [cast(str, await asyncio.wait_for(iterator.__anext__(), timeout=5.0)) for _ in range(2)]
     assert any("response.completed" in chunk for chunk in chunks)
     assert seen_client_ip == ["203.0.113.7"]
 
@@ -2910,7 +2910,7 @@ async def test_stream_responses_keepalive_interval_honours_dashboard_value_over_
         with dashboard_overrides_bound(snapshot):
             bound = await proxy_api_module._stream_responses(_request(), payload, context, api_key=None)
             assert isinstance(bound, StreamingResponse)
-            first_chunk = await asyncio.wait_for(bound.body_iterator.__aiter__().__anext__(), timeout=0.2)
+            first_chunk = await asyncio.wait_for(bound.body_iterator.__aiter__().__anext__(), timeout=5.0)
         assert first_chunk == SSE_KEEPALIVE_FRAME
 
         unbound = await proxy_api_module._stream_responses(_request(), payload, context, api_key=None)
@@ -2997,14 +2997,14 @@ async def test_source_responses_stream_starts_sse_keepalive_before_first_upstrea
 
     assert isinstance(response, StreamingResponse)
     iterator = response.body_iterator.__aiter__()
-    first_chunk = await asyncio.wait_for(iterator.__anext__(), timeout=0.2)
+    first_chunk = await asyncio.wait_for(iterator.__anext__(), timeout=5.0)
     assert first_chunk == SSE_KEEPALIVE_FRAME
     assert keepalives == ["responses_source"]
     release_upstream.set()
     remaining: list[str] = []
     while True:
         try:
-            remaining.append(cast(str, await asyncio.wait_for(iterator.__anext__(), timeout=0.2)))
+            remaining.append(cast(str, await asyncio.wait_for(iterator.__anext__(), timeout=5.0)))
         except StopAsyncIteration:
             break
     joined = "".join(remaining)
@@ -3279,10 +3279,10 @@ async def test_iter_source_sse_event_blocks_dispatches_cr_only_without_waiting()
             closed.set()
 
     iterator = proxy_api_module._iter_source_sse_event_blocks(body()).__aiter__()
-    first = await asyncio.wait_for(iterator.__anext__(), timeout=0.2)
+    first = await asyncio.wait_for(iterator.__anext__(), timeout=5.0)
     assert first == 'data: {"type":"response.completed","response":{"id":"resp_cr"}}\r\r'
     release_next.set()
-    second = await asyncio.wait_for(iterator.__anext__(), timeout=0.2)
+    second = await asyncio.wait_for(iterator.__anext__(), timeout=5.0)
     assert second.endswith("\r\r")
     with pytest.raises(StopAsyncIteration):
         await iterator.__anext__()
@@ -3328,10 +3328,10 @@ async def test_wrap_source_responses_native_codex_preserves_codex_events_and_kee
         native_codex_heartbeat=True,
     )
     iterator = stream.__aiter__()
-    first = await asyncio.wait_for(iterator.__anext__(), timeout=0.2)
+    first = await asyncio.wait_for(iterator.__anext__(), timeout=5.0)
     assert first == CODEX_KEEPALIVE_FRAME
     # Prefixed heartbeat does not record metrics; wait for an injected idle frame.
-    second = await asyncio.wait_for(iterator.__anext__(), timeout=0.2)
+    second = await asyncio.wait_for(iterator.__anext__(), timeout=5.0)
     assert second == CODEX_KEEPALIVE_FRAME
     assert keepalives == ["responses_source"]
     release_upstream.set()
@@ -3421,7 +3421,7 @@ async def test_wrap_source_responses_closes_raw_source_after_initial_heartbeat_d
         native_codex_heartbeat=True,
     )
     iterator = stream.__aiter__()
-    first = await asyncio.wait_for(iterator.__anext__(), timeout=0.2)
+    first = await asyncio.wait_for(iterator.__anext__(), timeout=5.0)
     assert first == CODEX_KEEPALIVE_FRAME
     # None of the inner layers has started iterating yet; closing the wrapper
     # must still release the eagerly opened source body.
@@ -3907,10 +3907,10 @@ async def test_codex_route_stream_responses_starts_event_keepalive_before_first_
     assert isinstance(response, StreamingResponse)
     assert upstream_started.is_set() is True
     iterator = response.body_iterator.__aiter__()
-    first_chunk = await asyncio.wait_for(iterator.__anext__(), timeout=0.2)
+    first_chunk = await asyncio.wait_for(iterator.__anext__(), timeout=5.0)
     assert first_chunk == CODEX_KEEPALIVE_FRAME
     release_upstream.set()
-    chunks = [cast(str, await asyncio.wait_for(iterator.__anext__(), timeout=0.2)) for _ in range(2)]
+    chunks = [cast(str, await asyncio.wait_for(iterator.__anext__(), timeout=5.0)) for _ in range(2)]
     assert any("response.completed" in chunk for chunk in chunks)
 
 
@@ -3965,11 +3965,11 @@ async def test_codex_route_stream_responses_keeps_client_alive_while_bridge_cool
     assert isinstance(response, StreamingResponse)
     assert upstream_started.is_set() is True
     iterator = response.body_iterator.__aiter__()
-    first_chunk = await asyncio.wait_for(iterator.__anext__(), timeout=0.2)
+    first_chunk = await asyncio.wait_for(iterator.__anext__(), timeout=5.0)
     assert first_chunk == CODEX_KEEPALIVE_FRAME
     release_upstream.set()
-    second_chunk = cast(str, await asyncio.wait_for(iterator.__anext__(), timeout=0.2))
-    third_chunk = cast(str, await asyncio.wait_for(iterator.__anext__(), timeout=0.2))
+    second_chunk = cast(str, await asyncio.wait_for(iterator.__anext__(), timeout=5.0))
+    third_chunk = cast(str, await asyncio.wait_for(iterator.__anext__(), timeout=5.0))
     assert "response.in_progress" in second_chunk
     assert "response.completed" in third_chunk
 

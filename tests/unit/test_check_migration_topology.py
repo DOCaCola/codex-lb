@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import importlib.util
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -430,12 +432,30 @@ def test_parent_unknown_to_the_base_ref_does_not_report_a_fork(checker: ModuleTy
     assert report.errors == []
 
 
-def test_base_ref_revisions_reads_the_graph_out_of_git(checker: ModuleType) -> None:
-    """The git plumbing must reproduce the same edges as reading the working tree."""
+def test_base_ref_revisions_reads_the_graph_out_of_git(
+    checker: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The git plumbing must reproduce the same edges as reading the files.
+
+    The real revisions are committed to a scratch repository, so the comparison
+    does not depend on whether this checkout has an uncommitted migration.
+    """
+    versions = tmp_path / checker.VERSIONS_RELATIVE
+    shutil.copytree(VERSIONS_DIR, versions, ignore=shutil.ignore_patterns("__pycache__"))
+
+    def git(*args: str) -> None:
+        identity = ("-c", "user.name=fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false")
+        subprocess.run(("git", *identity, *args), cwd=tmp_path, check=True, capture_output=True)
+
+    git("init")
+    git("add", "--all")
+    git("commit", "--no-verify", "-m", "fixture revisions")
+    monkeypatch.setattr(checker, "ROOT", tmp_path)
+
     base_revisions = checker.base_ref_revisions("HEAD")
     assert base_revisions is not None
     from_git = {revision.revision: revision.down_revisions for revision in base_revisions}
-    from_disk = {revision.revision: revision.down_revisions for revision in checker.load_graph(VERSIONS_DIR)}
+    from_disk = {revision.revision: revision.down_revisions for revision in checker.load_graph(versions)}
     assert from_git == from_disk
     assert "__init__" not in from_git
 
