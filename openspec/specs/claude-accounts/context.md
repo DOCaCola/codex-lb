@@ -1012,6 +1012,19 @@ text appears once. Chat Completions still asks for `summarized` and is unchanged
 Not live-qualified: OAuth acceptance of the beta, which Claude Code and OpenCodex
 send over OAuth.
 
+Codex Desktop asks for `reasoning.summary: "detailed"`, which keeps `summarized`
+(OpenCodex #7728, #7881). Anthropic returns updates there too, as `thinking` blocks
+its documentation says cannot be told from reasoning. Their signature does state it:
+base64 protobuf field 2 (container), 1 (channel block), 8 (block kind), `thinking` or
+`narration` (CLIProxyAPI `claude_validation.go`). All 13,129 blocks from Opus 5.5,
+Opus 5.6 and Fable 5.2 in December 2026 sessions carried it, 2,189 as `narration`;
+position alone does not work, since reasoning often precedes a tool call as well.
+Since 2026-12-24 `narration` blocks become commentary under `summarized` too. The
+signature closes the block, so the text has already streamed as a summary delta; the
+done events and item then carry an empty summary, which Codex takes over. The field is
+undocumented: if it disappears, updates show as reasoning again and
+`claude_thinking_kind_unknown` is logged.
+
 ### Previous-model compaction recovery (2026-10-28)
 
 Codex may compact with the previous model before switching to a model with a

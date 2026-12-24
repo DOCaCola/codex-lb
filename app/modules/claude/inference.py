@@ -177,6 +177,7 @@ async def prepare_responses(
             search_enabled=projection.search_enabled,
             deferred_searches=projection.deferred_searches,
             show_summary=show_summary,
+            present_updates=not chat_reasoning,
             thinking_display=display,
             reasoning_summary=summary,
         ),

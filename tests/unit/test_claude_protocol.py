@@ -16,7 +16,7 @@ from app.modules.claude.opaque import ClaudeOpaqueState, OpaqueScope
 from app.modules.claude.protocol import project_responses
 from app.modules.claude.responses import ResponsesProjection
 from app.modules.claude.tool_names import ClaudeToolNames, ToolIdentity
-from tests.claude_json_helpers import array, at
+from tests.claude_json_helpers import array, at, claude_signature
 
 pytestmark = pytest.mark.unit
 
@@ -1918,7 +1918,7 @@ def test_progress_update_is_delivered_as_commentary_after_its_signed_carrier(cap
     assert plain.presented is False
     terminal = events[-1]["response"]
     assert [item["id"] for item in terminal["output"]] == [item["id"] for _, item in done]
-    assert "progress_updates=1 display=updates summary=auto" in caplog.text
+    assert "progress_updates=1 thinking_kinds=unknown:2 display=updates summary=auto" in caplog.text
 
 
 def test_progress_update_copy_reaches_the_non_streaming_response():
@@ -1968,6 +1968,86 @@ def test_stream_failing_inside_a_progress_update_delivers_no_copy():
     )
     events += adapter.consume({"type": "error", "error": {"type": "overloaded_error"}})
     assert not any(event["type"] in ("response.output_item.done", "response.output_text.delta") for event in events)
+
+
+NARRATION = {**UPDATE, "signature": claude_signature("narration")}
+THOUGHT = {"type": "thinking", "thinking": "The config decides it.", "signature": claude_signature("thinking")}
+
+
+def _summarized_adapter(**options):
+    projected = project(request(tools=[LOOKUP_TOOL]), max_output_tokens=8192)
+    options = {"show_summary": True, "thinking_display": "summarized", "reasoning_summary": "detailed", **options}
+    adapter = ResponsesProjection(scope(), projected.tools, codec(), **options)
+    return adapter
+
+
+def test_summarized_progress_update_leaves_the_reasoning_item_for_commentary(caplog):
+    adapter = _summarized_adapter()
+    adapter.consume({"type": "message_start", "message": {"id": "m", "usage": {}}})
+    thought = _stream_thinking(adapter, 0, THOUGHT)
+    events = _stream_thinking(adapter, 1, NARRATION)
+    assert thought[-1]["item"]["summary"] == [{"type": "summary_text", "text": THOUGHT["thinking"]}]
+    # The text streams as a summary until the signature identifies it; the done events then clear it.
+    assert [event["type"] for event in events] == [
+        "response.output_item.added",
+        "response.reasoning_summary_part.added",
+        "response.reasoning_summary_text.delta",
+        "response.reasoning_summary_text.done",
+        "response.reasoning_summary_part.done",
+        "response.output_item.done",
+        "response.output_item.added",
+        "response.content_part.added",
+        "response.output_text.delta",
+        "response.output_text.done",
+        "response.content_part.done",
+        "response.output_item.done",
+    ]
+    assert (events[3]["text"], events[4]["part"]["text"]) == ("", "")
+    carrier, copy = events[5]["item"], events[-1]["item"]
+    assert carrier["summary"] == []
+    assert (copy["phase"], copy["content"][0]["text"]) == ("commentary", UPDATE["thinking"])
+    states = [
+        adapter.opaque.authenticate(item["encrypted_content"], client_scope="key-a")
+        for item in (thought[-1]["item"], carrier)
+    ]
+    assert [(state.block, state.presented) for state in states] == [(THOUGHT, False), (NARRATION, True)]
+    adapter.consume({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {}})
+    with caplog.at_level(logging.INFO):
+        adapter.consume({"type": "message_stop"})
+    assert "progress_updates=1 thinking_kinds=narration:1,thinking:1 display=summarized" in caplog.text
+    assert "claude_thinking_kind_unknown" not in caplog.text
+
+
+def test_summarized_progress_update_reaches_the_non_streaming_response():
+    message = {"id": "m", "content": [THOUGHT, NARRATION], "stop_reason": "end_turn", "usage": {}}
+    output = _summarized_adapter().complete(message)["output"]
+    assert [(item["type"], item.get("phase"), bool(item.get("summary"))) for item in output] == [
+        ("reasoning", None, True),
+        ("reasoning", None, False),
+        ("message", "commentary", False),
+    ]
+
+
+def test_progress_update_stays_reasoning_text_when_updates_are_not_presented():
+    adapter = _summarized_adapter(present_updates=False)
+    adapter.consume({"type": "message_start", "message": {"id": "m", "usage": {}}})
+    item = _stream_thinking(adapter, 0, NARRATION)[-1]["item"]
+    assert item["summary"] == [{"type": "summary_text", "text": UPDATE["thinking"]}]
+    assert adapter.opaque.authenticate(item["encrypted_content"], client_scope="key-a").presented is False
+
+
+def test_unreadable_thinking_kind_stays_reasoning_and_is_reported(caplog):
+    adapter = _summarized_adapter()
+    adapter.scope = OpaqueScope("source-a", "anthropic/claude-opus-5-5", "key-a")
+    adapter.consume({"type": "message_start", "message": {"id": "m", "usage": {}}})
+    item = _stream_thinking(adapter, 0, UPDATE)[-1]["item"]
+    assert item["summary"] == [{"type": "summary_text", "text": UPDATE["thinking"]}]
+    adapter.consume({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {}})
+    with caplog.at_level(logging.INFO):
+        adapter.consume({"type": "message_stop"})
+    [warning] = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert "claude_thinking_kind_unknown" in warning and "blocks=1 of=1" in warning
+    assert UPDATE["thinking"] not in caplog.text
 
 
 def test_presented_update_replays_its_signed_block_before_the_tool_call():

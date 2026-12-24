@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.claude_json_helpers import claude_signature
 from tests.integration import test_claude_routing as routing_fixtures
 from tests.integration.model_source_helpers import _create_model_source, _enable_api_key_auth
 from tests.integration.test_claude_inference import install_upstream
@@ -189,7 +190,10 @@ async def test_claude_chat_tool_followup_reconstructs_portable_history(async_cli
     assert "Sunny" in json.dumps(sent)
 
 
-async def test_claude_chat_reasoning_is_visible_without_replaying_a_signature(async_client, pool, monkeypatch):
+@pytest.mark.parametrize("signature", ["signed-by-claude", claude_signature("narration")], ids=["reasoning", "update"])
+async def test_claude_chat_reasoning_is_visible_without_replaying_a_signature(
+    async_client, pool, monkeypatch, signature
+):
     from sqlalchemy import select
 
     from app.db.models import RequestLog
@@ -198,7 +202,7 @@ async def test_claude_chat_reasoning_is_visible_without_replaying_a_signature(as
     install_upstream(
         monkeypatch,
         content=[
-            {"type": "thinking", "thinking": "Check the premise", "signature": "signed-by-claude"},
+            {"type": "thinking", "thinking": "Check the premise", "signature": signature},
             {"type": "text", "text": "Answer"},
         ],
     )
@@ -214,7 +218,7 @@ async def test_claude_chat_reasoning_is_visible_without_replaying_a_signature(as
     message = response.json()["choices"][0]["message"]
     assert message["reasoning_content"] == "Check the premise"
     assert message["content"] == "Answer"
-    assert "signed-by-claude" not in response.text
+    assert signature not in response.text
     async with SessionLocal() as session:
         row = (await session.scalars(select(RequestLog).where(RequestLog.model == MODEL))).one()
         assert row.reasoning_effort == "medium"

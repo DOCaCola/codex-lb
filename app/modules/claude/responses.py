@@ -17,10 +17,12 @@ from pydantic import BaseModel, Field, model_validator
 from app.core.openai.memory_citation import MemoryCitationEscaper, escape_memory_citation_mentions
 from app.core.types import JsonValue
 from app.core.utils.request_id import get_request_id
+from app.modules.claude.capabilities import uses_progress_display
 from app.modules.claude.code_mode import CODE_MODE_EXEC, code_mode_helper, custom_tool_input
 from app.modules.claude.credentials import ClaudeError
 from app.modules.claude.opaque import ClaudeOpaqueState, OpaqueScope
 from app.modules.claude.search import url_citations
+from app.modules.claude.signature import ThinkingKind, thinking_kind
 from app.modules.claude.tool_names import ClaudeToolNames, ToolIdentity
 from app.modules.claude.tool_schema import MAX_TOOL_ARGUMENT_BYTES
 
@@ -158,6 +160,9 @@ class ResponsesProjection:
     search_enabled: bool = False
     # Readable thinking streams as the reasoning item's summary.
     show_summary: bool = False
+    # Progress updates are delivered as commentary. Chat Completions has no commentary phase, so there
+    # they stay in the reasoning text.
+    present_updates: bool = True
     # The thinking display sent upstream and the reasoning summary the client requested.
     thinking_display: JsonValue = None
     reasoning_summary: JsonValue = None
@@ -174,6 +179,8 @@ class ResponsesProjection:
     slots: dict[int, int] = field(default_factory=dict)
     shift: int = 0
     progress_update_count: int = 0
+    # What each completed thinking block's signature says it is, by content index.
+    thinking_kinds: dict[int, ThinkingKind | None] = field(default_factory=dict)
     partial_json: dict[int, str] = field(default_factory=dict)
     partial_json_bytes: dict[int, int] = field(default_factory=dict)
     # The client tool behind each tool_use block, by content index.
@@ -300,12 +307,16 @@ class ResponsesProjection:
             return result_item
         if kind in ("thinking", "redacted_thinking"):
             result: dict[str, JsonValue] = {"id": item_id, "type": "reasoning", "summary": []}
-            if final and self.show_summary and kind == "thinking" and isinstance(block.get("thinking"), str):
-                result["summary"] = [{"type": "summary_text", "text": block["thinking"]}]
             if final:
-                result["encrypted_content"] = self.opaque.encode(
-                    self.scope, block, presented=self._progress_update(block) is not None
-                )
+                presented = self._progress_update(index, block) is not None
+                if (
+                    self.show_summary
+                    and not presented
+                    and kind == "thinking"
+                    and isinstance(block.get("thinking"), str)
+                ):
+                    result["summary"] = [{"type": "summary_text", "text": block["thinking"]}]
+                result["encrypted_content"] = self.opaque.encode(self.scope, block, presented=presented)
             return result
         if kind == "tool_use":
             name = block.get("name")
@@ -378,14 +389,17 @@ class ResponsesProjection:
             return result
         raise ClaudeError("Claude returned an unsupported content block")
 
-    @property
-    def progress_updates(self) -> bool:
-        """Under ``display: "updates"`` thinking text is a progress update for the user."""
-        return self.thinking_display == "updates"
+    def _progress_update(self, index: int, block: dict[str, JsonValue]) -> str | None:
+        """The readable text of a completed progress update.
 
-    def _progress_update(self, block: dict[str, JsonValue]) -> str | None:
-        """The readable text of a progress update; under ``updates`` only those blocks carry text."""
-        text = block.get("thinking") if self.progress_updates and block.get("type") == "thinking" else None
+        Under ``display: "updates"`` only those blocks carry text; under ``summarized`` reasoning does
+        too, and the block's signature tells them apart.
+        """
+        if not self.present_updates or block.get("type") != "thinking":
+            return None
+        if self.thinking_display != "updates" and self.thinking_kinds[index] != "narration":
+            return None
+        text = block.get("thinking")
         return text if isinstance(text, str) and text else None
 
     def _present_update(self, index: int, slot: int, text: str) -> list[dict[str, JsonValue]]:
@@ -721,6 +735,8 @@ class ResponsesProjection:
                     part=deepcopy(part),
                 ),
             ]
+        if block.get("type") == "thinking":
+            self.thinking_kinds[index] = thinking_kind(str(block.get("signature", "")))
         item = self._item(index, self.blocks.pop(index), final=True)
         slot = self.slots[index]
         self.outputs[slot] = item
@@ -784,9 +800,12 @@ class ResponsesProjection:
                     ),
                 ]
             )
-        summary = item.get("summary") if item["type"] == "reasoning" else None
-        if isinstance(summary, list) and summary:
-            part = summary[0]
+        if block.get("type") == "thinking" and self.show_summary:
+            # A progress update streamed here before its signature identified it. The done events carry
+            # the part's authoritative text, which is empty then: the commentary copy shows the update.
+            summary = item["summary"]
+            assert isinstance(summary, list)
+            part = summary[0] if summary else {"type": "summary_text", "text": ""}
             assert isinstance(part, dict)
             events.extend(
                 [
@@ -809,7 +828,7 @@ class ResponsesProjection:
         if item["type"] in _EXECUTABLE_ITEMS and self.held is None:
             self.held = []
         events.append(self.event("response.output_item.done", output_index=slot, item=deepcopy(item)))
-        update = self._progress_update(block)
+        update = self._progress_update(index, block)
         if update is not None:
             events.extend(self._present_update(index, slot, update))
         return events
@@ -860,10 +879,20 @@ class ResponsesProjection:
         )
         # The terminal events go out now, releasing held calls unless the turn was refused.
         self._mark_released([] if refused else held)
+        thinking_kinds = Counter(kind or "unknown" for kind in self.thinking_kinds.values())
+        if thinking_kinds["unknown"] and uses_progress_display(self.scope.model):
+            logger.warning(
+                "claude_thinking_kind_unknown request_id=%s response_id=%s model=%s blocks=%d of=%d",
+                get_request_id(),
+                self.response_id,
+                self.scope.model,
+                thinking_kinds["unknown"],
+                thinking_kinds.total(),
+            )
         logger.info(
             "claude_message_stop request_id=%s response_id=%s model=%s stop_reason=%s status=%s "
             "blocks=%s output_tokens=%d open=%s pending_search=%d deferred_search=%d refusal_category=%s "
-            "withheld=%d delivered_output=%s progress_updates=%d display=%s summary=%s "
+            "withheld=%d delivered_output=%s progress_updates=%d thinking_kinds=%s display=%s summary=%s "
             "first_reasoning_ms=%s first_visible_ms=%s longest_gap_ms=%d",
             get_request_id(),
             self.response_id,
@@ -879,6 +908,7 @@ class ResponsesProjection:
             len(withheld),
             self.delivered_output,
             self.progress_update_count,
+            ",".join(f"{kind}:{count}" for kind, count in sorted(thinking_kinds.items())) or "none",
             self.thinking_display,
             self.reasoning_summary,
             self._elapsed_ms(self.first_reasoning_at),
