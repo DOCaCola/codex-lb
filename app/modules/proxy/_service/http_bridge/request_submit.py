@@ -2163,6 +2163,9 @@ class _HTTPBridgeRequestSubmitMixin:
                     _http_bridge_retry_circuit_suppression_message(block_reason, retry_after_seconds),
                 ),
                 retry_after_seconds=retry_after_seconds,
+                # Refused above the enqueue and the send: native clients get the
+                # 503 itself, not an upstream transport failure.
+                local_pre_dispatch_refusal=True,
             )
             if _http_bridge_cooldown_suppression_is_replay_safe(request_state):
                 setattr(cooldown_error, _HTTP_BRIDGE_PRE_SUBMIT_FAILURE_ATTR, True)
