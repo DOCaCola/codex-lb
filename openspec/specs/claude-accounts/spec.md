@@ -1769,16 +1769,21 @@ display SHALL be sent unchanged. Other models, disabled thinking and native Mess
 from this rule. Any Claude request whose body carries `display: "updates"` SHALL negotiate
 `thinking-display-updates-2026-08-18`.
 
-Under `updates`, a completed signed `thinking` block with non-empty text SHALL be delivered as a reasoning item with an
-empty summary whose authenticated opaque state holds the unchanged block marked as presented, followed by a separate
+A completed signed `thinking` block with non-empty text is a progress update when the projected display is `updates`, or
+when its signature states the block kind `narration`. It SHALL be delivered as a reasoning item with an empty summary whose authenticated opaque state holds the unchanged block marked as presented, followed by a separate
 done assistant message with phase `commentary` whose text equals the block's text. Neither the commentary message nor
 the reasoning item's done event SHALL be emitted before the block completes. The message MUST NOT join another message.
+
+A signature whose block kind is missing, unreadable or unknown SHALL leave the block a reasoning item, unless the display
+is `updates`, and MUST NOT fail the response. For models that write progress updates, a response with such a block SHALL
+log one warning with the number of affected blocks, never their content or signature. Chat Completions SHALL keep
+progress updates in its reasoning text and mark no block as presented.
 
 Replay SHALL restore a presented block in its original position and consume the immediately following assistant
 message with phase `commentary` or no phase whose text equals the block's text exactly, with or without a message ID.
 Any other following item SHALL be replayed as sent. Readable projections SHALL NOT convert a presented block whose copy
 is present, so the update text appears once. The translated stop diagnostic SHALL log the number of progress updates
-delivered, never their content.
+delivered and of thinking blocks per stated kind, never their content.
 
 #### Scenario: Steering answered in a progress update
 - **WHEN** Opus 5.5 answers a mid-turn user message with a progress update before its next tool call
@@ -1812,6 +1817,19 @@ delivered, never their content.
 #### Scenario: Compaction across accounts
 - **WHEN** compaction projects history with a presented Sonnet 5.5 update produced on another account as readable text
 - **THEN** the update text appears once, carried by its commentary copy
+
+#### Scenario: Progress update under a detailed summary
+- **WHEN** a request for Opus 5.5 with `reasoning.summary: "detailed"` returns a `thinking` block and a `narration` block
+- **THEN** the first is delivered as a reasoning item with its text as the summary
+- **AND** the second is delivered as a reasoning item with an empty summary followed by a commentary message
+
+#### Scenario: Signature without a readable kind
+- **WHEN** a summarized `thinking` block carries a signature whose block kind cannot be read
+- **THEN** its text is delivered as the reasoning item's summary and a warning is logged
+
+#### Scenario: Progress update on Chat Completions
+- **WHEN** a Chat Completions request returns a `narration` block
+- **THEN** its text is returned as `reasoning_content` and not as message content
 
 ### Requirement: Translated Claude requests carry no blank text
 
@@ -1936,7 +1954,9 @@ When a summary other than `none` is requested, the caller did not choose `omitte
 `updates`, each signed `thinking` block SHALL stream as a reasoning item whose summary carries the block's readable
 text: `response.reasoning_summary_part.added` when the block opens, `response.reasoning_summary_text.delta` per text
 delta, then `response.reasoning_summary_text.done` and `response.reasoning_summary_part.done` before the item's done
-event. The authenticated opaque state SHALL be unchanged. Chat Completions reasoning SHALL keep its existing visibility.
+event. A block delivered as a progress update streams the same way until its signature arrives; its
+`reasoning_summary_text.done` and `reasoning_summary_part.done` events SHALL then carry empty text, matching the empty
+summary of its done item. The authenticated opaque state SHALL be unchanged. Chat Completions reasoning SHALL keep its existing visibility.
 
 #### Scenario: Detailed summary on Opus 5.5
 - **WHEN** a Responses request for Opus 5.5 carries `reasoning.summary: "detailed"`
