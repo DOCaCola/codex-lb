@@ -96,6 +96,7 @@ from app.modules.proxy._service.compact import (
 )
 from app.modules.proxy._service.http_bridge.accepted_replay import (
     _websocket_accepted_output_free_retry_error_code,
+    _websocket_accepted_replay_refusal_reason,
 )
 from app.modules.proxy._service.http_bridge.helpers import (
     _active_http_bridge_instance_ring as _active_http_bridge_instance_ring,
@@ -1675,6 +1676,56 @@ def _websocket_transparent_replay_error_code(error_code: str, error_message: str
     return None
 
 
+def _websocket_replay_refusal_reason(request_state: _WebSocketRequestState) -> str:
+    """Name why ``_websocket_request_can_replay_before_visible_output`` refused the socket's only request."""
+    if request_state.response_id is not None and not request_state.awaiting_response_created:
+        accepted_reason = _websocket_accepted_replay_refusal_reason(request_state, has_other_pending_requests=False)
+        if accepted_reason is not None:
+            return accepted_reason
+    if request_state.last_downstream_sequence_number is not None:
+        return "sequenced_downstream_frame"
+    if not request_state.request_text:
+        return "no_request_body"
+    if request_state.response_create_sent_at is None:
+        return "not_sent"
+    if request_state.replay_count != 0:
+        return "replay_consumed"
+    if (
+        request_state.response_event_count > 0
+        or request_state.downstream_visible
+        or request_state.upstream_model_output_seen
+    ):
+        return "output_started"
+    return "anchored_without_fresh_body"
+
+
+def _log_websocket_replay_refused(
+    request_states: Iterable[_WebSocketRequestState],
+    *,
+    reasons: Sequence[str],
+    trigger: str,
+    close_code: int | None,
+    now: float,
+) -> None:
+    """Record why requests lost with their upstream transport were not re-sent."""
+    for request_state in request_states:
+        _facade().logger.info(
+            "Websocket replay refused request_id=%s trigger=%s close_code=%s reasons=%s operation=%s "
+            "elapsed_ms=%d created_ms=%s first_token_ms=%s events=%d output_seen=%s held_frames=%d",
+            request_state.request_log_id or request_state.request_id,
+            trigger,
+            close_code,
+            ",".join(reasons),
+            request_state.request_operation,
+            int((now - request_state.started_at) * 1000),
+            request_state.latency_response_created_ms,
+            request_state.latency_first_token_ms,
+            request_state.response_event_count,
+            request_state.upstream_model_output_seen,
+            len(request_state.held_prelude_texts),
+        )
+
+
 async def _pop_replayable_precreated_websocket_request_state(
     pending_requests: deque[_WebSocketRequestState],
     *,
@@ -1693,8 +1744,8 @@ async def _pop_replayable_precreated_websocket_request_state(
             return None
         request_state = pending_requests[0]
         if not _websocket_request_can_replay_before_visible_output(request_state):
-            if replay_refusal_reasons is not None and request_state.last_downstream_sequence_number is not None:
-                replay_refusal_reasons.append("sequenced_downstream_frame")
+            if replay_refusal_reasons is not None:
+                replay_refusal_reasons.append(_websocket_replay_refusal_reason(request_state))
             return None
         pending_requests.popleft()
     if _prepare_websocket_request_state_for_visible_output_replay(request_state) is None:

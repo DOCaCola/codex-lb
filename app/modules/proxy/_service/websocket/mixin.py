@@ -380,6 +380,7 @@ from app.modules.proxy._service.support import (
     _account_capacity_wait_payload,
     _clear_websocket_precreated_replay_fallback,
     _clear_websocket_request_error_overrides,
+    _commit_websocket_held_prelude,
     _DownstreamWebSocketActivity,
     _earliest_websocket_prelude_hold_deadline,
     _finalize_ttft_reasoning_deltas,
@@ -400,6 +401,7 @@ from app.modules.proxy._service.support import (
     _trim_replayed_completed_output_prefix,
     _wait_for_websocket_continuity_gap,
     _websocket_full_replay_should_wait_for_continuity,
+    _websocket_is_empty_output_opener,
     _websocket_prelude_hold_accepts,
     _websocket_unacknowledged_dispatch,
     _WebSocketConnectFailureEmitted,
@@ -465,6 +467,7 @@ from app.modules.proxy._service.websocket.helpers import (
     _is_websocket_interrupted_terminal,
     _is_websocket_response_create,
     _is_websocket_stale_previous_response,
+    _log_websocket_replay_refused,
     _match_websocket_request_state_for_anonymous_event,
     _matching_websocket_request_states_for_missing_tool_output_error,
     _matching_websocket_request_states_for_previous_response_error,
@@ -1280,7 +1283,7 @@ async def _process_and_forward_upstream_websocket_text(
     if forwards_current_frame and downstream_request_state is not None and downstream_request_state.held_prelude_texts:
         # The turn continues downstream (output, a surfaced terminal, or a frame
         # past the hold deadline): its held prelude goes out unchanged first.
-        prelude_commits.append((downstream_request_state, *_take_websocket_held_prelude(downstream_request_state)))
+        prelude_commits.append((downstream_request_state, *_commit_websocket_held_prelude(downstream_request_state)))
     outgoing_texts = [held_text for _state, held_texts, _sequence in prelude_commits for held_text in held_texts]
     if downstream_texts is not None:
         outgoing_texts.extend(downstream_texts)
@@ -1478,6 +1481,7 @@ async def _process_upstream_websocket_transport_end(
     # terminal: replay here could duplicate work, billing, or tool side effects.
     account_neutral = is_account_neutral_websocket_error_code(message_error_code)
     if account_neutral or payload_too_large_close:
+        replay_refusal_reasons.append("message_too_big_close" if payload_too_large_close else "account_neutral_close")
         if any(state.last_downstream_sequence_number is not None for state in reader_owned):
             replay_refusal_reasons.append("sequenced_downstream_frame")
     elif not payload_too_large_close:
@@ -1512,6 +1516,13 @@ async def _process_upstream_websocket_transport_end(
         return True
 
     sequenced_downstream_replay_refused = "sequenced_downstream_frame" in replay_refusal_reasons
+    _log_websocket_replay_refused(
+        reader_owned,
+        reasons=replay_refusal_reasons,
+        trigger="upstream_close",
+        close_code=message.close_code,
+        now=clock_for(proxy).monotonic(),
+    )
     _attribute_upstream_websocket_failure(reader_owned, message)
     await proxy._fail_pending_websocket_requests(
         account=account,
@@ -3784,6 +3795,14 @@ class _WebSocketMixin:
                         account = None
                         continue
                     sequenced_downstream_replay_refused = "sequenced_downstream_frame" in replay_refusal_reasons
+                    async with pending_lock:
+                        _log_websocket_replay_refused(
+                            pending_requests,
+                            reasons=replay_refusal_reasons,
+                            trigger="send_failure",
+                            close_code=None,
+                            now=clock_for(proxy).monotonic(),
+                        )
                     await proxy._fail_pending_websocket_requests(
                         account=account,
                         account_id_value=account.id if account else None,
@@ -6944,7 +6963,7 @@ class _WebSocketMixin:
                     upstream_control.downstream_request_state = request_state
                     # Another active request rules out replaying a held one.
                     upstream_control.prelude_commits.extend(
-                        (pending_request, *_take_websocket_held_prelude(pending_request))
+                        (pending_request, *_commit_websocket_held_prelude(pending_request))
                         for pending_request in pending_requests
                         if pending_request is not request_state and pending_request.held_prelude_texts
                     )
@@ -7020,7 +7039,15 @@ class _WebSocketMixin:
                     _record_completed_output_item_done(request_state, payload)
                 if event_type in _facade()._TEXT_DELTA_EVENT_TYPES:
                     request_state.downstream_visible = True
-                if event_type in _MODEL_OUTPUT_EVENT_TYPES:
+                output_opener = _websocket_is_empty_output_opener(event_type, payload)
+                holds_frame = _websocket_prelude_hold_accepts(
+                    request_state,
+                    event_type,
+                    output_opener=output_opener,
+                    sole_pending_request=len(pending_requests) == 1,
+                    now=clock.monotonic(),
+                )
+                if event_type in _MODEL_OUTPUT_EVENT_TYPES and not (output_opener and holds_frame):
                     # Parity with the bridge relay: the first model-output
                     # event ends the accepted output-free window, so a later
                     # capacity terminal or transport close is never replayed
@@ -7043,17 +7070,13 @@ class _WebSocketMixin:
                     if sequence_number is not None:
                         upstream_control.downstream_sequence_request_state = request_state
                         upstream_control.downstream_sequence_number = sequence_number
-                if not upstream_control.suppress_downstream_event and _websocket_prelude_hold_accepts(
-                    request_state,
-                    event_type,
-                    sole_pending_request=len(pending_requests) == 1,
-                    now=clock.monotonic(),
-                ):
+                if holds_frame and not upstream_control.suppress_downstream_event:
                     # Not sent yet: an output-free failure of this accepted
                     # turn can still be replayed within one lifecycle.
                     _hold_websocket_prelude_text(
                         request_state,
                         text,
+                        output_opener=output_opener,
                         sequence_number=parsed_frame.sequence_number,
                         now=clock.monotonic(),
                     )
@@ -7973,7 +7996,7 @@ class _WebSocketMixin:
         now = clock_for(proxy).monotonic()
         async with pending_lock:
             expired = [
-                (request_state, *_take_websocket_held_prelude(request_state))
+                (request_state, *_commit_websocket_held_prelude(request_state))
                 for request_state in pending_requests
                 if request_state.held_prelude_deadline is not None and request_state.held_prelude_deadline <= now
             ]

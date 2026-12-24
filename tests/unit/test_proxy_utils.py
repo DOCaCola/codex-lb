@@ -62917,6 +62917,7 @@ def _held_prelude_request_state(**overrides: Any) -> proxy_service._WebSocketReq
     proxy_support._hold_websocket_prelude_text(
         request_state,
         '{"type":"response.created","sequence_number":0}',
+        output_opener=False,
         sequence_number=0,
         now=100.0,
     )
@@ -63005,6 +63006,7 @@ def test_websocket_prelude_hold_opens_only_for_a_replayable_sole_request(
         proxy_support._websocket_prelude_hold_accepts(
             request_state,
             event_type,
+            output_opener=False,
             sole_pending_request=sole_pending_request,
             now=100.0,
         )
@@ -63030,11 +63032,49 @@ def test_websocket_prelude_hold_keeps_lifecycle_frames_until_its_deadline(event_
         proxy_support._websocket_prelude_hold_accepts(
             request_state,
             event_type,
+            output_opener=False,
             sole_pending_request=True,
             now=now,
         )
         is expected
     )
+
+
+@pytest.mark.parametrize(
+    ("event_type", "item", "expected"),
+    [
+        ("response.output_item.added", {"type": "reasoning", "summary": [], "encrypted_content": "gAAAA"}, True),
+        ("response.output_item.added", {"type": "compaction"}, True),
+        ("response.output_item.added", {"type": "compaction_summary"}, True),
+        ("response.output_item.added", {"type": "reasoning", "summary": [{"type": "summary_text"}]}, False),
+        ("response.output_item.added", {"type": "message", "content": []}, False),
+        ("response.output_item.added", {"type": "function_call", "name": "shell"}, False),
+        ("response.output_item.done", {"type": "reasoning", "summary": []}, False),
+    ],
+)
+def test_websocket_empty_output_opener_is_an_opened_reasoning_or_compaction_item(
+    event_type: str, item: dict[str, Any], expected: bool
+):
+    assert proxy_support._websocket_is_empty_output_opener(event_type, {"type": event_type, "item": item}) is expected
+
+
+def test_committing_a_held_output_opener_counts_it_as_output():
+    request_state = _held_prelude_request_state()
+    proxy_support._hold_websocket_prelude_text(
+        request_state,
+        '{"type":"response.output_item.added"}',
+        output_opener=True,
+        sequence_number=None,
+        now=101.0,
+    )
+    request_state.response_event_count = 3
+    assert proxy_support._websocket_request_is_accepted_lifecycle_only(request_state) is True
+
+    held_texts, _sequence_number = proxy_support._commit_websocket_held_prelude(request_state)
+
+    assert len(held_texts) == 2
+    assert request_state.held_output_openers == 0
+    assert proxy_support._websocket_request_is_accepted_lifecycle_only(request_state) is False
 
 
 @pytest.mark.parametrize("event_type", ["response.queued", "response.metadata"])
@@ -63091,6 +63131,7 @@ async def test_commit_expired_websocket_prelude_holds_sends_only_expired_holds_a
     proxy_support._hold_websocket_prelude_text(
         expired,
         '{"type":"response.in_progress","sequence_number":1}',
+        output_opener=False,
         sequence_number=1,
         now=101.0,
     )
@@ -63098,6 +63139,7 @@ async def test_commit_expired_websocket_prelude_holds_sends_only_expired_holds_a
     proxy_support._hold_websocket_prelude_text(
         open_hold,
         '{"type":"response.created","sequence_number":0}',
+        output_opener=False,
         sequence_number=0,
         now=105.0,
     )

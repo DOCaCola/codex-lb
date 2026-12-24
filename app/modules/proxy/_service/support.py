@@ -1605,6 +1605,9 @@ class _WebSocketRequestState:
     held_prelude_texts: list[str] = field(default_factory=list)
     held_prelude_sequence_number: int | None = None
     held_prelude_deadline: float | None = None
+    # Empty reasoning/compaction openers among the held frames. The client has
+    # not read them, so they are not output until the hold is committed.
+    held_output_openers: int = 0
     # Confirmed pre-dispatch account-route failures must not mutate account
     # health while this request's API-key reservation is still live. The
     # account objects are keyed by id so repeated connect attempts cannot
@@ -2317,6 +2320,23 @@ def _websocket_is_reasoning_output_item_event(event_type: str | None, payload: M
     return isinstance(item, Mapping) and item.get("type") == "reasoning"
 
 
+def _websocket_is_empty_output_opener(event_type: str | None, payload: Mapping[str, JsonValue] | None) -> bool:
+    """Return whether a frame only announces a reasoning or compaction item.
+
+    Upstream opens these items before it has produced anything readable. The
+    opaque ``encrypted_content`` an opener may carry is not output either.
+    """
+    if event_type != "response.output_item.added" or payload is None:
+        return False
+    item = payload.get("item")
+    return (
+        isinstance(item, Mapping)
+        and item.get("type") in ("reasoning", "compaction", "compaction_summary")
+        and not item.get("summary")
+        and not item.get("content")
+    )
+
+
 def _websocket_should_defer_reasoning_prelude(
     request_state: _WebSocketRequestState | None,
     event_type: str | None,
@@ -2480,7 +2500,8 @@ def _websocket_request_is_accepted_lifecycle_only(request_state: _WebSocketReque
     even when upstream skips ``response.in_progress``. A buffered reasoning
     prelude or a pending tool call disqualifies the request. Such a turn has
     no client-observable or conversational side effect, which is what makes
-    its single-lifecycle replay safe.
+    its single-lifecycle replay safe. An empty output opener the direct
+    websocket still holds is not output: the client has not read it.
 
     This predicate describes the upstream lifecycle only. Downstream sequence
     exposure (``last_downstream_sequence_number``) is judged by the callers:
@@ -2491,7 +2512,7 @@ def _websocket_request_is_accepted_lifecycle_only(request_state: _WebSocketReque
     """
     if request_state.response_id is None or request_state.awaiting_response_created:
         return False
-    if not 1 <= request_state.response_event_count <= 2:
+    if not 1 <= request_state.response_event_count - request_state.held_output_openers <= 2:
         return False
     if request_state.downstream_visible or request_state.upstream_model_output_seen:
         return False
@@ -2516,20 +2537,22 @@ def _websocket_prelude_hold_accepts(
     request_state: _WebSocketRequestState,
     event_type: str | None,
     *,
+    output_opener: bool,
     sole_pending_request: bool,
     now: float,
 ) -> bool:
-    """Return whether a direct WebSocket lifecycle frame is held instead of forwarded.
+    """Return whether a direct WebSocket pre-output frame is held instead of forwarded.
 
     The hold opens at ``response.created`` of a model-generating request that an
     output-free failure could still replay -- the socket's only pending request,
     with its replay budget and a re-sendable body -- and keeps the later
-    lifecycle and metadata frames until its deadline. Holding them keeps the client's
-    sequence watermark unset, so the accepted output-free replay stays
-    available on the direct WebSocket surface ("Direct WebSocket replay never
-    mixes numeric response sequences" only governs frames actually sent).
+    lifecycle and metadata frames and empty output openers until its deadline.
+    Holding them keeps the client's sequence watermark unset, so the accepted
+    output-free replay stays available on the direct WebSocket surface ("Direct
+    WebSocket replay never mixes numeric response sequences" only governs
+    frames actually sent).
     """
-    if event_type not in _WEBSOCKET_PRELUDE_EVENT_TYPES:
+    if not output_opener and event_type not in _WEBSOCKET_PRELUDE_EVENT_TYPES:
         return False
     hold_deadline = request_state.held_prelude_deadline
     if hold_deadline is not None:
@@ -2550,12 +2573,15 @@ def _hold_websocket_prelude_text(
     request_state: _WebSocketRequestState,
     text: str,
     *,
+    output_opener: bool,
     sequence_number: int | None,
     now: float,
 ) -> None:
     if not request_state.held_prelude_texts:
         request_state.held_prelude_deadline = now + _WEBSOCKET_PRELUDE_HOLD_SECONDS
     request_state.held_prelude_texts.append(text)
+    if output_opener:
+        request_state.held_output_openers += 1
     if sequence_number is not None:
         request_state.held_prelude_sequence_number = sequence_number
 
@@ -2567,7 +2593,15 @@ def _take_websocket_held_prelude(request_state: _WebSocketRequestState) -> tuple
     request_state.held_prelude_texts = []
     request_state.held_prelude_sequence_number = None
     request_state.held_prelude_deadline = None
+    request_state.held_output_openers = 0
     return held_texts, held_sequence_number
+
+
+def _commit_websocket_held_prelude(request_state: _WebSocketRequestState) -> tuple[list[str], int | None]:
+    """Take the held frames to send them; an opener among them becomes output."""
+    if request_state.held_output_openers:
+        request_state.upstream_model_output_seen = True
+    return _take_websocket_held_prelude(request_state)
 
 
 def _earliest_websocket_prelude_hold_deadline(pending_requests: Iterable[_WebSocketRequestState]) -> float | None:

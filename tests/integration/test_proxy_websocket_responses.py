@@ -18631,6 +18631,128 @@ def test_backend_responses_websocket_replays_a_held_sequenced_accepted_abrupt_cl
     assert len(recovered_upstream.sent_text) == 1
 
 
+def _sequenced_opened_item_then_close(
+    response_id: str,
+    item: dict[str, object],
+    *later_events: dict[str, object],
+) -> list[_FakeUpstreamMessage]:
+    lifecycle = {"id": response_id, "status": "in_progress"}
+    events: list[dict[str, object]] = [
+        {"type": "response.created", "response": lifecycle},
+        {"type": "response.in_progress", "response": lifecycle},
+        {"type": "response.output_item.added", "output_index": 0, "item": item},
+        *later_events,
+    ]
+    return [
+        *(_sequenced_ws_event(event, sequence_number) for sequence_number, event in enumerate(events)),
+        _FakeUpstreamMessage("close", close_code=1012),
+    ]
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"id": "rs_opened", "type": "reasoning", "summary": [], "encrypted_content": "gAAAA-opener"},
+        {"id": "cmp_opened", "type": "compaction"},
+    ],
+    ids=["reasoning", "compaction"],
+)
+def test_backend_responses_websocket_replays_a_close_after_an_empty_output_opener(app_instance, monkeypatch, item):
+    """An item that was only opened has produced nothing, and its held opener
+    never reached the client, so the lost turn is re-sent."""
+    first_upstream = _SequencedUpstreamWebSocket(
+        [], deferred_message_batches=[_sequenced_opened_item_then_close("resp_ws_opened", item)]
+    )
+    recovered_upstream = _sequenced_recovered_upstream("resp_ws_opened_recovered")
+    failover = _TwoAccountWebSocketFailover(first_upstream, recovered_upstream)
+    failover.install(monkeypatch)
+
+    events, disconnect = failover.run(app_instance)
+
+    created_id = _assert_ws_single_response_lifecycle_completed(events, disconnect)
+    assert created_id == "resp_ws_opened_recovered"
+    assert [event["sequence_number"] for event in events] == [0, 1, 2, 3]
+    assert len(recovered_upstream.sent_text) == 1
+
+
+def test_backend_responses_websocket_does_not_replay_a_close_after_reasoning_was_sent(
+    app_instance,
+    monkeypatch,
+    caplog,
+):
+    """The first readable output sends the held frames in order and ends the replay window."""
+    first_upstream = _SequencedUpstreamWebSocket(
+        [],
+        deferred_message_batches=[
+            _sequenced_opened_item_then_close(
+                "resp_ws_reasoned",
+                {"id": "rs_reasoned", "type": "reasoning", "summary": []},
+                {
+                    "type": "response.reasoning_summary_text.delta",
+                    "item_id": "rs_reasoned",
+                    "output_index": 0,
+                    "summary_index": 0,
+                    "delta": "Checking",
+                },
+            )
+        ],
+    )
+    recovered_upstream = _sequenced_recovered_upstream("resp_ws_reasoned_unused")
+    failover = _TwoAccountWebSocketFailover(first_upstream, recovered_upstream)
+    failover.install(monkeypatch)
+
+    with caplog.at_level(logging.INFO):
+        events, disconnect = failover.run(app_instance)
+
+    assert [(event["type"], event["sequence_number"]) for event in events] == [
+        ("response.created", 0),
+        ("response.in_progress", 1),
+        ("response.output_item.added", 2),
+        ("response.reasoning_summary_text.delta", 3),
+    ]
+    assert disconnect is not None and disconnect.code == 1011
+    assert recovered_upstream.sent_text == []
+    refusals = [record.getMessage() for record in caplog.records if "Websocket replay refused" in record.getMessage()]
+    assert len(refusals) == 1
+    assert "trigger=upstream_close close_code=1012 reasons=sequenced_downstream_frame" in refusals[0]
+    assert "output_seen=True" in refusals[0]
+    assert "Checking" not in refusals[0]
+
+
+def test_backend_responses_websocket_sent_output_opener_ends_the_replay_window(app_instance, monkeypatch):
+    """An opener the hold deadline already sent is output, with or without sequence numbers."""
+    _expire_prelude_hold(monkeypatch)
+    first_upstream = _SequencedUpstreamWebSocket(
+        [],
+        deferred_message_batches=[
+            [
+                *_accepted_output_free_prelude("resp_ws_opener_sent"),
+                _ws_event(
+                    {
+                        "type": "response.output_item.added",
+                        "output_index": 0,
+                        "item": {"id": "rs_sent", "type": "reasoning", "summary": []},
+                    }
+                ),
+                _FakeUpstreamMessage("close", close_code=1012),
+            ]
+        ],
+    )
+    recovered_upstream = _recovered_upstream("resp_ws_opener_unused")
+    failover = _TwoAccountWebSocketFailover(first_upstream, recovered_upstream)
+    failover.install(monkeypatch)
+
+    events, _disconnect = failover.run(app_instance)
+
+    assert [event["type"] for event in events] == [
+        "response.created",
+        "response.in_progress",
+        "response.output_item.added",
+        "response.failed",
+    ]
+    assert recovered_upstream.sent_text == []
+
+
 def test_backend_responses_websocket_sequenced_accepted_capacity_error_after_the_hold_is_not_replayed(
     app_instance,
     monkeypatch,
