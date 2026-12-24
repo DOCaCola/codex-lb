@@ -638,7 +638,7 @@ metrics.
 
 #### Scenario: Zero credits still render the footer
 - **WHEN** a Codex card has no included or purchased credits left
-- **THEN** its footer shows `≈0 included` above `0 purchased`
+- **THEN** its footer shows `≈0 + 0 credits`
 
 #### Scenario: Optional email does not shift quotas
 - **WHEN** one Codex card has an additional email description and another provider card does not
@@ -4817,10 +4817,10 @@ and today's cost.
 
 Account summary responses SHALL expose nullable upstream purchased-credit metadata as `creditsHas`,
 `creditsUnlimited`, and `creditsBalance`, alongside calculated remaining subscription credits for each available
-quota window. The Codex card footer MUST present remaining subscription credits and purchased credits on two labelled
-lines, subscription first, and MUST NOT use one as a fallback replacement for the other. The subscription value is an
-estimate: it SHALL be labelled `included`, prefixed with `≈` and rounded to three significant digits. The purchased
-value is the balance OpenAI reports and SHALL be labelled `purchased` and shown to the whole credit. When
+quota window. The Codex card footer MUST present remaining subscription credits and purchased credits as two values on
+one line, subscription first, and MUST NOT use one as a fallback replacement for the other. The subscription value is an
+estimate: it SHALL be prefixed with `≈` and rounded to three significant digits. The purchased value is the balance
+OpenAI reports and SHALL be shown to the whole credit. The line's tooltip SHALL explain both values. When
 `creditsUnlimited` is true, the purchased value SHALL render `Unlimited`. The subscription value SHALL select remaining
 credits with the following precedence: monthly credits for monthly-only accounts; secondary credits for weekly-only
 accounts; otherwise secondary credits when available, falling back to primary credits.
@@ -4828,7 +4828,7 @@ accounts; otherwise secondary credits when available, falling back to primary cr
 #### Scenario: Zero purchased balance does not hide subscription quota
 - **WHEN** an account summary has `creditsBalance = 0.0`
 - **AND** `remainingCreditsSecondary = 54312.0`
-- **THEN** the card footer shows `≈54,300 included` above `0 purchased`
+- **THEN** the card footer shows `≈54,300 + 0 credits`
 
 #### Scenario: Unlimited applies only to purchased credits
 - **WHEN** an account summary has `creditsUnlimited = true`
