@@ -480,6 +480,7 @@ from app.modules.proxy.schemas import (
     WarmupSubmittedAccount,
 )
 from app.modules.proxy.selection_errors import (
+    MODEL_NOT_OFFERED,
     USAGE_LIMIT_REACHED,
     selection_failure_response,
     unattempted_selector_headers,
@@ -10528,7 +10529,7 @@ async def _opportunistic_admission_denial(
     )
     if selection.account is not None:
         return None
-    if selection.error_code in {USAGE_LIMIT_REACHED, ACCOUNT_USAGE_LIMIT_REACHED_ERROR_CODE}:
+    if selection.error_code in {USAGE_LIMIT_REACHED, ACCOUNT_USAGE_LIMIT_REACHED_ERROR_CODE, MODEL_NOT_OFFERED}:
         status_code, error_payload = selection_failure_response(selection)
         return _logged_error_json_response(
             request,

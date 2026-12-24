@@ -200,6 +200,7 @@ from app.modules.proxy.fair_share import (
     evaluate_stream_fair_share,
 )
 from app.modules.proxy.repo_bundle import ProxyRepoFactory, ProxyRepositories
+from app.modules.proxy.selection_errors import MODEL_NOT_OFFERED
 from app.modules.quota_planner.logic import PlannerSettings
 from app.modules.usage.authorization import OwnerAuthorization
 from app.modules.usage.mappers import evaluate_account_usage_limit
@@ -1399,6 +1400,14 @@ class LoadBalancer:
                         _clone_selection_inputs(selection_inputs), key=cache_key, generation=load_generation
                     )
                     return selection_inputs
+                if model_not_offered := get_model_registry().is_suppressed_model(model):
+                    error_message = f"OpenAI does not offer the model '{model}' to any connected account"
+                elif applied_service_tier is not None:
+                    error_message = (
+                        f"No accounts with a plan supporting model '{model}' at service tier '{applied_service_tier}'"
+                    )
+                else:
+                    error_message = f"No accounts with a plan supporting model '{model}'"
                 selection_inputs = _SelectionInputs(
                     accounts=[],
                     latest_primary={},
@@ -1408,12 +1417,8 @@ class LoadBalancer:
                     sticky_mutation_authority_account_ids=sticky_mutation_authority_account_ids,
                     quota_planner_settings=quota_planner_settings,
                     runtime_accounts=[_clone_account(account) for account in all_accounts],
-                    error_message=(
-                        f"No accounts with a plan supporting model '{model}' at service tier '{applied_service_tier}'"
-                        if applied_service_tier is not None
-                        else f"No accounts with a plan supporting model '{model}'"
-                    ),
-                    error_code=NO_PLAN_SUPPORT_FOR_MODEL,
+                    error_message=error_message,
+                    error_code=MODEL_NOT_OFFERED if model_not_offered else NO_PLAN_SUPPORT_FOR_MODEL,
                 )
                 await self._selection_inputs_cache.set(
                     _clone_selection_inputs(selection_inputs), key=cache_key, generation=load_generation

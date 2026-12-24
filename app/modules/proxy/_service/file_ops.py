@@ -40,7 +40,7 @@ from app.modules.proxy.file_pin_repository import (
 )
 from app.modules.proxy.helpers import _header_account_id, _normalize_error_code, _parse_openai_error
 from app.modules.proxy.load_balancer import AccountSelection
-from app.modules.proxy.selection_errors import selection_failure_response
+from app.modules.proxy.selection_errors import selection_failure_error
 
 logger = logging.getLogger("app.modules.proxy.service")
 T = TypeVar("T")
@@ -496,8 +496,7 @@ class _FileOpsMixin:
             if not account:
                 log_error_code = selection.error_code or "no_accounts"
                 log_error_message = selection.error_message or "No active accounts available"
-                status_code, error_payload = selection_failure_response(selection)
-                raise ProxyResponseError(status_code, error_payload)
+                raise selection_failure_error(selection)
             account_id_value = account.id
 
             async def _call(target: Account) -> dict[str, JsonValue]:

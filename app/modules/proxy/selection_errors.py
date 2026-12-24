@@ -8,6 +8,9 @@ from app.core.errors import OpenAIErrorEnvelope, openai_error
 from app.core.resilience.overload import is_local_overload_error_code
 
 USAGE_LIMIT_REACHED = "usage_limit_reached"
+# OpenAI's catalog offers the model to no pooled account. Request logs keep this
+# local code; clients receive the standard ``model_not_found``.
+MODEL_NOT_OFFERED = "model_not_offered"
 
 
 class SelectionFailure(Protocol):
@@ -28,6 +31,10 @@ def selection_failure_response(selection: SelectionFailure) -> tuple[int, OpenAI
     """
     code = selection.error_code or "no_accounts"
     message = selection.error_message or "No active accounts available"
+    if code == MODEL_NOT_OFFERED:
+        # Retrying cannot succeed. Codex ends the turn on this code, or compacts
+        # with the newly selected model when the old one is gone.
+        return 404, openai_error("model_not_found", message, error_type="invalid_request_error", param="model")
     if code == USAGE_LIMIT_REACHED:
         return (
             429,
@@ -41,6 +48,12 @@ def selection_failure_response(selection: SelectionFailure) -> tuple[int, OpenAI
     if code == ACCOUNT_USAGE_LIMIT_REACHED_ERROR_CODE or is_local_overload_error_code(code):
         return 429, openai_error(code, message, error_type="rate_limit_error")
     return 503, openai_error(code, message)
+
+
+def selection_failure_error(selection: SelectionFailure) -> ProxyResponseError:
+    """The mapped response as an error that keeps the local code for request logs."""
+    status_code, payload = selection_failure_response(selection)
+    return ProxyResponseError(status_code, payload, upstream_error_code=selection.error_code)
 
 
 NO_UPSTREAM_ATTEMPT_HEADER = "X-Codex-LB-No-Upstream-Attempt"

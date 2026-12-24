@@ -2,7 +2,7 @@ import pytest
 
 from app.core.resilience.overload import LOCAL_OVERLOAD_CODES
 from app.modules.proxy.load_balancer import AccountSelection
-from app.modules.proxy.selection_errors import selection_failure_response
+from app.modules.proxy.selection_errors import MODEL_NOT_OFFERED, selection_failure_response
 
 
 def test_pool_usage_exhaustion_is_codex_compatible_429():
@@ -55,6 +55,31 @@ def test_unusable_pool_remains_no_accounts_503():
     assert status == 503
     assert payload["error"]["type"] == "server_error"
     assert payload["error"]["code"] == "no_accounts"
+
+
+def test_model_offered_to_no_account_is_permanent_404():
+    status, payload = selection_failure_response(
+        AccountSelection(account=None, error_message="Model withdrawn", error_code=MODEL_NOT_OFFERED)
+    )
+
+    assert status == 404
+    assert payload == {
+        "error": {
+            "message": "Model withdrawn",
+            "type": "invalid_request_error",
+            "code": "model_not_found",
+            "param": "model",
+        }
+    }
+
+
+def test_plan_mismatch_remains_retryable_503():
+    status, payload = selection_failure_response(
+        AccountSelection(account=None, error_message="Plan mismatch", error_code="no_plan_support_for_model")
+    )
+
+    assert status == 503
+    assert payload["error"]["code"] == "no_plan_support_for_model"
 
 
 def test_pool_usage_exhaustion_preserves_authoritative_reset():

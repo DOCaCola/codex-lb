@@ -55,6 +55,7 @@ from app.modules.proxy.request_policy import (
     apply_api_key_enforcement,
     apply_enforced_service_tier_model_fallback,
 )
+from app.modules.proxy.selection_errors import MODEL_NOT_OFFERED
 from app.modules.proxy.sticky_repository import StickyOwnerLookup, StickySessionsRepository, _ContinuitySource
 from app.modules.request_logs.repository import RequestLogsRepository
 from app.modules.usage.repository import AdditionalUsageRepository, UsageRepository
@@ -3202,6 +3203,7 @@ async def test_explicit_additional_quota_cannot_override_model_account_catalog(
             get_snapshot=lambda: SimpleNamespace(account_plans={account.id: "pro"}),
             account_ids_for_model=lambda _model: frozenset(),
             plan_types_for_model=lambda _model: frozenset({"pro"}),
+            is_suppressed_model=lambda _model: False,
         ),
     )
 
@@ -3266,6 +3268,7 @@ async def test_select_account_respects_registry_plan_filter_for_mapped_model(mon
                 fetched_at=0.0,
             ),
             plan_types_for_model=lambda _model: frozenset({"pro"}),
+            is_suppressed_model=lambda _model: False,
         ),
     )
 
@@ -3467,6 +3470,7 @@ async def test_select_account_returns_plan_support_error_for_ungated_model(monke
                 fetched_at=0.0,
             ),
             plan_types_for_model=lambda _model: frozenset({"pro"}),
+            is_suppressed_model=lambda _model: False,
         ),
     )
 
@@ -3476,6 +3480,34 @@ async def test_select_account_returns_plan_support_error_for_ungated_model(monke
     assert selection.account is None
     assert selection.error_code == NO_PLAN_SUPPORT_FOR_MODEL
     assert selection.error_message == "No accounts with a plan supporting model 'gpt-5.3-codex'"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("service_tier", [None, "priority"])
+async def test_select_account_reports_model_offered_to_no_account(monkeypatch, service_tier) -> None:
+    account = _make_account("acc-withdrawn-model", "withdrawn-model@example.com")
+    account.plan_type = "pro"
+    registry = ModelRegistry(ttl_seconds=60.0)
+    remaining = registry.get_models_with_fallback()["gpt-5.3-codex"]
+    await registry.update(
+        {"pro": [remaining]},
+        per_account_results={account.id: ("pro", [remaining])},
+        member_account_plans={account.id: "pro"},
+    )
+    monkeypatch.setattr("app.modules.proxy.load_balancer.get_model_registry", lambda: registry)
+
+    balancer = LoadBalancer(
+        lambda: _repo_factory(
+            StubAccountsRepository([account]),
+            StubUsageRepository(primary={}, secondary={}),
+            StubStickySessionsRepository(),
+        )
+    )
+    selection = await balancer.select_account(model="gpt-5.4", service_tier=service_tier)
+
+    assert selection.account is None
+    assert selection.error_code == MODEL_NOT_OFFERED
+    assert selection.error_message == "OpenAI does not offer the model 'gpt-5.4' to any connected account"
 
 
 @pytest.mark.asyncio

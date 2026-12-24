@@ -4663,7 +4663,7 @@ async def test_opportunistic_admission_uses_api_key_enforced_model(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("selection", "expected_error", "retry_after"),
+    ("selection", "expected_status", "expected_error", "retry_after"),
     [
         (
             AccountSelection(
@@ -4671,6 +4671,7 @@ async def test_opportunistic_admission_uses_api_key_enforced_model(monkeypatch):
                 error_message="Account usage limit reached; reserved quota is unavailable",
                 error_code="account_usage_limit_reached",
             ),
+            429,
             {
                 "code": "account_usage_limit_reached",
                 "message": "Account usage limit reached; reserved quota is unavailable",
@@ -4685,6 +4686,7 @@ async def test_opportunistic_admission_uses_api_key_enforced_model(monkeypatch):
                 error_code="usage_limit_reached",
                 resets_at=1_700_003_600,
             ),
+            429,
             {
                 "code": "usage_limit_reached",
                 "message": "Rate limit exceeded. Try again in 1h",
@@ -4699,6 +4701,7 @@ async def test_opportunistic_admission_uses_api_key_enforced_model(monkeypatch):
                 error_message="No account plan supports model gpt-5.4",
                 error_code="no_plan_support_for_model",
             ),
+            429,
             {
                 "code": "rate_limit_exceeded",
                 "message": "opportunistic burn window closed: No account plan supports model gpt-5.4",
@@ -4706,10 +4709,27 @@ async def test_opportunistic_admission_uses_api_key_enforced_model(monkeypatch):
             },
             str(proxy_api._OPPORTUNISTIC_RETRY_AFTER_SECONDS),
         ),
+        (
+            AccountSelection(
+                account=None,
+                error_message="OpenAI does not offer the model",
+                error_code="model_not_offered",
+            ),
+            404,
+            {
+                "code": "model_not_found",
+                "message": "OpenAI does not offer the model",
+                "param": "model",
+                "type": "invalid_request_error",
+            },
+            None,
+        ),
     ],
-    ids=["local-usage-limit", "upstream-usage-limit", "setup-failure"],
+    ids=["local-usage-limit", "upstream-usage-limit", "setup-failure", "model-not-offered"],
 )
-async def test_opportunistic_admission_denial_preserves_error_contract(selection, expected_error, retry_after):
+async def test_opportunistic_admission_denial_preserves_error_contract(
+    selection, expected_status, expected_error, retry_after
+):
     api_key = cast(
         ApiKeyData,
         SimpleNamespace(
@@ -4729,7 +4749,7 @@ async def test_opportunistic_admission_denial_preserves_error_contract(selection
     )
 
     assert response is not None
-    assert response.status_code == 429
+    assert response.status_code == expected_status
     assert json.loads(bytes(response.body))["error"] == expected_error
     assert response.headers.get("Retry-After") == retry_after
 

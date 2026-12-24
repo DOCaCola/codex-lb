@@ -34,7 +34,7 @@ from app.modules.proxy.load_balancer import (
     AccountSelection,
 )
 from app.modules.proxy.native_image_usage import NativeImageAccounting, NativeImageStreamObserver
-from app.modules.proxy.selection_errors import selection_failure_response
+from app.modules.proxy.selection_errors import selection_failure_error
 
 NativeImageOperation = Literal["generations", "edits"]
 T = TypeVar("T")
@@ -222,8 +222,7 @@ class _NativeImageMixin:
             )
             attempt.lease = selection.lease
             if selection.account is None:
-                status_code, error_payload = selection_failure_response(selection)
-                raise ProxyResponseError(status_code, error_payload)
+                raise selection_failure_error(selection)
             # Refresh before dispatch is safe. Once dispatched, the native
             # result or failure is returned without replaying billed work.
             attempt.account = await proxy._ensure_fresh_with_budget_or_auth_error(

@@ -179,6 +179,7 @@ _LOCAL_PROXY_ERROR_CODES = frozenset(
         "previous_response_owner_unavailable",
         "insufficient_image_quota",
         "ip_forbidden",
+        "model_not_offered",
         "no_accounts",
         "no_plan_support_for_model",
         "additional_quota_data_unavailable",

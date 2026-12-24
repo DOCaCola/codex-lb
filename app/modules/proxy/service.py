@@ -768,7 +768,7 @@ from app.modules.proxy.request_policy import api_key_enforced_model
 from app.modules.proxy.ring_membership import (
     RingMembershipService,
 )
-from app.modules.proxy.selection_errors import selection_failure_response
+from app.modules.proxy.selection_errors import selection_failure_error
 from app.modules.proxy.subagent_preference import select_account_with_subagent_preference
 from app.modules.proxy.work_admission import (
     ADMISSION_WAIT_TIMEOUT_SECONDS,
@@ -1035,8 +1035,7 @@ class ProxyService(
                 if account is None:
                     log_error_code = selection.error_code or "no_accounts"
                     log_error_message = selection.error_message or "No active accounts available"
-                    status_code, error_payload = selection_failure_response(selection)
-                    raise ProxyResponseError(status_code, error_payload)
+                    raise selection_failure_error(selection)
             account_id_value = account.id
 
             async def _call_goal(target: Account) -> dict[str, JsonValue]:

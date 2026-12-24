@@ -618,7 +618,7 @@ from app.modules.proxy.request_policy import (
     validate_model_access,
     validate_top_level_compaction_trigger_input_shape,
 )
-from app.modules.proxy.selection_errors import USAGE_LIMIT_REACHED, selection_failure_response
+from app.modules.proxy.selection_errors import MODEL_NOT_OFFERED, USAGE_LIMIT_REACHED, selection_failure_response
 from app.modules.proxy.subagent_preference import record_response_bound_thread_marker
 from app.modules.proxy.tool_call_dedupe import (
     mark_duplicate_tool_call_downstream_event,
@@ -5287,7 +5287,8 @@ class _WebSocketMixin:
             # Selection already sent the terminal error. Do not also emit the
             # last connection failure from the caller's failover loop.
             raise _WebSocketConnectFailureEmitted
-        if require_preferred_account and preferred_account_id is not None:
+        # A model no account is offered fails the same way with or without its owner.
+        if require_preferred_account and preferred_account_id is not None and error_code != MODEL_NOT_OFFERED:
             if error_code == ACCOUNT_USAGE_LIMIT_REACHED_ERROR_CODE or _facade()._is_local_account_cap_code(error_code):
                 status_code, error_payload = selection_failure_response(selection)
                 leave_owner_error = (

@@ -67,7 +67,7 @@ from app.modules.proxy.load_balancer import (
     effective_routing_tunables,
 )
 from app.modules.proxy.request_policy import api_key_enforced_model
-from app.modules.proxy.selection_errors import selection_failure_response
+from app.modules.proxy.selection_errors import selection_failure_error
 
 if TYPE_CHECKING:
     from app.modules.proxy.service import ProxyService
@@ -626,8 +626,7 @@ class _CodexControlMixin(_ContextManagementMixin):
                 if account is None:
                     log_error_code = selection.error_code or "no_accounts"
                     log_error_message = selection.error_message or "No active accounts available"
-                    status_code, error_payload = selection_failure_response(selection)
-                    raise ProxyResponseError(status_code, error_payload)
+                    raise selection_failure_error(selection)
             account_id_value = account.id
 
             async def _call_control(target: Account) -> CodexControlResponse:
