@@ -7737,7 +7737,7 @@ async def _iter_source_sse_event_blocks(
     stream: AsyncIterable[bytes | str | memoryview[int]],
     *,
     max_event_bytes: int | None = None,
-) -> AsyncIterator[str]:
+) -> AsyncGenerator[str, None]:
     """Reassemble chunked source bytes into SSE event blocks for public shaping.
 
     Framing is ``SseEventFramer``'s, the same the source usage parser applies

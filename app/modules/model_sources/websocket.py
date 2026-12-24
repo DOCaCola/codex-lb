@@ -7,6 +7,7 @@ import inspect
 import json
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import aclosing
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -229,20 +230,23 @@ async def handle_source_frame(
                     # A failed send means the client left; the receiver task observes that disconnect.
                     await asyncio.gather(keepalive, return_exceptions=True)
             if isinstance(result, StreamingResponse):
-                try:
-                    # A WebSocket client reads usage only from events, not the stream's headers.
-                    usage_event = rate_limit_event_from_headers(result.headers) if native_codex else None
-                    if usage_event is not None:
-                        await send(usage_event)
-                    async for frame in api._iter_source_sse_event_blocks(result.body_iterator):
-                        event = parse_sse_data_json(frame)
-                        if event is not None:
-                            await send(event)
-                finally:
-                    if isinstance(result, SourceStreamingResponse):
-                        await result.owner.finalize_transport()
-                    elif inspect.isasyncgen(result.body_iterator):
-                        await result.body_iterator.aclose()
+                # A turn cancelled while sending leaves the framer suspended. Left to garbage collection, it
+                # would close the body while the finalizer below is still closing it.
+                async with aclosing(api._iter_source_sse_event_blocks(result.body_iterator)) as frames:
+                    try:
+                        # A WebSocket client reads usage only from events, not the stream's headers.
+                        usage_event = rate_limit_event_from_headers(result.headers) if native_codex else None
+                        if usage_event is not None:
+                            await send(usage_event)
+                        async for frame in frames:
+                            event = parse_sse_data_json(frame)
+                            if event is not None:
+                                await send(event)
+                    finally:
+                        if isinstance(result, SourceStreamingResponse):
+                            await result.owner.finalize_transport()
+                        elif inspect.isasyncgen(result.body_iterator):
+                            await result.body_iterator.aclose()
             elif result.status_code >= 400:
                 error = json.loads(bytes(result.body))
                 event = {"type": "error", "status": result.status_code, **error}

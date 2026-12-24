@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 from unittest.mock import AsyncMock, Mock
 
@@ -144,6 +145,68 @@ async def test_source_turn_keeps_native_client_alive_until_its_stream(monkeypatc
         }
     else:
         assert keepalives == []
+
+
+async def test_disconnect_while_sending_closes_the_stream_once(monkeypatch):
+    incoming = asyncio.Queue()
+    sending = asyncio.Event()
+    await incoming.put({"type": "websocket.connect"})
+
+    async def stalled_send(message):
+        if message["type"] == "websocket.send":
+            sending.set()
+            await asyncio.Event().wait()
+
+    websocket = WebSocket({"type": "websocket", "path": "/v1/responses", "headers": []}, incoming.get, stalled_send)
+    await websocket.accept()
+    closes = 0
+
+    async def body():
+        nonlocal closes
+        try:
+            while True:
+                yield 'data: {"type":"response.output_text.delta","delta":"Hi"}\n\n'
+        finally:
+            # Settlement takes several loop turns, during which a second closer would collide.
+            await asyncio.sleep(0.02)
+            closes += 1
+
+    source = Mock(spec=ModelSource)
+    monkeypatch.setattr(bridge, "select_responses_model_source", AsyncMock(return_value=(source, "test")))
+    monkeypatch.setattr(api, "v1_responses", AsyncMock(return_value=StreamingResponse(body())))
+    service = Mock(spec=ProxyService)
+    service._refresh_websocket_api_key_policy = AsyncMock(return_value=None)
+    loop = asyncio.get_running_loop()
+    loop_errors = []
+    previous_handler = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, context: loop_errors.append(context))
+    turn = asyncio.create_task(
+        bridge.handle_source_frame(
+            websocket,
+            bridge.SourceWebSocketReceiver(websocket),
+            {"type": "response.create", "model": "test", "input": "Hi"},
+            service=service,
+            api_key=None,
+            send_lock=anyio.Lock(),
+            native_turn_pending=False,
+            native_codex=False,
+            model_resolution=resolve_model_without_redirect("test", None),
+            prohibit_fast_mode=False,
+        )
+    )
+    try:
+        await asyncio.wait_for(sending.wait(), 2)
+        await incoming.put({"type": "websocket.disconnect", "code": 1000})
+        assert await asyncio.wait_for(turn, 2) is True
+        await asyncio.sleep(0.05)
+        gc.collect()
+        await asyncio.sleep(0)
+        assert closes == 1
+        assert loop_errors == []
+    finally:
+        turn.cancel()
+        await asyncio.gather(turn, return_exceptions=True)
+        loop.set_exception_handler(previous_handler)
 
 
 @pytest.mark.parametrize("external_cancel", [False, True])
