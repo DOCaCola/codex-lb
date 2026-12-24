@@ -609,7 +609,7 @@ The dashboard overview API MUST return account summaries sorted by `capacity_cre
 Codex, Claude, Antigravity and OpenRouter dashboard cards SHALL use one card: identity with provider logo, account
 colour, plan badge and today's cost, then the account's limits with the weekly window first and one row per window the
 account has, then a bottom group pinned to the card's bottom edge. The bottom group SHALL contain the provider footer
-and then a status-strip slot. Every Codex card SHALL render its footer with subscription and purchased credits, also
+and then a status-strip slot. Every Codex card SHALL render its footer with included and purchased credits, also
 when both are zero, and SHALL show the reset-credit button in that footer whenever reset credits are available,
 whether or not the account is limited. The status-strip slot SHALL be reserved on every card and SHALL hold the status
 strip only when the account needs attention; the strip's remedy SHALL be Re-auth or Resume. Footer, reset-credit
@@ -637,8 +637,8 @@ metrics.
 - **AND** the weekly-limit strip contains no reset-credit button
 
 #### Scenario: Zero credits still render the footer
-- **WHEN** a Codex card has no subscription or purchased credits left
-- **THEN** its footer shows `0 + 0 credits`
+- **WHEN** a Codex card has no included or purchased credits left
+- **THEN** its footer shows `≈0 included` above `0 purchased`
 
 #### Scenario: Optional email does not shift quotas
 - **WHEN** one Codex card has an additional email description and another provider card does not
@@ -4817,16 +4817,18 @@ and today's cost.
 
 Account summary responses SHALL expose nullable upstream purchased-credit metadata as `creditsHas`,
 `creditsUnlimited`, and `creditsBalance`, alongside calculated remaining subscription credits for each available
-quota window. The Codex card footer MUST present remaining subscription credits and purchased credits as two values,
-subscription first, and MUST NOT use one as a fallback replacement for the other. When `creditsUnlimited` is true,
-the purchased value SHALL render `Unlimited`. The subscription value SHALL select remaining credits with the
-following precedence: monthly credits for monthly-only accounts; secondary credits for weekly-only accounts;
-otherwise secondary credits when available, falling back to primary credits.
+quota window. The Codex card footer MUST present remaining subscription credits and purchased credits on two labelled
+lines, subscription first, and MUST NOT use one as a fallback replacement for the other. The subscription value is an
+estimate: it SHALL be labelled `included`, prefixed with `≈` and rounded to three significant digits. The purchased
+value is the balance OpenAI reports and SHALL be labelled `purchased` and shown to the whole credit. When
+`creditsUnlimited` is true, the purchased value SHALL render `Unlimited`. The subscription value SHALL select remaining
+credits with the following precedence: monthly credits for monthly-only accounts; secondary credits for weekly-only
+accounts; otherwise secondary credits when available, falling back to primary credits.
 
 #### Scenario: Zero purchased balance does not hide subscription quota
 - **WHEN** an account summary has `creditsBalance = 0.0`
-- **AND** `remainingCreditsSecondary = 35910.0`
-- **THEN** the card footer shows `35,910 + 0 credits`
+- **AND** `remainingCreditsSecondary = 54312.0`
+- **THEN** the card footer shows `≈54,300 included` above `0 purchased`
 
 #### Scenario: Unlimited applies only to purchased credits
 - **WHEN** an account summary has `creditsUnlimited = true`
@@ -5193,3 +5195,17 @@ does not carry. Replacing an existing account SHALL keep the destination's setti
 
 - **WHEN** the Add account dialog is open
 - **THEN** "Import bundle" is in the Codex group and in no other group
+
+### Requirement: Codex plan credits are presented as estimates
+
+The dashboard SHALL label Codex usage and weekly-pace credit totals as estimated. The weekly pace SHALL come from the server; the browser MUST NOT calculate one from account summaries.
+
+#### Scenario: Codex credit panels are labelled
+
+- **WHEN** the Codex usage or weekly pace panel renders
+- **THEN** its subtitle reads `Codex · estimated credits`
+
+#### Scenario: Server withholds the weekly pace
+
+- **WHEN** neither the overview nor the projections response contains a Codex weekly pace
+- **THEN** the dashboard shows no weekly pace, even when accounts carry weekly credit values

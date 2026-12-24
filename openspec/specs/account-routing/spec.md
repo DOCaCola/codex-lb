@@ -1726,8 +1726,8 @@ Account summaries and reserve editors MUST expose the quota windows selected by 
 
 #### Scenario: Weekly reserve constrains unused primary quota
 
-- **WHEN** an unused Plus account has primary capacity 225, weekly capacity 7560, and a weekly maximum of 1 percent
-- **THEN** the primary donut shows 75.6 usable credits, 149.4 reserved credits, and zero consumed credits
+- **WHEN** an unused Plus account has primary capacity 445, weekly capacity 2800, and a weekly maximum of 1 percent
+- **THEN** the primary donut shows 28 usable credits, 417 reserved credits, and zero consumed credits
 
 ### Requirement: Sticky owner admission and retry metadata
 

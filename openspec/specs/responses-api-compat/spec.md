@@ -10983,7 +10983,7 @@ When a streamed Responses body is cancelled by its response scope (client discon
 
 ### Requirement: Accepted output-free capacity failures are replayed within a single response lifecycle
 
-When a native Codex HTTP bridge or direct WebSocket `response.create` has been accepted upstream — `response.created` and optionally `response.in_progress` were forwarded downstream, or on the direct WebSocket held by the pre-output hold, and no output item, text or tool delta, reasoning prelude, or tool call has been observed — and the turn then fails output-free, the proxy MUST re-send the request exactly once and the client MUST observe a single response lifecycle: exactly one `response.created`, no duplicated `response.in_progress`, and every later frame (including `response.completed` or a second terminal failure) carrying the response id of the `response.created` the client read. That is the first attempt's id when its prelude was forwarded, and the replay's id when the direct WebSocket prelude was still held. The bounded clean-close retry that pre-created requests receive MUST NOT extend an accepted lifecycle to a third send.
+When a native Codex HTTP bridge or direct WebSocket `response.create` has been accepted upstream — `response.created` and optionally `response.in_progress` were forwarded downstream, or on the direct WebSocket held by the pre-output hold, and no output item, text or tool delta, reasoning prelude, or tool call has been observed, other than an empty output opener the direct WebSocket still holds — and the turn then fails output-free, the proxy MUST re-send the request exactly once and the client MUST observe a single response lifecycle: exactly one `response.created`, no duplicated `response.in_progress`, and every later frame (including `response.completed` or a second terminal failure) carrying the response id of the `response.created` the client read. That is the first attempt's id when its prelude was forwarded, and the replay's id when the direct WebSocket prelude was still held. The bounded clean-close retry that pre-created requests receive MUST NOT extend an accepted lifecycle to a third send.
 
 An output-free failure is either a terminal `error` / `response.failed` whose normalized code is `server_is_overloaded`, `overloaded_error`, or `model_at_capacity`, or whose message names the selected-model capacity, or, on the direct WebSocket surface, a transport close that is not account-neutral. HTTP bridge transport loss MUST instead follow the zero-event-only requirement below and MUST NOT replay an accepted lifecycle. The terminal MUST NOT name another response and MUST NOT report output items or billed output or reasoning tokens. Quota, rate-limit, and exact model-rejection (`model_not_found`) codes after acceptance MUST keep their stronger classification and MUST NOT be replayed. Anchored continuations without a retry-safe fresh payload, requests sharing the socket with another pending request, and requests whose replay budget is consumed MUST NOT be replayed. The other-pending check MUST be evaluated under the pending lock at the moment the replay is decided, after every await the terminal handling performs, never from a snapshot taken before such an await. The requirement "Direct WebSocket replay never mixes numeric response sequences" still applies: a direct WebSocket request whose prelude carrying a finite integer `sequence_number` was sent downstream -- committed by output, by another request, or by the pre-output hold deadline -- MUST NOT be replayed, and its capacity terminal or transport close keeps the existing fail-closed handling. A prelude still held by the pre-output hold has not been sent and does not prevent the replay.
 
@@ -11031,7 +11031,7 @@ The replay of a request whose prelude was forwarded MUST capture the client-visi
 
 #### Scenario: Output before the capacity failure disables the replay
 
-- **WHEN** any `response.output_item.added`, text or tool delta, or buffered reasoning prelude was observed before the capacity terminal or transport close
+- **WHEN** any `response.output_item.added` other than an empty output opener that is still held, text or tool delta, or buffered reasoning prelude was observed before the capacity terminal or transport close
 - **THEN** the proxy MUST NOT replay the request and MUST forward the terminal unchanged
 
 #### Scenario: Terminals reporting output are not replayed
@@ -12312,6 +12312,8 @@ Checkpoint handoff requests SHALL NOT be remembered, stripped or retried. Upstre
 
 For a direct Responses WebSocket model-generating request -- not a `generate: false` prewarm -- that is the socket's only pending request and still has its single replay and a re-sendable body (no `previous_response_id`, or a retry-safe fresh payload, including a client-anchored delta whose anchored history the proxy recorded), the proxy MUST hold `response.created` and the following `response.in_progress`, `response.queued`, and `response.metadata` frames instead of sending them, for at most 40 seconds from `response.created`, which covers the observed arrival of accepted overload refusals on the ChatGPT backend (0.9 to 36.5 seconds after acceptance). The proxy MUST send the held frames unchanged and in order, before any later frame of that response, when the response produces any other forwarded frame (output, a surfaced terminal, or a lifecycle frame after the deadline), when the hold deadline passes even though upstream stays silent, or when a frame of another request on the same socket arrives. Sent held frames establish the downstream sequence watermark like any other sent frame.
 
+The proxy MUST also hold an empty output opener: a `response.output_item.added` whose item is a `reasoning`, `compaction`, or `compaction_summary` item without `summary` or `content`. An opaque `encrypted_content` on the opener does not make it output. A held opener MUST NOT end the accepted output-free window and MUST NOT extend the hold deadline. Once the held frames are sent, the opener MUST count as output.
+
 While frames are held, an output-free failure that "Accepted output-free capacity failures are replayed within a single response lifecycle" accepts MUST be replayed, and the held frames MUST be discarded when the replay is staged. The client has read none of them, so it reads only the replay's lifecycle: the replay's frames MUST be forwarded unchanged, under the replay's response id and its own `sequence_number` values, and MUST NOT be held again. A terminal failure the proxy synthesizes for a holding request -- for example a stalled or closed upstream -- MUST send the held frames unchanged before the failure, because they belong to the lifecycle the failure terminates. A failure to persist the capability lineage of the held `response.created` MUST discard the held frames, so the client never observes that response. A keepalive for a request whose prelude is held MUST NOT name its response id. `response.queued` and `response.metadata` MUST NOT count as lifecycle progress and MUST NOT end the accepted output-free window.
 
 #### Scenario: Overload inside the hold is replayed within one lifecycle
@@ -12330,6 +12332,15 @@ While frames are held, an output-free failure that "Accepted output-free capacit
 - **WHEN** upstream emits an output-free `server_is_overloaded` `error` within the hold and the replay's upstream sends the same three frames under the same `sequence_number` values
 - **THEN** the client receives the replay's three frames followed by its output and `response.completed`
 - **AND** the request is not settled as `stream_incomplete`
+
+#### Scenario: A close after a held empty opener is replayed
+- **GIVEN** upstream sends `response.created`, `response.in_progress`, and an empty `reasoning` or `compaction` opener, all held
+- **WHEN** upstream closes the transport within the hold
+- **THEN** the proxy re-sends the request once and the client reads only the replay's frames
+
+#### Scenario: A sent opener ends the replay window
+- **WHEN** an empty opener was sent downstream, because readable output followed or the hold deadline passed
+- **THEN** a later transport close MUST NOT be replayed
 
 #### Scenario: Output commits the held prelude
 - **WHEN** the first output frame of a holding response arrives
@@ -14280,3 +14291,12 @@ An `invalid_request_error` before `response.created` with a code other than `inv
 - **GIVEN** one turn streams over HTTP and another was sent on the socket
 - **WHEN** the HTTP exchange fails without naming a response
 - **THEN** no further request is sent on that socket
+
+### Requirement: Refused transport-loss replays are diagnosable
+
+When a direct Responses WebSocket request is lost with its upstream transport and is not replayed, the proxy MUST log the refusal reasons once per lost request, with the request id, what ended the transport, the close code, the request operation, elapsed, `response.created` and first-token times, the response event count, and whether output was seen or frames were held. The log MUST NOT contain request or response content.
+
+#### Scenario: A close after sent output names its reason
+- **WHEN** upstream closes the transport after sequenced output reached the client
+- **THEN** the proxy logs one refusal naming `sequenced_downstream_frame` and the close code
+- **AND** the entry contains no response text
