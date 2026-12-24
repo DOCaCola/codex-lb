@@ -338,8 +338,67 @@ def test_input_recorded_while_a_tool_runs_follows_its_result(family: CatalogFami
     assert contents[3]["parts"] == [{"text": "paused"}, {"text": "go on"}]
 
 
-def test_model_step_before_a_held_input_result_is_rejected() -> None:
-    with pytest.raises(ClientPayloadError, match="before the next model step") as raised:
+@pytest.mark.parametrize("family", [GEMINI, CLAUDE])
+def test_forked_subagent_history_keeps_its_parents_parallel_step_together(family: CatalogFamily) -> None:
+    """A fork taken mid-step holds placeholder results after their calls and a real result after later calls."""
+    ids = ("a", "b", "c")
+    a, b, c = ({"type": "function_call", "call_id": call_id, "name": "shell", "arguments": "{}"} for call_id in ids)
+    projection = _project(
+        {
+            "tools": [SHELL],
+            "input": [
+                {"role": "user", "content": "start"},
+                a,
+                {"role": "user", "content": "steer"},
+                {"role": "developer", "content": "notice"},
+                b,
+                {"type": "function_call_output", "call_id": "b", "output": "aborted"},
+                {"role": "assistant", "content": "one more"},
+                c,
+                {"type": "function_call_output", "call_id": "c", "output": "aborted"},
+                {"type": "function_call_output", "call_id": "a", "output": "real"},
+                {"role": "user", "content": "child task"},
+            ],
+        },
+        family,
+    )
+    _, step, responses, follow_up = projection.request["contents"]
+    assert step["role"] == "model"
+    assert [part["functionCall"]["id"] for part in step["parts"] if "functionCall" in part] == ["a", "b", "c"]
+    assert [
+        (part["functionResponse"]["id"], part["functionResponse"]["response"]["output"]) for part in responses["parts"]
+    ] == [("b", "aborted"), ("c", "aborted"), ("a", "real")]
+    texts = [part["text"] for part in follow_up["parts"]]
+    assert "notice" in texts
+    assert [text for text in texts if text in ("steer", "child task")] == ["steer", "child task"]
+
+
+def test_task_input_directly_after_a_result_follows_the_response() -> None:
+    projection = _project(
+        {
+            "tools": [SHELL],
+            "input": [
+                {"role": "user", "content": "list files"},
+                {"type": "function_call", "call_id": "call_1", "name": "shell", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "call_1", "output": "a.txt"},
+                {
+                    "type": "function_call_output",
+                    "id": "fc_task",
+                    "name": "create_thread",
+                    "namespace": "codex",
+                    "output": "Delegated task",
+                },
+            ],
+        }
+    )
+    _, call, response, task = projection.request["contents"]
+    assert "functionCall" in call["parts"][0]
+    assert "functionResponse" in response["parts"][0]
+    assert task == {"role": "user", "parts": [{"text": "Delegated task"}]}
+
+
+def test_input_held_by_an_unanswered_call_names_that_call() -> None:
+    with pytest.raises(ClientPayloadError, match="require their outputs") as raised:
         _project(
             {
                 "tools": [SHELL],
@@ -347,7 +406,6 @@ def test_model_step_before_a_held_input_result_is_rejected() -> None:
                     {"role": "user", "content": "list files"},
                     {"type": "function_call", "call_id": "call_1", "name": "shell", "arguments": "{}"},
                     {"role": "user", "content": "steer"},
-                    {"role": "assistant", "content": "next step"},
                 ],
             }
         )

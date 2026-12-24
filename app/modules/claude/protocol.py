@@ -438,9 +438,13 @@ def project_responses(
     pending_system: list[_PendingSystem] = []
     # Open tool calls by call_id, mapped to the index of their input item.
     pending: dict[str, int] = {}
+    # Claude cannot answer before it has every result of a step, so items recorded while a call is
+    # open belong to that step. A forked subagent inherits its parent's running calls with each
+    # placeholder result directly after its call, and a real result after the later calls. The
+    # step's results therefore wait for the last one and open the next user turn together.
+    results: list[JsonValue] = []
     # Codex records input that arrives while a tool runs (a goal-status notice, steering) where it
-    # arrived, so it can precede that call's result. Claude requires the results to open the next
-    # user turn; the held input closes that turn, after the step's last result, in its own order.
+    # arrived, so it can precede that call's result. It closes the result turn, in its own order.
     held: list[JsonValue] = []
 
     def open_call_param() -> str:
@@ -477,8 +481,6 @@ def project_responses(
 
     def append(role: str, content: list[JsonValue]) -> None:
         if role == "assistant":
-            if held:
-                raise invalid("Tool results are required before the next assistant step", open_call_param())
             place_system()
             promote_called(content)
         if messages and isinstance(messages[-1], dict) and messages[-1].get("role") == role:
@@ -665,12 +667,13 @@ def project_responses(
                     # An output without visible content is an empty string, never an empty text block.
                     "content": content or "",
                 }
-                append("user", [result])
+                results.append(result)
                 if call_id in exec_calls:
                     exec_results[call_id] = result
                 del pending[call_id]
-                if not pending and held:
-                    append("user", list(held))
+                if not pending:
+                    append("user", [*results, *held])
+                    results.clear()
                     held.clear()
             else:
                 # Codex delegation/imported history can contain output without

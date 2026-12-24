@@ -1408,18 +1408,44 @@ def test_input_held_during_parallel_calls_follows_the_last_result():
     assert [block["text"] for block in content[2:]] == ["first", "second"]
 
 
-def test_assistant_step_before_a_held_input_result_is_rejected():
-    with pytest.raises(ClientPayloadError, match="before the next assistant step") as error:
+def test_forked_subagent_history_keeps_its_parents_parallel_step_together():
+    """A fork taken mid-step holds placeholder results after their calls and a real result after later calls."""
+    thinking = {"type": "thinking", "thinking": "plan", "signature": "sig"}
+    payload = request(
+        input=[
+            {"role": "user", "content": "start"},
+            _call("a"),
+            {"role": "user", "content": "steer"},
+            {"role": "developer", "content": "notice"},
+            {"type": "reasoning", "encrypted_content": "sealed"},
+            _call("b"),
+            {"type": "function_call_output", "call_id": "b", "output": "aborted"},
+            {"role": "assistant", "content": "one more"},
+            _call("c"),
+            {"type": "function_call_output", "call_id": "c", "output": "aborted"},
+            {"type": "function_call_output", "call_id": "a", "output": "real"},
+            {"role": "user", "content": "child task"},
+        ]
+    )
+    original = deepcopy(payload)
+    messages = project(payload, max_output_tokens=8192, restore_reasoning=lambda _: thinking).body["messages"]
+    assert [message["role"] for message in messages[:3]] == ["user", "assistant", "user"]
+    step = messages[1]["content"]
+    assert [block.get("id", block["type"]) for block in step] == ["a", "thinking", "b", "text", "c"]
+    results = messages[2]["content"]
+    assert [(block["tool_use_id"], block["content"][0]["text"]) for block in results[:3]] == [
+        ("b", "aborted"),
+        ("c", "aborted"),
+        ("a", "real"),
+    ]
+    assert [block["text"] for block in results[3:5]] == ["steer", "child task"]
+    assert payload == original
+
+
+def test_input_held_by_an_unanswered_call_names_that_call():
+    with pytest.raises(ClientPayloadError, match="require their outputs") as error:
         project(
-            request(
-                input=[
-                    {"role": "user", "content": "start"},
-                    {"type": "function_call", "call_id": "a", "name": "run", "arguments": "{}"},
-                    {"role": "user", "content": "steer"},
-                    {"role": "assistant", "content": "next step"},
-                    {"type": "function_call_output", "call_id": "a", "output": "A"},
-                ]
-            ),
+            request(input=[{"role": "user", "content": "start"}, _call("a"), {"role": "user", "content": "steer"}]),
             max_output_tokens=8192,
         )
     assert error.value.param == "input[1]"

@@ -351,6 +351,7 @@ def project_responses(
         return step
 
     def append_user(parts: list[dict[str, JsonValue]]) -> None:
+        flush_responses()
         close_step()
         if not parts:
             return
@@ -379,6 +380,9 @@ def project_responses(
     def open_call_param() -> str:
         return f"input[{min(pending.values())}]"
 
+    # The model cannot answer before it has every result of a step, so items recorded while a call
+    # is open belong to that step and its responses wait for the last one. A forked subagent inherits
+    # its parent's running calls with placeholder results between them.
     responses: list[dict[str, JsonValue]] = []
     # Gateway-run search results; they join the client's results of the same step.
     search_responses: list[dict[str, JsonValue]] = []
@@ -410,7 +414,6 @@ def project_responses(
         open_turn_unsigned = False
 
     def release_held() -> None:
-        flush_responses()
         user_turn(list(held))
         held.clear()
 
@@ -427,9 +430,7 @@ def project_responses(
         if role == "user" and pending:
             held.extend(_parts(item.get("content"), param=param))
             continue
-        if held and kind not in _TOOL_OUTPUTS and role not in ("system", "developer"):
-            raise invalid("Tool results are required before the next model step", open_call_param())
-        if kind not in _TOOL_OUTPUTS:
+        if kind not in _TOOL_OUTPUTS and not pending:
             flush_responses()
         if kind == "message":
             parts = _parts(item.get("content"), param=param)
@@ -438,7 +439,8 @@ def project_responses(
             elif role == "user":
                 user_turn(parts)
             elif role == "assistant":
-                place_system()
+                if not pending:
+                    place_system()
                 model_parts().parts.extend(parts)
             else:
                 raise invalid("Unsupported message role", param)
@@ -498,7 +500,6 @@ def project_responses(
             else:
                 text, images = _output_text(item.get("output"))
             if call_id in pending:
-                close_step()
                 responses.append(
                     {"functionResponse": {"id": call_id, "name": calls[call_id], "response": {"output": text}}}
                 )
@@ -507,7 +508,6 @@ def project_responses(
                 answered.add(call_id)
             elif call_id in answered and kind == "custom_tool_call_output":
                 # A code-mode notify() output after its exec call's own result.
-                flush_responses()
                 append_user([{"text": f"[Later exec output: call_id={call_id}]"}, {"text": text}, *images])
             elif call_id in call_ids and call_id not in calls:
                 raise invalid("Tool output precedes its call", param)
