@@ -59,6 +59,10 @@ from app.modules.model_sources.forwarding import (
 # OmniRoute and sub2api: 600 s); the first-frame and stream-idle bounds still apply.
 CLAUDE_HEADER_DEADLINE_SECONDS = 180.0
 
+# Anthropic can accept a stream with 200 and refuse it before any content. These
+# errors carry the status the same refusal has on the wire, so recovery treats both alike.
+_STARTUP_REFUSAL_STATUS = {"overloaded_error": 529, "rate_limit_error": 429}
+
 
 def _failure(code: str, message: str) -> ModelSourceForwardingError:
     return ModelSourceForwardingError(
@@ -175,61 +179,80 @@ async def _open_responses(
         await record_headers(
             prepared.source.id, prepared.credential_generation, response.headers, requested_at=requested_at
         )
-        with scheduler.fail_after(SOURCE_FIRST_FRAME_DEADLINE_SECONDS):
-            startup: list[str] = []
-            startup_bytes = 0
-            while True:
-                frame = await anext(events)
-                native_timing.feed(frame.encode())
-                if holder.first_frame_at is None:
-                    holder.first_frame_at = clock.monotonic()
-                startup_bytes += len(frame.encode())
-                if len(startup) >= 32 or startup_bytes > 64 * 1024:
-                    raise _failure("invalid_upstream_response", "Claude SSE startup exceeded its buffer limit")
-                startup.append(frame)
-                event = parse_sse_data_json(frame)
-                if event is None:
-                    if all(not line.strip() or line.startswith(":") for line in frame.splitlines()):
-                        continue
+        startup: list[str] = []
+        startup_bytes = 0
+        # message_start answers the request. Holding it for a refusal must not fail the
+        # stream: from there only the idle bound applies, a full buffer releases it, and a
+        # broken stream is reported in-stream with the usage it already carried.
+        message_started = False
+        held_failure: Exception | None = None
+        startup_deadline = clock.monotonic() + SOURCE_FIRST_FRAME_DEADLINE_SECONDS
+        while True:
+            if message_started:
+                try:
+                    frame = await anext(events)
+                except StopAsyncIteration:
                     break
-                if event.get("type") == "ping":
+                except Exception as exc:
+                    held_failure = exc
+                    break
+            else:
+                with scheduler.fail_after(startup_deadline - clock.monotonic()):
+                    frame = await anext(events)
+            native_timing.feed(frame.encode())
+            if holder.first_frame_at is None:
+                holder.first_frame_at = clock.monotonic()
+            startup_bytes += len(frame.encode())
+            buffer_full = len(startup) >= 32 or startup_bytes > 64 * 1024
+            if buffer_full and not message_started:
+                raise _failure("invalid_upstream_response", "Claude SSE startup exceeded its buffer limit")
+            startup.append(frame)
+            if buffer_full:
+                break
+            event = parse_sse_data_json(frame)
+            if event is None:
+                if all(not line.strip() or line.startswith(":") for line in frame.splitlines()):
                     continue
-                detail = event.get("error")
-                if (
-                    event.get("type") == "error"
-                    and isinstance(detail, dict)
-                    and detail.get("type") == "overloaded_error"
-                ):
-                    raise ModelSourceForwardingError(
-                        status_code=529,
-                        upstream_status_code=529,
+                break
+            if event.get("type") == "ping":
+                continue
+            detail = event.get("error")
+            if event.get("type") == "error" and isinstance(detail, dict):
+                refusal_status = _STARTUP_REFUSAL_STATUS.get(str(detail.get("type")))
+                if refusal_status is not None:
+                    refusal = ModelSourceForwardingError(
+                        status_code=refusal_status,
+                        upstream_status_code=refusal_status,
                         payload=cast(dict[str, JsonValue], _redact_json_value(event, secret)),
                         retry_after=response.headers.get("Retry-After"),
                         upstream_headers=public_headers(response.headers),
                     )
-                if event.get("type") == "message_start":
-                    message = event.get("message")
-                    if isinstance(message, dict):
-                        start_usage = message.get("usage")
-                        start_transformations = message.get("input_transformations")
-                        start_message_id = message.get("id")
-                        start_diagnostics = message.get("diagnostics")
-                        served = message.get("model")
-                        requested = cast(str, payload["model"])
-                        if isinstance(served, str) and served_model_substituted(requested, served):
-                            logger.warning(
-                                "claude_served_model_substituted source_id=%s conversation_id=%s "
-                                "requested_model=%s served_model=%s",
-                                prepared.source.id,
-                                prepared.conversation_id,
-                                requested,
-                                served,
-                            )
-                    if isinstance(message, dict) and message.get("content", []) == []:
-                        usage = message.get("usage", {})
-                        if isinstance(usage, dict) and usage.get("output_tokens", 0) == 0:
-                            continue
-                break
+                    if projection is not None:
+                        refusal.payload = _responses_error(refusal)
+                    raise refusal
+            if event.get("type") == "message_start":
+                message_started = True
+                message = event.get("message")
+                if isinstance(message, dict):
+                    start_usage = message.get("usage")
+                    start_transformations = message.get("input_transformations")
+                    start_message_id = message.get("id")
+                    start_diagnostics = message.get("diagnostics")
+                    served = message.get("model")
+                    requested = cast(str, payload["model"])
+                    if isinstance(served, str) and served_model_substituted(requested, served):
+                        logger.warning(
+                            "claude_served_model_substituted source_id=%s conversation_id=%s "
+                            "requested_model=%s served_model=%s",
+                            prepared.source.id,
+                            prepared.conversation_id,
+                            requested,
+                            served,
+                        )
+                # Anthropic reports a few output tokens here before it generates anything.
+                if isinstance(message, dict) and message.get("content", []) == []:
+                    continue
+            break
     except BaseException as exc:
         try:
             await events.aclose()
@@ -277,6 +300,8 @@ async def _open_responses(
         async def native_frames() -> AsyncGenerator[str]:
             for frame in startup:
                 yield frame
+            if held_failure is not None:
+                raise held_failure
             async for frame in events:
                 yield frame
 

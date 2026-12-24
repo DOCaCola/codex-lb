@@ -119,6 +119,24 @@ def test_model_aggregate_reset_when_specific_reset_missing():
     assert classify(headers)[0].until == NOW + timedelta(hours=80)
 
 
+@pytest.mark.parametrize("claim", ["five_hour", "seven_day", "seven_day_overage_included", None])
+def test_allowed_quota_reset_is_not_a_refusal_deadline(claim):
+    reset = str((NOW + timedelta(hours=80)).timestamp())
+    headers = {
+        f"{PREFIX}-status": "allowed",
+        f"{PREFIX}-5h-status": "allowed",
+        f"{PREFIX}-7d-status": "allowed",
+        f"{PREFIX}-7d_oi-status": "allowed_warning",
+        f"{PREFIX}-7d_oi-utilization": "0.8",
+        f"{PREFIX}-7d_oi-reset": reset,
+        f"{PREFIX}-reset": reset,
+    }
+    if claim is not None:
+        headers[f"{PREFIX}-representative-claim"] = claim
+    result = classify(headers)
+    assert [(r.scope, r.window, r.until) for r in result] == [("model", "unknown", NOW + timedelta(seconds=60))]
+
+
 @pytest.mark.parametrize("raw", ["nan", "inf", "1e308", "bad", "-1"])
 def test_invalid_model_reset_uses_default(raw):
     headers = overage_headers(now=NOW)

@@ -198,7 +198,10 @@ def classify_refusals(error: ModelSourceForwardingError, *, now: datetime) -> tu
     prefix = "anthropic-ratelimit-unified"
     shared = [window for window in ("5h", "7d") if headers.get(f"{prefix}-{window}-status") == "rejected"]
     unified = headers.get(f"{prefix}-status") == "rejected"
-    claim = headers.get(f"{prefix}-representative-claim", "")
+    # The claim and the aggregate reset name the window closest to its limit. While the
+    # quota is allowed that window did not cause the refusal, so its reset is no deadline.
+    allowed = headers.get(f"{prefix}-status") in {"allowed", "allowed_warning"}
+    claim = "" if allowed else headers.get(f"{prefix}-representative-claim", "")
     model_usage = _utilization(headers, "7d_oi")
     model_window_rejected = headers.get(f"{prefix}-7d_oi-status") == "rejected" or (
         model_usage is not None and model_usage >= 1
@@ -220,7 +223,7 @@ def classify_refusals(error: ModelSourceForwardingError, *, now: datetime) -> tu
     if claim_scope is None and account_limited != model_limited:
         claim_scope = "account" if account_limited else "model"
     retry = _retry_deadline(error.retry_after or headers.get("retry-after"), now)
-    aggregate = _reset(headers.get(f"{prefix}-reset"), now)
+    aggregate = None if allowed else _reset(headers.get(f"{prefix}-reset"), now)
     restrictions: list[Refusal] = []
     for scope, limited, windows in (
         ("account", account_limited, shared),
