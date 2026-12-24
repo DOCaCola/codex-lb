@@ -12,7 +12,7 @@ from app.modules.claude.credentials import ClaudeError
 from app.modules.claude.native import NativeObserver
 from app.modules.claude.request import cache_write_ttl
 from app.modules.claude.responses import Usage
-from app.modules.model_sources.catalog import source_model_cost_usd
+from app.modules.model_sources.catalog import source_model_cost_usd, source_model_is_priced
 from app.modules.model_sources.forwarding import SourceStreamUsageParser, SourceUsageHolder
 from tests.simulation.virtual_time import VirtualClock
 
@@ -272,8 +272,26 @@ def test_missing_price_is_not_free_and_explicit_zero_is_free(monkeypatch):
     model = source.models[0].model
     monkeypatch.setattr(pricing_catalog, "_prices", {})
     assert source_model_cost_usd(source, model, input_tokens=1, output_tokens=1) is None
+    assert not source_model_is_priced(source, model)
     monkeypatch.setattr(pricing_catalog, "_prices", {"claude-haiku-4-5": ModelPrice(0, 0, 0, 0, 0)})
     assert source_model_cost_usd(source, model, input_tokens=1, output_tokens=1) == 0
+    assert source_model_is_priced(source, model)
+
+
+@pytest.mark.parametrize(
+    ("kind", "model", "priced"),
+    [
+        ("antigravity", "antigravity/claude-haiku-4-5", True),
+        ("antigravity", "antigravity/unknown-model", False),
+        ("openai_apikey", "openai-apikey/gpt-5", True),
+        ("openrouter", "openrouter/vendor/unknown-model", True),
+        ("openai_compatible", "unknown-model", False),
+    ],
+)
+def test_source_model_is_priced_follows_settlement(kind, model, priced):
+    source = ModelSource(id="source", name="Source", kind=kind, base_url="https://invalid.test")
+    source.models = [ModelSourceModel(model=model, is_enabled=True)]
+    assert source_model_is_priced(source, model) is priced
 
 
 def test_unreported_cache_creation_and_reasoning_stay_unknown():

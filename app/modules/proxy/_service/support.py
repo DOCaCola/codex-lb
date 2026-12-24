@@ -1293,6 +1293,9 @@ class _WebSocketRequestState:
     # one conversation cannot downgrade another conversation from the same
     # Codex client process.
     source_websocket_fallback_identities: tuple[str, ...] = ()
+    # True when pooled cost-share admission succeeded only via a model source
+    # price for a model missing from the global OpenAI catalog.
+    source_priced_admission_override: bool = False
     request_usage_budget: ApiKeyRequestUsageBudget | None = None
     # The budget the persisted API-key reservation was last grown to after the
     # HTTP bridge injected its own ``previous_response_id`` (issue #2090).

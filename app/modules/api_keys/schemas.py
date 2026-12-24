@@ -5,10 +5,12 @@ from datetime import datetime
 from pydantic import Field
 
 from app.modules.accounts.provider_accounts import AccountProvider
+from app.modules.api_keys.pool_share import PoolShare
 from app.modules.shared.schemas import DashboardModel
 
 
 class LimitRuleCreate(DashboardModel):
+    pool_share: PoolShare | None = None
     limit_type: str = Field(pattern=r"^(total_tokens|input_tokens|output_tokens|cost_usd|credits)$")
     limit_window: str = Field(pattern=r"^(daily|weekly|monthly|5h|7d)$")
     max_value: int = Field(ge=1)
@@ -16,6 +18,7 @@ class LimitRuleCreate(DashboardModel):
 
 
 class LimitRuleResponse(DashboardModel):
+    pool_share: PoolShare | None = Field(default=None, exclude_if=lambda value: value is None)
     id: int
     limit_type: str
     limit_window: str

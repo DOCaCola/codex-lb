@@ -377,6 +377,22 @@ def source_model_supported_tool_types(source: ModelSource, model: str) -> frozen
     return frozenset(supported)
 
 
+def source_model_is_priced(source: ModelSource, model: str, *, include_audio: bool = False) -> bool:
+    """Whether settlement can price a request for ``model`` on this source."""
+    entry = _enabled_source_model(source, model)
+    if entry is None:
+        return False
+    if source.kind == "openrouter":
+        # OpenRouter reports the charge with each response.
+        return True
+    if source.kind in ("claude", "antigravity", "openai_apikey"):
+        # Priced from the global catalog, as in ``source_model_cost_usd``.
+        return source_model_cost_usd(source, model, input_tokens=1, output_tokens=1) is not None
+    if entry.input_per_1m is not None or entry.cached_input_per_1m is not None or entry.output_per_1m is not None:
+        return True
+    return include_audio and entry.audio_per_minute is not None
+
+
 def source_model_cost_usd(
     source: ModelSource,
     model: str,

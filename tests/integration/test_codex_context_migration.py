@@ -24,7 +24,8 @@ PREVIOUS_TELEMETRY_MERGE = "20261213_000000_merge_context_and_telemetry_heads"
 FORK_HEAD = "20261220_010000_merge_upstream_codex_context_heads"
 CREDIT_HEAD = "20261219_000000_scale_api_key_credit_counters"
 PREDICTION_HEAD = "20261224_000000_model_prediction_modes"
-CURRENT_HEAD = "20261224_010000_merge_usage_limit_and_prediction_heads"
+USAGE_LIMIT_HEAD = "20261224_010000_merge_usage_limit_and_prediction_heads"
+CURRENT_HEAD = "20261224_020000_merge_pool_share_and_fork_heads"
 
 
 @pytest.mark.parametrize(
@@ -45,6 +46,7 @@ CURRENT_HEAD = "20261224_010000_merge_usage_limit_and_prediction_heads"
         FORK_HEAD,
         CREDIT_HEAD,
         PREDICTION_HEAD,
+        USAGE_LIMIT_HEAD,
     ],
 )
 async def test_deployed_context_and_fresh_upstream_upgrade_to_single_head(tmp_path, starting_revision):
@@ -69,6 +71,7 @@ async def test_deployed_context_and_fresh_upstream_upgrade_to_single_head(tmp_pa
             FORK_HEAD,
             CREDIT_HEAD,
             PREDICTION_HEAD,
+            USAGE_LIMIT_HEAD,
         }:
             db.execute(
                 "INSERT INTO codex_context_sessions VALUES ('00000000-0000-4000-8000-000000000011','key','owner')"
@@ -93,6 +96,7 @@ async def test_deployed_context_and_fresh_upstream_upgrade_to_single_head(tmp_pa
             FORK_HEAD,
             CREDIT_HEAD,
             PREDICTION_HEAD,
+            USAGE_LIMIT_HEAD,
         }:
             db.execute(
                 "UPDATE dashboard_settings SET password_hash = ?, totp_secret_encrypted = ?, "
@@ -112,6 +116,7 @@ async def test_deployed_context_and_fresh_upstream_upgrade_to_single_head(tmp_pa
             FORK_HEAD,
             CREDIT_HEAD,
             PREDICTION_HEAD,
+            USAGE_LIMIT_HEAD,
         }:
             db.execute(
                 "INSERT INTO dashboard_users "
@@ -148,6 +153,7 @@ async def test_deployed_context_and_fresh_upstream_upgrade_to_single_head(tmp_pa
             FORK_HEAD,
             CREDIT_HEAD,
             PREDICTION_HEAD,
+            USAGE_LIMIT_HEAD,
         }:
             assert db.execute("SELECT id FROM dashboard_users WHERE username = 'admin'").fetchone() == (
                 "existing-admin",

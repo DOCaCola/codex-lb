@@ -112,6 +112,7 @@ from app.core.resilience.websocket_reclaim import get_idle_websocket_reclaimer
 from app.core.types import JsonValue
 from app.core.upstream_proxy import UpstreamProxyRouteError
 from app.core.usage.logs import CANCELLED_STATUS, WEBSOCKET_CONNECTION_LIMIT_ERROR_CODE
+from app.core.usage.pricing import get_pricing_for_model
 from app.core.usage.request_operation import refine_responses_operation
 from app.core.usage.service_tiers import billable_service_tier
 from app.core.utils.body_work import is_heavy_body, run_body_work
@@ -129,10 +130,12 @@ from app.modules.api_keys.service import (
     ApiKeyInvalidError,
     ApiKeysService,
 )
+from app.modules.model_sources.catalog import source_model_is_priced
 from app.modules.model_sources.selection import (
     ResponsesModelSourceOwnership,
     resolve_responses_model_source_ownership,
     responses_model_is_source_owned,
+    select_responses_model_source,
 )
 from app.modules.model_sources.websocket import SourceWebSocketReceiver, handle_source_frame
 from app.modules.model_sources.websocket_fallback import (
@@ -2630,6 +2633,31 @@ class _WebSocketMixin:
                     )
                     continue
 
+                if (
+                    request_state is not None
+                    and upstream is not None
+                    and account is not None
+                    and request_state.source_priced_admission_override
+                ):
+                    pool_price_message = "Pool share requires a priced model"
+                    await proxy._emit_websocket_connect_failure(
+                        websocket,
+                        client_send_lock=client_send_lock,
+                        account_id=account.id,
+                        api_key=request_state.api_key or api_key,
+                        request_state=request_state,
+                        status_code=429,
+                        payload=openai_error(
+                            "rate_limit_exceeded",
+                            pool_price_message,
+                            error_type="rate_limit_error",
+                        ),
+                        error_code="rate_limit_exceeded",
+                        error_message=pool_price_message,
+                        downstream_activity=downstream_activity,
+                    )
+                    continue
+
                 if request_state is not None and await _websocket_full_resend_conflicts_with_visible_pending(
                     request_state,
                     pending_requests,
@@ -4367,6 +4395,26 @@ class _WebSocketMixin:
                 client_metadata=client_metadata,
             ),
         )
+        # Only a pooled cost limit needs a price at admission. A model without
+        # a global price may still be priced by the source that serves it.
+        source_priced = False
+        if (
+            refreshed_api_key is not None
+            and any(
+                limit.limit_type == "cost_usd" and limit.pool_share is not None for limit in refreshed_api_key.limits
+            )
+            and not source_route_excluded
+            and get_pricing_for_model(responses_payload.model) is None
+        ):
+            selected_source = await select_responses_model_source(
+                responses_payload.model,
+                refreshed_api_key,
+                raw_model=raw_source_model,
+                require_streaming=True,
+                advance_rotation=False,
+                model_redirect=resolution.redirect,
+            )
+            source_priced = selected_source is not None and source_model_is_priced(*selected_source)
         reservation = await proxy._reserve_websocket_api_key_usage(
             refreshed_api_key,
             request_model=responses_payload.model,
@@ -4374,6 +4422,7 @@ class _WebSocketMixin:
                 dict(responses_payload.to_payload()).get("service_tier")
             ),
             request_usage_budget=estimate_api_key_request_usage(responses_payload),
+            request_model_priced=True if source_priced else None,
         )
         heavy_body = is_heavy_body(body_bytes)
         try:
@@ -4423,6 +4472,7 @@ class _WebSocketMixin:
         request_state.model_redirect = resolution.redirect
         request_state.source_route_excluded = source_route_excluded
         request_state.source_websocket_fallback_identities = source_websocket_fallback_identities(headers)
+        request_state.source_priced_admission_override = source_priced
         request_state.responses_lite_model = next_responses_lite_model
         request_state.expose_stale_previous_response_classifier = codex_session_affinity
         request_state.require_security_work_authorized = capability_route.require_security_work_authorized
@@ -4838,6 +4888,25 @@ class _WebSocketMixin:
                     error_type="server_error",
                 ),
                 error_code="model_source_requires_http_transport",
+                error_message=message,
+                downstream_activity=downstream_activity,
+            )
+            return None, None
+        if request_state.source_priced_admission_override:
+            message = "Pool share requires a priced model"
+            await proxy._emit_websocket_connect_failure(
+                websocket,
+                client_send_lock=client_send_lock,
+                account_id=None,
+                api_key=request_state.api_key or api_key,
+                request_state=request_state,
+                status_code=429,
+                payload=openai_error(
+                    "rate_limit_exceeded",
+                    message,
+                    error_type="rate_limit_error",
+                ),
+                error_code="rate_limit_exceeded",
                 error_message=message,
                 downstream_activity=downstream_activity,
             )

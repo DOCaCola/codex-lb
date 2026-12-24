@@ -248,7 +248,13 @@ async def image_response(
             request, exc.status, exc.payload, headers={"Retry-After": exc.retry_after} if exc.retry_after else None
         )
 
-    reservation = await api._enforce_request_limits(api_key, request_model=payload.model, request_service_tier=None)
+    reservation = await api._enforce_request_limits(
+        api_key,
+        request_model=payload.model,
+        request_service_tier=None,
+        # OpenRouter reports the charge with the image response.
+        request_model_priced=True,
+    )
     stack = AsyncExitStack()
     transport = SourceStreamTransport(stack, scheduler=REAL_SCHEDULER)
     usage: SourceUsage | None = None

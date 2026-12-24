@@ -17,6 +17,7 @@ from app.core.clock import REAL_SCHEDULER
 from app.core.crypto import TokenEncryptor
 from app.core.errors import openai_error
 from app.core.types import JsonValue
+from app.core.usage.pricing import get_pricing_for_model
 from app.core.utils.shared_future import _await_cleanup_deferring_cancellation
 from app.db.models import ModelSource
 from app.db.session import detach_session_objects, get_background_session
@@ -31,7 +32,7 @@ from app.modules.model_sources.forwarding import (
 )
 from app.modules.model_sources.repository import ModelSourcesRepository
 from app.modules.model_sources.selection import allowed_source_ids_for_api_key
-from app.modules.openai_api.schemas import OPENAI_API_KIND
+from app.modules.openai_api.schemas import OPENAI_API_KIND, OPENAI_API_MODEL_PREFIX
 from app.modules.openrouter.images import OwnedImageStream
 
 MAX_IMAGE_RESPONSE_BYTES = 100 * 1024 * 1024
@@ -129,7 +130,12 @@ async def image_response(
     from app.modules.proxy import api
 
     headers = dict(rate_limit_headers)
-    reservation = await api._enforce_request_limits(api_key, request_model=model, request_service_tier=None)
+    reservation = await api._enforce_request_limits(
+        api_key,
+        request_model=model,
+        request_service_tier=None,
+        request_model_priced=get_pricing_for_model(model.removeprefix(OPENAI_API_MODEL_PREFIX)) is not None,
+    )
     source: ModelSource | None = None
     usage: SourceUsage | None = None
     completed = False
