@@ -390,6 +390,8 @@ class ClaudeAccountResponse(DashboardModel):
     automatic_reset_at: datetime | None
     state: AccountState
     quota: QuotaStatus
+    # The 5h countdown has not started, so a warm-up request would start it.
+    five_hour_window_idle: bool
 
 
 class ClaudeAccountsResponse(DashboardModel):

@@ -30,6 +30,7 @@ import {
   AccountProbeRequestSchema,
   AccountProbeResponseSchema,
   AccountRefreshResponseSchema,
+  AccountWarmupResponseSchema,
   ConsumeRateLimitResetCreditResponseSchema,
   ManualOauthCallbackRequestSchema,
   ManualOauthCallbackResponseSchema,
@@ -250,6 +251,11 @@ export function probeAccount(accountId: string, payload?: unknown) {
 /** Fetches the account's usage, limits and plan now; sends no model request. */
 export function refreshAccount(accountId: string) {
   return post(`${ACCOUNTS_BASE_PATH}/${encodeURIComponent(accountId)}/refresh`, AccountRefreshResponseSchema);
+}
+
+/** Sends the configured warm-up message so the account's idle 5h countdown starts. */
+export function startFiveHourWindow(accountId: string) {
+  return post(`${ACCOUNTS_BASE_PATH}/${encodeURIComponent(accountId)}/warmup`, AccountWarmupResponseSchema);
 }
 
 export function exportAccountAuth(accountId: string) {

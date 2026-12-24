@@ -18,6 +18,7 @@ import {
   reactivateAccount,
   refreshAccount,
   setAccountAlias,
+  startFiveHourWindow,
   updateAccount,
   updateAccountCreditPolicy,
   updateAccountLimitWarmup,
@@ -199,6 +200,17 @@ export function useAccountMutations() {
     },
   });
 
+  const startWindowMutation = useMutation({
+    mutationFn: (accountId: string) => startFiveHourWindow(accountId),
+    onSuccess: (_data, accountId) => {
+      toast.success(t("accounts.toasts.windowStarted"));
+      void invalidateAccountRelatedQueries(queryClient, accountId);
+    },
+    onError: (error: Error) => {
+      toast.error(error.message || t("accounts.toasts.windowStartFailed"));
+    },
+  });
+
   const usageResetMutation = useMutation({
     mutationFn: ({ accountId }: { accountId: string }) => {
       if (usageResetRedeemRequestRef.current?.accountId !== accountId) {
@@ -363,6 +375,7 @@ export function useAccountMutations() {
     deleteMutation,
     probeMutation,
     refreshMutation,
+    startWindowMutation,
     usageResetMutation,
     exportAuthMutation,
     limitWarmupMutation,

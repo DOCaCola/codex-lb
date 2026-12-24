@@ -16,7 +16,12 @@ from app.core.usage.types import UsageWindowRow
 from app.core.utils.time import utcnow
 from app.db.models import Account, AccountLimitWarmup, AccountStatus, DashboardSettings, UsageHistory
 from app.modules.limit_warmup import service as limit_warmup_service
-from app.modules.limit_warmup.service import LimitWarmupSendResult, LimitWarmupService, StreamingLimitWarmupSender
+from app.modules.limit_warmup.service import (
+    LimitWarmupSendResult,
+    LimitWarmupService,
+    StreamingLimitWarmupSender,
+    is_five_hour_window_idle,
+)
 from app.modules.usage.repository import AccountUsageLimitSnapshot
 
 pytestmark = pytest.mark.unit
@@ -92,6 +97,36 @@ async def _run_after_usage_refresh(service: LimitWarmupService, **kwargs: Any) -
     kwargs.setdefault("usage_limit_secondary", {})
     kwargs.setdefault("usage_limit_monthly", {})
     await service.run_after_usage_refresh(**kwargs)
+
+
+@pytest.mark.parametrize(
+    ("observed_ago", "remaining", "warmup", "idle"),
+    [
+        (30, 18_000, None, True),
+        (30, 17_900, None, False),
+        (600, 18_000, None, False),
+        (30, 18_000, ("succeeded", 20), False),
+        (30, 18_000, ("succeeded", 45), False),
+        (30, 18_000, ("succeeded", 120), True),
+        (30, 18_000, ("failed", 20), True),
+    ],
+    ids=["sliding", "counting", "old-reading", "before-warmup", "just-after-warmup", "long-after-warmup", "failed"],
+)
+def test_five_hour_window_is_idle_only_on_a_current_sliding_reading(
+    observed_ago: int, remaining: int, warmup: tuple[str, int] | None, idle: bool
+) -> None:
+    now = datetime(2026, 12, 24, 12)
+    observed_at = now - timedelta(seconds=observed_ago)
+    entry = _usage(
+        "acc_1",
+        used_percent=0.0,
+        reset_at=int(observed_at.replace(tzinfo=timezone.utc).timestamp()) + remaining,
+        recorded_at=observed_at,
+    )
+    last_warmup = (
+        AccountLimitWarmup(status=warmup[0], completed_at=now - timedelta(seconds=warmup[1])) if warmup else None
+    )
+    assert is_five_hour_window_idle(entry, now=now, last_warmup=last_warmup) is idle
 
 
 class FakeWarmupRepo:

@@ -14,6 +14,7 @@ function renderDetail(account: AccountSummary, props: Partial<AccountDetailProps
     onResume: vi.fn(),
     onProbe: vi.fn(),
     onRefresh: vi.fn(),
+    onStartWindow: vi.fn(),
     onResetUsage: vi.fn(),
     onSetAlias: vi.fn().mockResolvedValue(undefined),
     onDelete: vi.fn(),
@@ -220,6 +221,23 @@ describe("AccountDetail", () => {
   it.each(["reauth_required", "deactivated"] as const)("disables refresh for %s accounts", (status) => {
     renderDetail(createAccountSummary({ status }));
     expect(screen.getByRole("button", { name: "Refresh" })).toBeDisabled();
+  });
+
+  it("starts an idle 5h window of an active account", async () => {
+    const account = createAccountSummary({ fiveHourWindowIdle: true });
+    const { onStartWindow } = renderDetail(account);
+    await userEvent.click(screen.getByRole("button", { name: "Start 5h window" }));
+    expect(onStartWindow).toHaveBeenCalledExactlyOnceWith(account.accountId);
+  });
+
+  it.each([
+    { fiveHourWindowIdle: false },
+    { fiveHourWindowIdle: true, status: "paused" },
+    { fiveHourWindowIdle: true, status: "quota_exceeded" },
+    { fiveHourWindowIdle: true, status: "reauth_required" },
+  ])("offers no window start for %j", (overrides) => {
+    renderDetail(createAccountSummary(overrides));
+    expect(screen.queryByRole("button", { name: "Start 5h window" })).not.toBeInTheDocument();
   });
 
   it("probes active accounts from the account menu", async () => {

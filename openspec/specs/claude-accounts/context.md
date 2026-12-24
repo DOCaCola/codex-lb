@@ -462,7 +462,8 @@ Historical evidence (source/comments inspected at the following revisions):
 
 Claude quota bars, list cells, credential rows, pause button and routing selector
 reuse Codex components. Unknown/stale/over-quota observations remain explicit.
-No OpenAI workspace, subscription-credit or warm-up state is invented for Claude.
+No OpenAI workspace or subscription-credit state is invented for Claude, and automatic
+warm-up covers Codex accounts only. An operator can start an idle 5h window by hand.
 Normal/burn-first/preserve is stored per Claude account and supplied to the existing
 shared candidate; hard owners, eligible affinity and strategy-specific exceptions
 remain unchanged.

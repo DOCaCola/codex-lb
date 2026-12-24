@@ -209,6 +209,7 @@ describe("Unified provider accounts", () => {
             turboUltrafast: true,
             turboAutoOff: true,
             turboModels: [],
+            fiveHourWindowIdle: false,
           },
         ],
         openRouterAccounts: [

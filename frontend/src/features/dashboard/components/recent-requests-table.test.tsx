@@ -696,6 +696,7 @@ describe("RecentRequestsTable", () => {
              turboUltrafast: true,
              turboAutoOff: true,
              turboModels: [],
+             fiveHourWindowIdle: false,
            },
          ]}
         requests={[

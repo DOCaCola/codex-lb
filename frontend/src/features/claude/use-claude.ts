@@ -50,9 +50,13 @@ export function useClaude() {
     mutationFn: api.refreshAccount,
     onSuccess: invalidate,
   });
+  const startWindow = useMutation({
+    mutationFn: api.startFiveHourWindow,
+    onSuccess: invalidate,
+  });
   const remove = useMutation({
     mutationFn: api.deleteAccount,
     onSuccess: invalidate,
   });
-  return { enroll, reconnect, confirmReconnect, discardReconnect, start, complete, update, refresh, remove };
+  return { enroll, reconnect, confirmReconnect, discardReconnect, start, complete, update, refresh, startWindow, remove };
 }

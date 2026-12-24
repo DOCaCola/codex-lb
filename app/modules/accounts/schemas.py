@@ -147,6 +147,8 @@ class AccountSummary(DashboardModel):
     turbo_ultrafast: bool = True
     turbo_auto_off: bool = True
     turbo_models: list[AccountTurboModel] = Field(default_factory=list)
+    # The 5h countdown has not started, so a warm-up request would start it.
+    five_hour_window_idle: bool = False
     # True when another account row in the same response shares this real email,
     # ChatGPT account identity, and workspace slot.
     # Operators see this after a token-invalidation cascade where re-adding
@@ -367,6 +369,11 @@ class AccountProbeResponse(DashboardModel):
 
 
 class AccountRefreshResponse(DashboardModel):
+    status: str
+    account_id: str
+
+
+class AccountWarmupResponse(DashboardModel):
     status: str
     account_id: str
 

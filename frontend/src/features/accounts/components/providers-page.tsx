@@ -85,6 +85,7 @@ export function ProvidersPage() {
     setAliasMutation,
     probeMutation,
     refreshMutation,
+    startWindowMutation,
     usageResetMutation,
     limitWarmupMutation,
     turboMutation,
@@ -196,6 +197,7 @@ export function ProvidersPage() {
     setAliasMutation.isPending ||
     probeMutation.isPending ||
     refreshMutation.isPending ||
+    startWindowMutation.isPending ||
     usageResetMutation.isPending ||
     limitWarmupMutation.isPending ||
     turboMutation.isPending ||
@@ -215,6 +217,7 @@ export function ProvidersPage() {
     getErrorMessageOrNull(setAliasMutation.error) ||
     getErrorMessageOrNull(probeMutation.error) ||
     getErrorMessageOrNull(refreshMutation.error) ||
+    getErrorMessageOrNull(startWindowMutation.error) ||
     getErrorMessageOrNull(usageResetMutation.error) ||
     getErrorMessageOrNull(limitWarmupMutation.error) ||
     getErrorMessageOrNull(turboMutation.error) ||
@@ -422,6 +425,7 @@ export function ProvidersPage() {
                                 void probeMutation.mutateAsync({ accountId })
                               }
                               onRefresh={(accountId) => void refreshMutation.mutateAsync(accountId)}
+                              onStartWindow={(accountId) => void startWindowMutation.mutateAsync(accountId)}
                               onResetUsage={(accountId) =>
                                 usageResetDialog.show(accountId)
                               }

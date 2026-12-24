@@ -41,7 +41,7 @@ from app.modules.claude.metadata import (
     refresh_due,
 )
 from app.modules.claude.model_selection import effective_selections
-from app.modules.claude.quota import extra_usage_enabled, quota_status, with_recent_usage
+from app.modules.claude.quota import extra_usage_enabled, five_hour_window_idle, quota_status, with_recent_usage
 from app.modules.claude.quota_evidence import capture_quota_recovery, reconcile_usage
 from app.modules.claude.repository import ClaudeRepository
 from app.modules.claude.schemas import (
@@ -94,6 +94,9 @@ class ClaudeService:
 
     async def list_accounts(self, lookbacks: RecentLookbacks) -> list[ClaudeAccountResponse]:
         return await self._responses(await self.repository.list_accounts(), lookbacks)
+
+    async def get_account(self, source_id: str) -> ClaudeAccountResponse:
+        return await self._single_response(await self._get(source_id))
 
     async def import_account(self, payload: ClaudeImport) -> ClaudeAccountResponse:
         imported = payload.credentials.claudeAiOauth
@@ -628,6 +631,7 @@ class ClaudeService:
         automatic_resets = (
             expected_automatic_weekly_resets(row, state, now.replace(tzinfo=UTC)) if automatic_redemption else []
         )
+        quota = quota_status(state, now=now.replace(tzinfo=UTC))
         return ClaudeAccountResponse(
             plan_type=plan,
             quota_weights=quota_weights(plan),
@@ -645,7 +649,8 @@ class ClaudeService:
             reset_grant_nearest_expires_at=min(expiries, default=None),
             automatic_reset_at=min(automatic_resets, default=None),
             state=state,
-            quota=with_recent_usage(quota_status(state, now=now.replace(tzinfo=UTC)), baselines, lookbacks, now),
+            quota=with_recent_usage(quota, baselines, lookbacks, now),
+            five_hour_window_idle=five_hour_window_idle(quota),
         )
 
 

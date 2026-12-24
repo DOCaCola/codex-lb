@@ -1575,6 +1575,19 @@ export const handlers = [
     return HttpResponse.json({ status: "refreshed", accountId });
   }),
 
+  http.post("/api/accounts/:accountId/warmup", ({ params }) => {
+    const accountId = String(params.accountId);
+    const account = findAccount(accountId);
+    if (!account) {
+      return HttpResponse.json(
+        { error: { code: "account_not_found", message: "Account not found" } },
+        { status: 404 },
+      );
+    }
+    account.fiveHourWindowIdle = false;
+    return HttpResponse.json({ status: "started", accountId });
+  }),
+
   http.post("/api/accounts/:accountId/probe", ({ params }) => {
     const accountId = String(params.accountId);
     const account = findAccount(accountId);

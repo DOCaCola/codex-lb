@@ -35,6 +35,7 @@ const account: ClaudeAccount = {
   availableResetGrants: null,
   resetGrantNearestExpiresAt: null,
   automaticResetAt: null,
+  fiveHourWindowIdle: false,
   state: {
     subscription: null,
     subscription_updated_at: null,
@@ -122,6 +123,33 @@ describe("Claude shared account surfaces", () => {
     expect(screen.queryByText(/Claude OAuth/)).not.toBeInTheDocument();
     expect(screen.getByText(failed.state.subscription_error)).toHaveAttribute("role", "alert");
     expect(screen.queryByRole("combobox", { name: /subscription|plan/i })).not.toBeInTheDocument();
+  });
+
+  it("offers to start an idle 5h window and reports a refused warm-up", async () => {
+    const warmups: string[] = [];
+    server.use(
+      http.post("/api/claude-accounts/:id/warmup", ({ params }) => {
+        warmups.push(String(params.id));
+        return HttpResponse.json(
+          { error: { code: "claude_warmup_failed", message: "Overloaded" } },
+          { status: 502 },
+        );
+      }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const page = (selected: ClaudeAccount) => (
+      <QueryClientProvider client={client}><MemoryRouter>
+        <ClaudeAccountControls account={selected} readOnly={false} onCreated={vi.fn()}>{({ detail }) => detail}</ClaudeAccountControls>
+      </MemoryRouter></QueryClientProvider>
+    );
+    const view = render(page(account));
+    expect(screen.queryByRole("button", { name: "Start 5h window" })).not.toBeInTheDocument();
+    view.rerender(page({ ...account, fiveHourWindowIdle: true, isEnabled: false }));
+    expect(screen.queryByRole("button", { name: "Start 5h window" })).not.toBeInTheDocument();
+    view.rerender(page({ ...account, fiveHourWindowIdle: true }));
+    await userEvent.click(screen.getByRole("button", { name: "Start 5h window" }));
+    expect(await screen.findByText("Overloaded")).toHaveAttribute("role", "alert");
+    expect(warmups).toEqual([account.id]);
   });
 
   it("uses responsive quota columns only when there are several windows", () => {

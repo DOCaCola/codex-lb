@@ -31,6 +31,7 @@ from app.modules.accounts.schemas import (
     AccountUsageTrend,
     UsageTrendPoint,
 )
+from app.modules.limit_warmup.service import is_five_hour_window_idle
 from app.modules.proxy._load_balancer.quota_recovery import standard_quota_status_from_account
 from app.modules.proxy._load_balancer.types import RuntimeState
 from app.modules.rate_limit_reset_credits.automatic import expected_automatic_resets
@@ -414,6 +415,7 @@ def _account_to_summary(
         turbo_ultrafast=account.turbo_ultrafast,
         turbo_auto_off=account.turbo_auto_off,
         turbo_models=_turbo_models(account.id),
+        five_hour_window_idle=is_five_hour_window_idle(primary_usage, now=now, last_warmup=limit_warmup),
         is_email_duplicate=is_email_duplicate,
         available_reset_credits=reset_credits_snapshot.available_count if reset_credits_snapshot else 0,
         reset_credit_nearest_expires_at=(reset_credits_snapshot.nearest_expires_at if reset_credits_snapshot else None),

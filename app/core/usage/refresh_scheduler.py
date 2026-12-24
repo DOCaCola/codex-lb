@@ -4,10 +4,10 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import AsyncGenerator, Collection
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Protocol, cast
+from typing import Protocol, cast
 
 from app.core.balancer.logic import RATE_LIMITED_MIN_COOLDOWN_SECONDS, reauth_reason_blocks_routing
 from app.core.plan_types import normalize_account_plan_type
@@ -17,10 +17,15 @@ from app.core.usage import capacity_for_plan, default_window_minutes, select_lon
 from app.core.usage.quota import account_credit_policy
 from app.core.usage.refresh_policy import USAGE_REFRESH_INTERVAL_SECONDS
 from app.core.utils.time import naive_utc_to_epoch
-from app.db.models import Account, AccountLimitWarmup, AccountStatus, UsageHistory
+from app.db.models import Account, AccountStatus, UsageHistory
 from app.db.session import detach_session_objects, get_background_session
 from app.modules.accounts.background_repository import BackgroundAccountsRepository
 from app.modules.accounts.repository import AccountsRepository
+from app.modules.limit_warmup.background import (
+    BackgroundLimitWarmupRepository,
+    BackgroundRequestLogsRepository,
+    background_accounts_repo,
+)
 from app.modules.limit_warmup.repository import LimitWarmupRepository
 from app.modules.limit_warmup.reset_evidence import recover_current_reset_evidence
 from app.modules.limit_warmup.service import (
@@ -33,7 +38,6 @@ from app.modules.limit_warmup.service import (
 from app.modules.proxy.account_cache import get_account_selection_cache, record_account_quota_status
 from app.modules.proxy.client_usage_cache import get_client_usage_cache
 from app.modules.proxy.load_balancer import background_recovery_state_from_account, effective_routing_tunables
-from app.modules.request_logs.repository import RequestLogsRepository
 from app.modules.settings.repository import SettingsRepository
 from app.modules.usage import updater as usage_updater_module
 from app.modules.usage.mappers import usage_history_to_window_row
@@ -110,66 +114,6 @@ class _LatestUsageRepository(Protocol):
         *,
         account_ids: Collection[str] | None = None,
     ) -> dict[str, UsageHistory]: ...
-
-
-class _BackgroundLimitWarmupRepository:
-    async def latest_by_account(self, account_ids: list[str]) -> dict[str, AccountLimitWarmup]:
-        async with get_background_session() as session:
-            attempts = await LimitWarmupRepository(session).latest_by_account(account_ids)
-            detach_session_objects(session)
-            return attempts
-
-    async def try_create_attempt(
-        self,
-        *,
-        account_id: str,
-        window: str,
-        reset_at: int,
-        model: str,
-        attempted_at: datetime,
-        status: str = "pending",
-        reset_at_tolerance_seconds: int = 0,
-        require_no_prior_attempt: bool = False,
-    ) -> AccountLimitWarmup | None:
-        async with get_background_session() as session:
-            attempt = await LimitWarmupRepository(session).try_create_attempt(
-                account_id=account_id,
-                window=window,
-                reset_at=reset_at,
-                model=model,
-                attempted_at=attempted_at,
-                status=status,
-                reset_at_tolerance_seconds=reset_at_tolerance_seconds,
-                require_no_prior_attempt=require_no_prior_attempt,
-            )
-            detach_session_objects(session)
-            return attempt
-
-    async def complete_attempt(
-        self,
-        attempt_id: int,
-        *,
-        status: str,
-        completed_at: datetime,
-        error_code: str | None = None,
-        error_message: str | None = None,
-    ) -> AccountLimitWarmup | None:
-        async with get_background_session() as session:
-            attempt = await LimitWarmupRepository(session).complete_attempt(
-                attempt_id,
-                status=status,
-                completed_at=completed_at,
-                error_code=error_code,
-                error_message=error_message,
-            )
-            detach_session_objects(session)
-            return attempt
-
-
-class _BackgroundRequestLogsRepository:
-    async def add_log(self, *args: Any, **kwargs: Any) -> object:
-        async with get_background_session() as session:
-            return await RequestLogsRepository(session).add_log(*args, **kwargs)
 
 
 @dataclass(slots=True)
@@ -345,11 +289,11 @@ class UsageRefreshScheduler:
                             dashboard_settings=dashboard_settings,
                         )
                 warmup_service = LimitWarmupService(
-                    cast(Any, _BackgroundLimitWarmupRepository()),
-                    cast(Any, _BackgroundRequestLogsRepository()),
+                    BackgroundLimitWarmupRepository(),
+                    BackgroundRequestLogsRepository(),
                     sender=StreamingLimitWarmupSender(
                         cast(AccountsRepository, BackgroundAccountsRepository()),
-                        accounts_repo_factory=_background_accounts_repo,
+                        accounts_repo_factory=background_accounts_repo,
                     ),
                 )
                 await warmup_service.run_after_usage_refresh(
@@ -413,15 +357,6 @@ def _usage_refresh_slice_seconds(interval_seconds: int, account_count: int) -> f
 async def _invalidate_usage_refresh_caches() -> None:
     await get_client_usage_cache().invalidate()
     get_account_selection_cache().invalidate()
-
-
-@contextlib.asynccontextmanager
-async def _background_accounts_repo() -> AsyncGenerator[AccountsRepository]:
-    async with get_background_session() as session:
-        try:
-            yield AccountsRepository(session)
-        finally:
-            detach_session_objects(session)
 
 
 async def reconcile_recoverable_account_statuses(

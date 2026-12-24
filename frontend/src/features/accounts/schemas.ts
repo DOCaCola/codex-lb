@@ -132,6 +132,8 @@ export const AccountSummarySchema = z.object({
   turboUltrafast: z.boolean().default(true),
   turboAutoOff: z.boolean().default(true),
   turboModels: z.array(AccountTurboModelSchema).default([]),
+  /** The 5h countdown has not started, so a warm-up request would start it. */
+  fiveHourWindowIdle: z.boolean().default(false),
   isEmailDuplicate: z.boolean().optional(),
   availableResetCredits: z.number().nullable().optional(),
   resetCreditNearestExpiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
@@ -257,6 +259,11 @@ export const AccountUsageResetConsumeRequestSchema = z.object({
 
 export const AccountRefreshResponseSchema = z.object({
   status: z.literal("refreshed"),
+  accountId: z.string(),
+});
+
+export const AccountWarmupResponseSchema = z.object({
+  status: z.literal("started"),
   accountId: z.string(),
 });
 

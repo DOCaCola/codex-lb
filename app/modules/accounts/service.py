@@ -39,6 +39,7 @@ from app.core.clients.usage import (
 )
 from app.core.clients.usage_probe import send_usage_probe
 from app.core.config.background_jobs import automatic_reset_redemption_enabled
+from app.core.config.settings_cache import get_settings_cache
 from app.core.crypto import TokenEncryptor
 from app.core.openai.host_models import resolve_default_host_model
 from app.core.openai.model_registry import MODEL_SOURCE_KIND_SUBSCRIPTION, get_model_registry
@@ -100,12 +101,23 @@ from app.modules.accounts.schemas import (
     AccountUsageResetConsumeResponse,
     AccountUsageResetCredits,
     AccountUsageResetCreditsResponse,
+    AccountWarmupResponse,
     CodexAuthJson,
     CodexAuthTokens,
     OpenCodeAuthJson,
     OpenCodeOAuthAuth,
 )
+from app.modules.limit_warmup.background import (
+    BackgroundLimitWarmupRepository,
+    BackgroundRequestLogsRepository,
+    background_accounts_repo,
+)
 from app.modules.limit_warmup.repository import LimitWarmupRepository
+from app.modules.limit_warmup.service import (
+    LimitWarmupService,
+    StreamingLimitWarmupSender,
+    is_five_hour_window_idle,
+)
 from app.modules.proxy.account_cache import (
     clear_account_routing_unavailable,
     get_account_selection_cache,
@@ -180,6 +192,14 @@ class AccountNotRefreshableError(Exception):
 
 class AccountUsageRefreshFailedError(Exception):
     """Raised when a forced usage refresh did not complete its upstream fetch."""
+
+
+class AccountFiveHourWindowNotIdleError(Exception):
+    """Raised when an account has no idle 5h window that a warm-up could start."""
+
+
+class AccountWarmupFailedError(Exception):
+    """Raised when upstream did not complete an operator-requested warm-up."""
 
 
 class AccountStateTransitionError(Exception):
@@ -1369,6 +1389,40 @@ class AccountsService:
         if not result.fetch_succeeded:
             raise AccountUsageRefreshFailedError("Usage could not be fetched from upstream")
         return AccountRefreshResponse(status="refreshed", account_id=account_id)
+
+    async def start_five_hour_window(self, account_id: str) -> AccountWarmupResponse | None:
+        """Send the configured warm-up message so the account's idle 5h countdown starts."""
+        account = await self._get_visible_account(account_id)
+        if account is None:
+            return None
+        if account.status != AccountStatus.ACTIVE:
+            raise AccountFiveHourWindowNotIdleError(f"Account is {account.status.value}")
+        assert self._usage_repo is not None
+        assert self._usage_updater is not None
+        assert self._limit_warmup_repo is not None
+        entry = await self._usage_repo.latest_entry_for_account(account_id, window="primary")
+        last_warmup = await self._limit_warmup_repo.latest_attempt_for_account(account_id)
+        if entry is None or not is_five_hour_window_idle(entry, now=utcnow(), last_warmup=last_warmup):
+            raise AccountFiveHourWindowNotIdleError("The 5h countdown is already running or its state is unknown")
+        settings = await get_settings_cache().get()
+        # The upstream reply can take a while; do not hold this read transaction meanwhile.
+        await self._repo.session.commit()
+        outcome = await LimitWarmupService(
+            BackgroundLimitWarmupRepository(),
+            BackgroundRequestLogsRepository(),
+            sender=StreamingLimitWarmupSender(
+                self._repo,
+                accounts_repo_factory=background_accounts_repo,
+                require_opt_in=False,
+            ),
+        ).start_five_hour_window(account=account, entry=entry, settings=settings)
+        result = outcome.result
+        if result is None or not result.success:
+            detail = outcome.error_message if result is None else result.error_message
+            raise AccountWarmupFailedError(detail or "The warm-up request failed")
+        await self._usage_updater.force_refresh_result(account)
+        get_account_selection_cache().invalidate()
+        return AccountWarmupResponse(status="started", account_id=account_id)
 
     async def _latest_usage_percents(self, account_id: str) -> tuple[float | None, float | None]:
         if self._usage_repo is None:

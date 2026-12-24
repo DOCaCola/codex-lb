@@ -146,3 +146,9 @@ def extra_usage_enabled(state: AccountState) -> bool:
     billed = state.header_overage
     polled = state.usage_requested_at
     return reported or (billed is not None and billed.in_use and (polled is None or billed.requested_at > polled))
+
+
+def five_hour_window_idle(quota: QuotaStatus) -> bool:
+    """Whether the 5h window was observed and has no countdown: never started, or its reset has passed."""
+    window = next(window for window in quota.windows if window.name == "five_hour")
+    return window.observed_at is not None and window.resets_at is None

@@ -76,6 +76,8 @@ Each signal needs at least eight samples on at least three accounts (per model, 
 
 Limit warm-up sends **one small real request** (using the configured warm-up model and prompt) to an opted-in account when one of its quota windows is confirmed to have newly reset, verifying that the account responds. It consumes a small amount of quota. The optional staggered idle mode additionally pre-starts the 5h window of idle opted-in accounts before traffic arrives; the configured cooldown applies to these staggered idle probes, while ordinary reset-confirmed probes fire once per confirmed reset. Accounts opt in individually (`Enable warm-up` in account actions); the last attempt's result, model, and time are shown on the account list entry.
 
+To start a 5h window yourself, open a Codex or Claude account on **Providers** and choose **Start 5h window**. The button only appears while that countdown is not running, and it works with automatic warm-up off. It sends the configured prompt; Claude accounts use their cheapest enabled model because the configured model is a Codex one.
+
 ## Reserve quota on individual accounts
 
 On **Providers**, open a Codex account and its **Settings** tab. **Keep quota for

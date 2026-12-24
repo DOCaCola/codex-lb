@@ -116,6 +116,7 @@ function mockAccountsQuery(accounts: AccountSummary[], mutations: Record<string,
     resumeMutation: idleMutation(),
     probeMutation: idleMutation(),
     refreshMutation: idleMutation(),
+    startWindowMutation: idleMutation(),
     usageResetMutation: idleMutation(),
     deleteMutation: idleMutation(),
     turboMutation: idleMutation(),
@@ -151,6 +152,7 @@ function account(overrides: Partial<AccountSummary>): AccountSummary {
     turboUltrafast: true,
     turboAutoOff: true,
     turboModels: [],
+    fiveHourWindowIdle: false,
     ...overrides,
   };
 }

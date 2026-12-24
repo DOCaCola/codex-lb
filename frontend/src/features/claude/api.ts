@@ -28,6 +28,8 @@ export const ClaudeAccountSchema = z.object({
   resetGrantNearestExpiresAt: z.string().nullable(),
   /** When automatic redemption next resets the weekly window; null while it is off or has no grant to spend. */
   automaticResetAt: z.string().nullable(),
+  /** The 5h countdown has not started, so a warm-up request would start it. */
+  fiveHourWindowIdle: z.boolean(),
   state: z.object({
     subscription: z.object({
       subscription_type: z.string().nullable(),
@@ -119,6 +121,8 @@ export const updateAccount = (id: string, body: ClaudeUpdate) =>
   patch(`${path}/${encodeURIComponent(id)}`, ClaudeAccountSchema, { body });
 export const refreshAccount = (id: string) =>
   post(`${path}/${encodeURIComponent(id)}/refresh`, ClaudeAccountSchema);
+export const startFiveHourWindow = (id: string) =>
+  post(`${path}/${encodeURIComponent(id)}/warmup`, ClaudeAccountSchema);
 export const deleteAccount = (id: string) =>
   del(`${path}/${encodeURIComponent(id)}`);
 export const reconnectAccount = (

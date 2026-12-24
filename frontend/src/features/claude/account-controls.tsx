@@ -35,6 +35,7 @@ import { summarizeEntry } from "@/features/accounts/provider-summary";
 import { CredentialImportDialog } from "@/features/accounts/components/credential-import-dialog";
 import { ProviderSignInDialog } from "@/features/accounts/components/provider-sign-in-dialog";
 import { ReauthenticateMenu } from "@/features/accounts/components/reauthenticate-menu";
+import { StartWindowButton } from "@/features/accounts/components/start-window-button";
 import { usePrivacyStore } from "@/hooks/use-privacy";
 import { cn } from "@/lib/utils";
 import { formatDateTimeInline, formatSlug, formatTimeRemaining } from "@/utils/formatters";
@@ -303,6 +304,12 @@ function ClaudeDetail({
             <RefreshCw className="h-3.5 w-3.5" />
             {t("providers.detail.refresh")}
           </Button>
+          {account.fiveHourWindowIdle && !paused && !recovery && !limitReached ? (
+            <StartWindowButton
+              disabled={disabled}
+              onClick={() => void run(() => api.startWindow.mutateAsync(account.id))}
+            />
+          ) : null}
           {limitReached && !recovery && !paused ? null : resetButton}
         </>
       }

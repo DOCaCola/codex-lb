@@ -22,7 +22,7 @@ from app.core.plan_types import account_plan_matches_allowed, normalize_account_
 from app.core.resilience.toggles import bind_resilience_toggles
 from app.core.upstream_proxy import ResolvedUpstreamRoute, UpstreamProxyRouteError, resolve_upstream_route
 from app.core.usage.pricing import get_pricing_for_model
-from app.core.usage.refresh_policy import USAGE_REFRESH_INTERVAL_SECONDS
+from app.core.usage.refresh_policy import USAGE_REFRESH_INTERVAL_SECONDS, usage_freshness_horizon_seconds
 from app.core.usage.request_operation import RequestOperation
 from app.core.utils.time import naive_utc_to_epoch, utcnow
 from app.db.models import Account, AccountLimitWarmup, AccountStatus, DashboardSettings, UsageHistory
@@ -92,6 +92,10 @@ class _LimitWarmupAuthorization:
 
 class LimitWarmupSender(Protocol):
     async def send(self, account: Account, *, model: str, prompt: str) -> LimitWarmupSendResult: ...
+
+
+class LimitWarmupUnavailableError(Exception):
+    """Raised when an operator-requested warm-up cannot be sent."""
 
 
 class LimitWarmupAttemptsRepository(Protocol):
@@ -174,12 +178,24 @@ class StreamingLimitWarmupSender:
         accounts_repo: AccountsRepository,
         *,
         accounts_repo_factory: Callable[[], AsyncContextManager[AccountsRepository]] | None = None,
+        require_opt_in: bool = True,
     ) -> None:
         self._accounts_repo = accounts_repo
         self._accounts_repo_factory = accounts_repo_factory
+        # An operator's own warm-up does not depend on the account's automatic warm-up switch.
+        self._require_opt_in = require_opt_in
         self._auth_manager = AuthManager(accounts_repo)
         self._encryptor = TokenEncryptor()
         self._auth_lock = asyncio.Lock()
+
+    def _refusal(self, account: Account | None) -> str | None:
+        if account is None:
+            return "Account no longer exists"
+        if self._require_opt_in and not account.limit_warmup_enabled:
+            return "Limit warm-up is disabled for this account"
+        if not _account_is_safe_candidate(account):
+            return f"Account status is {account.status.value}"
+        return None
 
     async def send(self, account: Account, *, model: str, prompt: str) -> LimitWarmupSendResult:
         request_id = str(uuid.uuid4())
@@ -187,23 +203,14 @@ class StreamingLimitWarmupSender:
         try:
             async with self._auth_lock:
                 fresh_account = await self._ensure_fresh(account)
-                if (
-                    fresh_account is None
-                    or not _account_is_safe_candidate(fresh_account)
-                    or not fresh_account.limit_warmup_enabled
-                ):
-                    if fresh_account is None:
-                        error_message = "Account no longer exists"
-                    elif not fresh_account.limit_warmup_enabled:
-                        error_message = "Limit warm-up is disabled for this account"
-                    else:
-                        error_message = f"Account status is {fresh_account.status.value}"
+                refusal = self._refusal(fresh_account)
+                if fresh_account is None or refusal is not None:
                     return LimitWarmupSendResult(
                         request_id=request_id,
                         success=False,
                         latency_ms=_elapsed_ms(started),
                         error_code="account_not_active",
-                        error_message=error_message,
+                        error_message=refusal,
                     )
         except RefreshError as exc:
             return LimitWarmupSendResult(
@@ -246,23 +253,14 @@ class StreamingLimitWarmupSender:
                 error_message="Account usage-limit authorization failed",
             )
         fresh_account = authorization.account
-        if (
-            fresh_account is None
-            or not _account_is_safe_candidate(fresh_account)
-            or not fresh_account.limit_warmup_enabled
-        ):
-            if fresh_account is None:
-                error_message = "Account no longer exists"
-            elif not fresh_account.limit_warmup_enabled:
-                error_message = "Limit warm-up is disabled for this account"
-            else:
-                error_message = f"Account status is {fresh_account.status.value}"
+        refusal = self._refusal(fresh_account)
+        if fresh_account is None or refusal is not None:
             return LimitWarmupSendResult(
                 request_id=request_id,
                 success=False,
                 latency_ms=_elapsed_ms(started),
                 error_code="account_not_active",
-                error_message=error_message,
+                error_message=refusal,
             )
         if authorization.decision.kind is OwnerAuthorizationKind.USAGE_POLICY_BLOCKED:
             return LimitWarmupSendResult(
@@ -353,13 +351,13 @@ class StreamingLimitWarmupSender:
     async def _ensure_fresh(self, account: Account) -> Account | None:
         if self._accounts_repo_factory is None:
             current = await self._accounts_repo.get_by_id_fresh(account.id)
-            if current is None or not _account_is_safe_candidate(current) or not current.limit_warmup_enabled:
+            if current is None or self._refusal(current) is not None:
                 return current
             await self._auth_manager.ensure_fresh(current)
             return await self._accounts_repo.get_by_id_fresh(account.id)
         async with self._accounts_repo_factory() as accounts_repo:
             current = await accounts_repo.get_by_id_fresh(account.id)
-            if current is None or not _account_is_safe_candidate(current) or not current.limit_warmup_enabled:
+            if current is None or self._refusal(current) is not None:
                 return current
             await AuthManager(
                 accounts_repo,
@@ -673,6 +671,38 @@ class LimitWarmupService:
                             else (_truncate(str(drained_result)) or "Limit warm-up send failed")
                         ),
                     )
+
+    async def start_five_hour_window(
+        self, *, account: Account, entry: UsageHistory, settings: DashboardSettings
+    ) -> LimitWarmupSendOutcome:
+        """Send one operator-requested warm-up for the idle window ``entry`` reports."""
+        if self._sender is None:
+            raise RuntimeError("LimitWarmupService requires a sender")
+        assert entry.reset_at is not None  # An idle reading always carries its sliding reset.
+        bind_resilience_toggles(settings)
+        model = self._resolve_model(settings.limit_warmup_model, account)
+        if model is None:
+            raise LimitWarmupUnavailableError("No eligible priced text model was available for warm-up")
+        # One attempt per usage reading, so a repeated click cannot send twice.
+        attempt = await self._warmup_repo.try_create_attempt(
+            account_id=account.id,
+            window=_IDLE_PRIMARY_WINDOW,
+            reset_at=entry.reset_at,
+            model=model,
+            attempted_at=utcnow(),
+        )
+        if attempt is None:
+            raise LimitWarmupUnavailableError("A warm-up was just sent; try again after the next usage refresh")
+        outcome = await self._send_warmup(
+            attempt,
+            account=account,
+            model=model,
+            prompt=settings.limit_warmup_prompt,
+            sender=self._sender,
+            semaphore=asyncio.Semaphore(1),
+        )
+        await self._complete_warmup(outcome)
+        return outcome
 
     def _resolve_model(self, configured_model: str, account: Account) -> str | None:
         normalized = configured_model.strip()
@@ -1045,6 +1075,30 @@ def _is_sliding_reset_at(
     ):
         return False
     return abs((entry.reset_at - observed_epoch) - window_seconds) <= _SLIDING_RESET_TOLERANCE_SECONDS
+
+
+def is_five_hour_window_idle(
+    entry: UsageHistory | None, *, now: datetime, last_warmup: AccountLimitWarmup | None
+) -> bool:
+    """Whether a current reading shows a 5h window whose countdown has not started."""
+    if entry is None or not usage_core.is_primary_window_minutes(entry.window_minutes):
+        return False
+    observed_at = entry.response_received_at or entry.recorded_at
+    horizon_seconds = usage_freshness_horizon_seconds()
+    if now - observed_at > timedelta(seconds=horizon_seconds):
+        return False
+    if not _is_sliding_reset_at(
+        entry, now=now, window_seconds=_rolling_window_seconds(entry), grace_seconds=horizon_seconds
+    ):
+        return False
+    # A window that started moments ago still reads as sliding, so a reading taken
+    # before or just after a successful warm-up says nothing about the countdown.
+    return (
+        last_warmup is None
+        or last_warmup.status != "succeeded"
+        or last_warmup.completed_at is None
+        or observed_at - last_warmup.completed_at > timedelta(seconds=_SLIDING_RESET_TOLERANCE_SECONDS)
+    )
 
 
 def _sliding_cycle_already_attempted(

@@ -9,7 +9,12 @@ from app.core.auth.dependencies import (
     set_dashboard_error_format,
     validate_dashboard_session,
 )
-from app.core.exceptions import DashboardBadRequestError, DashboardConflictError, DashboardNotFoundError
+from app.core.exceptions import (
+    DashboardBadRequestError,
+    DashboardConflictError,
+    DashboardNotFoundError,
+    DashboardUpstreamError,
+)
 from app.core.usage.recent import RecentLookbacks, recent_lookbacks_query
 from app.dependencies import get_claude_service
 from app.modules.claude.credentials import ClaudeError
@@ -28,6 +33,7 @@ from app.modules.claude.schemas import (
 )
 from app.modules.claude.service import ClaudeService
 from app.modules.claude.version import ClaudeVersionService, VersionPin, VersionStatus
+from app.modules.claude.warmup import ClaudeWarmupFailed, ClaudeWarmupUnavailable, start_five_hour_window
 from app.modules.model_sources.service import ModelSourceNotFoundError
 from app.modules.model_sources.trends import ProviderTrends, read_trends
 
@@ -197,6 +203,27 @@ async def refresh_account(
     except ClaudeError as exc:
         raise DashboardBadRequestError(str(exc), code="claude_error") from exc
     _audit(request, principal, "claude_account_refreshed", source_id)
+    return result
+
+
+@router.post("/{source_id}/warmup", response_model=ClaudeAccountResponse)
+async def warm_up_account(
+    source_id: str,
+    request: Request,
+    principal: DashboardPrincipal = Depends(require_dashboard_write_access),
+    service: ClaudeService = Depends(get_claude_service),
+) -> ClaudeAccountResponse:
+    try:
+        result = await start_five_hour_window(service, source_id)
+    except ModelSourceNotFoundError as exc:
+        raise DashboardNotFoundError(str(exc)) from exc
+    except ClaudeWarmupUnavailable as exc:
+        raise DashboardConflictError(str(exc), code="claude_warmup_unavailable") from exc
+    except ClaudeWarmupFailed as exc:
+        raise DashboardUpstreamError(str(exc), code="claude_warmup_failed") from exc
+    except ClaudeError as exc:
+        raise DashboardBadRequestError(str(exc), code="claude_error") from exc
+    _audit(request, principal, "claude_account_warmup_sent", source_id)
     return result
 
 

@@ -79,16 +79,20 @@ from app.modules.accounts.schemas import (
     AccountUsageResetConsumeRequest,
     AccountUsageResetConsumeResponse,
     AccountUsageResetCreditsResponse,
+    AccountWarmupResponse,
 )
 from app.modules.accounts.service import (
+    AccountFiveHourWindowNotIdleError,
     AccountNotProbableError,
     AccountNotRefreshableError,
     AccountStateTransitionError,
     AccountUsageRefreshFailedError,
     AccountUsageResetConsumeUnavailableError,
     AccountUsageResetCreditsUnavailableError,
+    AccountWarmupFailedError,
     InvalidAuthJsonError,
 )
+from app.modules.limit_warmup.service import LimitWarmupUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -616,6 +620,31 @@ async def refresh_account(
         raise DashboardNotFoundError("Account not found", code="account_not_found")
     AuditService.log_async(
         "account_refreshed",
+        actor_ip=request.client.host if request.client else None,
+        actor=AuditActor.from_principal(principal),
+        target=AuditTarget("account", result.account_id),
+        details={"account_id": result.account_id},
+    )
+    return result
+
+
+@router.post("/{account_id}/warmup", response_model=AccountWarmupResponse)
+async def start_five_hour_window(
+    request: Request,
+    account_id: str,
+    principal: DashboardPrincipal = Depends(require_dashboard_permission(Permission.ACCOUNTS_WRITE)),
+    context: AccountsContext = Depends(get_accounts_context),
+) -> AccountWarmupResponse:
+    try:
+        result = await context.service.start_five_hour_window(account_id)
+    except (AccountFiveHourWindowNotIdleError, LimitWarmupUnavailableError) as exc:
+        raise DashboardConflictError(str(exc), code="account_warmup_unavailable") from exc
+    except AccountWarmupFailedError as exc:
+        raise DashboardUpstreamError(str(exc), code="account_warmup_failed") from exc
+    if result is None:
+        raise DashboardNotFoundError("Account not found", code="account_not_found")
+    AuditService.log_async(
+        "account_warmup_sent",
         actor_ip=request.client.host if request.client else None,
         actor=AuditActor.from_principal(principal),
         target=AuditTarget("account", result.account_id),

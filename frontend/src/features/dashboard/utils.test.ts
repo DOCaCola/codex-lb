@@ -39,6 +39,7 @@ function account(overrides: Partial<AccountSummary> & Pick<AccountSummary, "acco
     turboUltrafast: overrides.turboUltrafast ?? true,
     turboAutoOff: overrides.turboAutoOff ?? true,
     turboModels: overrides.turboModels ?? [],
+    fiveHourWindowIdle: overrides.fiveHourWindowIdle ?? false,
     usage: overrides.usage ?? null,
     resetAtPrimary: overrides.resetAtPrimary ?? null,
     resetAtSecondary: overrides.resetAtSecondary ?? null,

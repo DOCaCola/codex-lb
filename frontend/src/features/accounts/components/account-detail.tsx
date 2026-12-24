@@ -31,6 +31,7 @@ import {
 } from "@/features/accounts/components/provider-detail";
 import { useCommonMenuItems } from "@/features/accounts/hooks/use-common-menu-items";
 import { AccountRoutingPolicyControl } from "@/features/accounts/components/routing-policy";
+import { StartWindowButton } from "@/features/accounts/components/start-window-button";
 import { TurboBadge, TurboModeCardContent, type TurboChange } from "@/features/accounts/components/turbo-mode";
 import { useAccountTrends } from "@/features/accounts/hooks/use-accounts";
 import { useSummaryContext } from "@/features/accounts/hooks/use-summary-context";
@@ -69,6 +70,7 @@ export type AccountDetailProps = {
   onResume: (accountId: string) => void;
   onProbe: (accountId: string) => void;
   onRefresh: (accountId: string) => void;
+  onStartWindow: (accountId: string) => void;
   onResetUsage: (accountId: string) => void;
   onSetAlias: (accountId: string, alias: string | null) => Promise<unknown>;
   onDelete: (accountId: string) => void;
@@ -103,6 +105,7 @@ export function AccountDetail({
   onResume,
   onProbe,
   onRefresh,
+  onStartWindow,
   onResetUsage,
   onSetAlias,
   onDelete,
@@ -318,6 +321,9 @@ export function AccountDetail({
             <RefreshCw className="h-3.5 w-3.5" />
             {t("providers.detail.refresh")}
           </Button>
+          {account.fiveHourWindowIdle && account.status === "active" && !limitReached && !reserveReached ? (
+            <StartWindowButton disabled={disabled} onClick={() => onStartWindow(account.accountId)} />
+          ) : null}
           {(limitReached || reserveReached) && !recovery && !paused ? null : resetButton}
         </>
       }
