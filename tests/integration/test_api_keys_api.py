@@ -429,7 +429,7 @@ async def test_api_key_list_includes_pooled_credit_fields_for_selectable_assigne
     listed = await async_client.get("/api/api-keys/")
     assert listed.status_code == 200
     [row] = listed.json()
-    assert row["pooledCapacityCreditsPrimary"] == 225.0
+    assert row["pooledCapacityCreditsPrimary"] == 445.0
     assert row["pooledRemainingPercentPrimary"] == 75.0
     assert row["pooledRemainingPercentSecondary"] == 90.0
 

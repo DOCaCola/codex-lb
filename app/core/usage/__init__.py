@@ -17,38 +17,43 @@ from app.core.usage.types import (
 )
 from app.db.models import Account, AdditionalUsageHistory, UsageHistory
 
+# OpenAI reports only used percentages, so these are estimates. The Plus
+# allowance per window was measured in December 2026 on GPT-6.3 Astra: rate-card
+# credits of logged usage divided by the reported percentage change. The two
+# windows are separate limits and were measured separately; the weekly one is
+# about six 5-hour windows.
+PLUS_CAPACITY_CREDITS_PRIMARY = 445.0
+PLUS_CAPACITY_CREDITS_SECONDARY = 2800.0
+
 # Pro and Business Premium tiers are multiples of the Plus allowance, per
 # OpenAI's staff statement after the 2026-10-29 Pro changes: Pro 100 (prolite)
 # 10x, Pro 200 (pro) 20x, Pro 500 (promax) 50x, Business Premium
-# (self_serve_business_prolite) 5x.
+# (self_serve_business_prolite) 5x. Free and Enterprise are unmeasured.
+PLAN_CAPACITY_PLUS_MULTIPLES = {
+    "free": 0.15,
+    "plus": 1.0,
+    "business": 1.0,
+    "team": 1.0,
+    "edu": 1.0,
+    "prolite": 10.0,
+    "pro": 20.0,
+    "promax": 50.0,
+    "self_serve_business_prolite": 5.0,
+    "enterprise": 20.0 / 3.0,
+}
+
+# Free accounts have no 5-hour window.
 PLAN_CAPACITY_CREDITS_PRIMARY = {
-    "free": 0.0,
-    "plus": 225.0,
-    "business": 225.0,
-    "team": 225.0,
-    "edu": 225.0,
-    "prolite": 2250.0,
-    "pro": 4500.0,
-    "promax": 11250.0,
-    "self_serve_business_prolite": 1125.0,
-    "enterprise": 1500.0,
+    plan: 0.0 if plan == "free" else PLUS_CAPACITY_CREDITS_PRIMARY * multiple
+    for plan, multiple in PLAN_CAPACITY_PLUS_MULTIPLES.items()
 }
 
 PLAN_CAPACITY_CREDITS_SECONDARY = {
-    "free": 1134.0,
-    "plus": 7560.0,
-    "business": 7560.0,
-    "team": 7560.0,
-    "edu": 7560.0,
-    "prolite": 75600.0,
-    "pro": 151200.0,
-    "promax": 378000.0,
-    "self_serve_business_prolite": 37800.0,
-    "enterprise": 50400.0,
+    plan: PLUS_CAPACITY_CREDITS_SECONDARY * multiple for plan, multiple in PLAN_CAPACITY_PLUS_MULTIPLES.items()
 }
 
 PLAN_CAPACITY_CREDITS_MONTHLY = {
-    "free": 1134.0,
+    "free": PLAN_CAPACITY_CREDITS_SECONDARY["free"],
 }
 
 # Rows written by the same upstream fetch land within milliseconds of each

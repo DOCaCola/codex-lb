@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   accountSubscriptionCredits,
+  formatEstimatedCredits,
   formatPurchasedCredits,
 } from "@/features/dashboard/account-credit-display";
 import { createAccountSummary } from "@/test/mocks/factories";
@@ -72,5 +73,13 @@ describe("account credit display", () => {
 
     expect(formatPurchasedCredits(account, "Unlimited")).toBe("Unlimited");
     expect(accountSubscriptionCredits(account)).toBe(5_065.2);
+  });
+
+  it.each([
+    [54_312, "54,300"],
+    [224, "224"],
+    [0, "0"],
+  ])("rounds the estimated amount %d to three digits", (value, expected) => {
+    expect(formatEstimatedCredits(value)).toBe(expected);
   });
 });

@@ -61,7 +61,7 @@ export function DashboardSkeleton() {
                   <Skeleton className="h-3 w-16" />
                 </div>
               ))}
-              <div className="flex min-h-[34px] items-center border-t pt-[9px]">
+              <div className="flex min-h-[42px] items-center border-t pt-[9px]">
                 <Skeleton className="h-3 w-28" />
               </div>
             </div>

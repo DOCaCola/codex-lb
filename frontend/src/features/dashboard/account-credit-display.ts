@@ -1,4 +1,5 @@
 import type { AccountSummary } from "@/features/dashboard/schemas";
+import { formatNumber } from "@/utils/formatters";
 
 export function accountSubscriptionCredits(account: AccountSummary): number | null {
   const monthlyOnly =
@@ -14,6 +15,11 @@ export function accountSubscriptionCredits(account: AccountSummary): number | nu
       : (account.remainingCreditsSecondary ?? account.remainingCreditsPrimary);
 
   return value ?? null;
+}
+
+/** Included credits are an estimate, so they are rounded to the three digits it can support. */
+export function formatEstimatedCredits(value: number): string {
+  return formatNumber(Number(value.toPrecision(3)));
 }
 
 export function formatCreditValue(value: number | null | undefined): string {

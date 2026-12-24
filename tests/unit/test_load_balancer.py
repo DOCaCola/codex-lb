@@ -6183,7 +6183,7 @@ def test_select_account_capacity_weighted_unknown_plan_uses_conservative_fallbac
         used_percent=0.0,
         secondary_used_percent=0.0,
         plan_type="plus",
-        capacity_credits=7560.0,
+        capacity_credits=usage_core.PLAN_CAPACITY_CREDITS_SECONDARY["plus"],
     )
 
     counts = {"unknown-plan": 0, "plus": 0}
@@ -6232,7 +6232,7 @@ def test_select_account_capacity_weighted_education_alias_uses_edu_capacity():
         used_percent=0.0,
         secondary_used_percent=0.0,
         plan_type="plus",
-        capacity_credits=7560.0,
+        capacity_credits=usage_core.PLAN_CAPACITY_CREDITS_SECONDARY["plus"],
     )
 
     counts = {"education": 0, "plus": 0}

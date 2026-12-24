@@ -69,7 +69,7 @@ class TestComputePooledCredits:
         assert isinstance(result, PooledCreditData)
         assert result.remaining_percent_primary == pytest.approx(80.0)
         assert result.remaining_percent_secondary == pytest.approx(90.0)
-        assert result.capacity_credits_primary == 225.0
+        assert result.capacity_credits_primary == 445.0
 
     def test_pools_all_accounts_when_no_assignments(self) -> None:
         acc_a = _make_account("acc-a", "plus")
@@ -92,7 +92,7 @@ class TestComputePooledCredits:
         assert result.remaining_percent_primary < 80.0
         assert result.remaining_percent_secondary is not None
         assert result.remaining_percent_secondary < 90.0
-        assert result.capacity_credits_primary == 225.0 + 4500.0
+        assert result.capacity_credits_primary == 445.0 + 8900.0
 
     def test_free_tier_hides_primary_bar(self) -> None:
         acc_free = _make_account("acc-free", "free")
@@ -160,7 +160,7 @@ class TestComputePooledCredits:
         # absent rather than an optimistic 100%; capacity still counts.
         assert result.remaining_percent_primary is None
         assert result.remaining_percent_secondary == pytest.approx(100.0)
-        assert result.capacity_credits_primary == 225.0
+        assert result.capacity_credits_primary == 445.0
 
     def test_expired_primary_samples_hide_the_pooled_primary_bar(self) -> None:
         import time as _time
@@ -186,7 +186,7 @@ class TestComputePooledCredits:
         # The frozen expired sample neither pools its stale value nor keeps
         # the bar alive: no live primary sample exists.
         assert result.remaining_percent_primary is None
-        assert result.capacity_credits_primary == 225.0
+        assert result.capacity_credits_primary == 445.0
 
     def test_live_primary_sample_keeps_pooled_primary_bar(self) -> None:
         import time as _time
@@ -254,7 +254,7 @@ class TestComputePooledCredits:
             },
         )
 
-        assert result.capacity_credits_primary == 225.0 + 4500.0
+        assert result.capacity_credits_primary == 445.0 + 8900.0
         assert result.remaining_percent_primary is not None
         assert result.remaining_percent_primary > 0
 

@@ -27,7 +27,7 @@ _NOW_EPOCH = 1_700_000_000
 _T = TypeVar("_T")
 # Plus reports 40% weekly; the free account reports only a monthly window, so
 # it is unconstrained (0%) in the weekly window at its weekly capacity.
-_POOLED_SECONDARY_PERCENT = (7560.0 * 40.0 / 100.0) / (7560.0 + 1134.0) * 100.0
+_POOLED_SECONDARY_PERCENT = (2800.0 * 40.0 / 100.0) / (2800.0 + 420.0) * 100.0
 
 
 @pytest.fixture(autouse=True)

@@ -123,15 +123,15 @@ async def test_dashboard_overview_combines_data(async_client, db_setup):
     payload = response.json()
 
     assert payload["accounts"][0]["accountId"] == "acc_dash"
-    assert payload["accounts"][0]["capacityCreditsSecondary"] == pytest.approx(7560.0)
-    assert payload["accounts"][0]["remainingCreditsSecondary"] == pytest.approx(4536.0)
+    assert payload["accounts"][0]["capacityCreditsSecondary"] == pytest.approx(2800.0)
+    assert payload["accounts"][0]["remainingCreditsSecondary"] == pytest.approx(1680.0)
     assert payload["timeframe"] == {
         "key": "7d",
         "windowMinutes": 10080,
         "bucketSeconds": 21600,
         "bucketCount": 28,
     }
-    assert payload["summary"]["primaryWindow"]["capacityCredits"] == pytest.approx(225.0)
+    assert payload["summary"]["primaryWindow"]["capacityCredits"] == pytest.approx(445.0)
     assert payload["summary"]["cost"]["totalUsd"] == pytest.approx(0.000625)
     assert payload["summary"]["metrics"]["requests"] == 1
     assert payload["summary"]["metrics"]["tokens"] == 150
@@ -219,11 +219,11 @@ async def test_dashboard_overview_carries_weekly_runway_fields_and_top_consumers
     assert "topApiKeys" not in pace
     assert payload["claudeWeeklyPace"] is None
     assert pace["headroomPercent"] == pytest.approx(5.0)
-    assert pace["headroomCredits"] == pytest.approx(7_560.0)
-    assert pace["burnRateRecentCreditsPerHour"] == pytest.approx(13_420.1183431953)
+    assert pace["headroomCredits"] == pytest.approx(2_800.0)
+    assert pace["burnRateRecentCreditsPerHour"] == pytest.approx(4_970.4142011834)
     assert pace["depletionEtaHours"] == pytest.approx(0.5633333333)
     assert pace["nextReliefInHours"] == pytest.approx(4.0)
-    assert pace["nextReliefCredits"] == pytest.approx(143_640.0)
+    assert pace["nextReliefCredits"] == pytest.approx(53_200.0)
     assert pace["runwayStatus"] == "runs_dry"
     assert pace["status"] == "danger"
     assert pace["saturatedAccountCount"] == 0
@@ -630,7 +630,7 @@ async def test_dashboard_overview_weekly_primary_beats_no_data_secondary_placeho
     assert account["windowMinutesPrimary"] is None
     assert account["windowMinutesSecondary"] == 10080
     assert account["usage"]["secondaryRemainingPercent"] == pytest.approx(26.0)
-    assert account["remainingCreditsSecondary"] == pytest.approx(7560.0 * 0.26)
+    assert account["remainingCreditsSecondary"] == pytest.approx(2800.0 * 0.26)
 
 
 @pytest.mark.asyncio
@@ -729,14 +729,14 @@ async def test_dashboard_overview_counts_prolite_capacity(async_client, db_setup
     account = payload["accounts"][0]
 
     assert account["planType"] == "prolite"
-    assert account["capacityCreditsPrimary"] == pytest.approx(2250.0)
-    assert account["remainingCreditsPrimary"] == pytest.approx(2250.0)
-    assert account["capacityCreditsSecondary"] == pytest.approx(75600.0)
-    assert account["remainingCreditsSecondary"] == pytest.approx(75600.0)
-    assert payload["summary"]["primaryWindow"]["capacityCredits"] == pytest.approx(2250.0)
-    assert payload["summary"]["primaryWindow"]["remainingCredits"] == pytest.approx(2250.0)
-    assert payload["summary"]["secondaryWindow"]["capacityCredits"] == pytest.approx(75600.0)
-    assert payload["summary"]["secondaryWindow"]["remainingCredits"] == pytest.approx(75600.0)
+    assert account["capacityCreditsPrimary"] == pytest.approx(4450.0)
+    assert account["remainingCreditsPrimary"] == pytest.approx(4450.0)
+    assert account["capacityCreditsSecondary"] == pytest.approx(28000.0)
+    assert account["remainingCreditsSecondary"] == pytest.approx(28000.0)
+    assert payload["summary"]["primaryWindow"]["capacityCredits"] == pytest.approx(4450.0)
+    assert payload["summary"]["primaryWindow"]["remainingCredits"] == pytest.approx(4450.0)
+    assert payload["summary"]["secondaryWindow"]["capacityCredits"] == pytest.approx(28000.0)
+    assert payload["summary"]["secondaryWindow"]["remainingCredits"] == pytest.approx(28000.0)
 
 
 @pytest.mark.asyncio
@@ -770,12 +770,12 @@ async def test_dashboard_overview_counts_promax_capacity(async_client, db_setup)
     account = payload["accounts"][0]
 
     assert account["planType"] == "promax"
-    assert account["capacityCreditsPrimary"] == pytest.approx(11250.0)
-    assert account["remainingCreditsPrimary"] == pytest.approx(11250.0)
-    assert account["capacityCreditsSecondary"] == pytest.approx(378000.0)
-    assert account["remainingCreditsSecondary"] == pytest.approx(378000.0)
-    assert payload["summary"]["primaryWindow"]["capacityCredits"] == pytest.approx(11250.0)
-    assert payload["summary"]["secondaryWindow"]["capacityCredits"] == pytest.approx(378000.0)
+    assert account["capacityCreditsPrimary"] == pytest.approx(22250.0)
+    assert account["remainingCreditsPrimary"] == pytest.approx(22250.0)
+    assert account["capacityCreditsSecondary"] == pytest.approx(140000.0)
+    assert account["remainingCreditsSecondary"] == pytest.approx(140000.0)
+    assert payload["summary"]["primaryWindow"]["capacityCredits"] == pytest.approx(22250.0)
+    assert payload["summary"]["secondaryWindow"]["capacityCredits"] == pytest.approx(140000.0)
 
 
 @pytest.mark.asyncio
@@ -868,10 +868,10 @@ async def test_dashboard_projections_weekly_credit_pace_excludes_inactive_and_st
     assert pace["accountCount"] == 3
     assert pace["staleAccountCount"] == 1
     assert pace["inactiveAccountCount"] == 1
-    assert pace["totalFullCredits"] == pytest.approx(453_600.0)
+    assert pace["totalFullCredits"] == pytest.approx(168_000.0)
     assert pace["actualUsedPercent"] == pytest.approx(73.333, abs=0.01)
     assert pace["scheduledUsedPercent"] == pytest.approx(42.857, abs=0.01)
-    assert pace["scheduleGapCredits"] == pytest.approx(138_240.0, abs=1.0)
+    assert pace["scheduleGapCredits"] == pytest.approx(51_200.0, abs=1.0)
     # No account has two fresh samples, so burn is unmeasured and headroom is
     # ~26.7%: the runway verdict is safe, which maps to legacy on_track.
     assert pace["runwayStatus"] == "safe"
@@ -926,7 +926,7 @@ async def test_dashboard_projections_weekly_credit_pace_forecast_uses_recent_slo
     assert pace["accountCount"] == 1
     assert pace["actualUsedPercent"] == pytest.approx(24.0)
     assert pace["scheduledUsedPercent"] == pytest.approx(17.857, abs=0.01)
-    assert pace["scheduleGapCredits"] == pytest.approx(9_288.0, abs=1.0)
+    assert pace["scheduleGapCredits"] == pytest.approx(3_440.0, abs=1.0)
     assert pace["projectedShortfallCredits"] == 0
     assert pace["forecastBurnRateCreditsPerHour"] == pytest.approx(0.0)
     assert pace["paceMultiplier"] == pytest.approx(0.0)
@@ -977,7 +977,7 @@ async def test_dashboard_projections_weekly_credit_pace_smooths_displayed_gap(
     assert pace["paceGapSmoothingMinutes"] == 240
     assert pace["actualUsedPercent"] == pytest.approx(24.0)
     assert pace["deltaPercent"] == pytest.approx(6.142, abs=0.01)
-    assert pace["scheduleGapCredits"] == pytest.approx(9_288.0, abs=1.0)
+    assert pace["scheduleGapCredits"] == pytest.approx(3_440.0, abs=1.0)
     assert pace["smoothedDeltaPercent"] == pytest.approx(-5.857, abs=0.01)
     assert pace["smoothedScheduleGapCredits"] == 0
 

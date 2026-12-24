@@ -472,9 +472,9 @@ async def test_v1_usage_returns_aggregate_credit_limits_when_upstream_usage_exis
     assert payload["upstream_limits"][0] == {
         "limit_type": "credits",
         "limit_window": "5h",
-        "max_value": 450,
-        "current_value": 68,
-        "remaining_value": 382,
+        "max_value": 890,
+        "current_value": 134,
+        "remaining_value": 756,
         "model_filter": None,
         "reset_at": payload["upstream_limits"][0]["reset_at"],
         "source": "aggregate",
@@ -482,9 +482,9 @@ async def test_v1_usage_returns_aggregate_credit_limits_when_upstream_usage_exis
     assert payload["upstream_limits"][1] == {
         "limit_type": "credits",
         "limit_window": "7d",
-        "max_value": 15120,
-        "current_value": 3780,
-        "remaining_value": 11340,
+        "max_value": 5600,
+        "current_value": 1400,
+        "remaining_value": 4200,
         "model_filter": None,
         "reset_at": payload["upstream_limits"][1]["reset_at"],
         "source": "aggregate",
@@ -557,9 +557,9 @@ async def test_v1_usage_aggregate_ignores_elapsed_samples_of_silent_accounts(asy
     def _iso(epoch: int) -> str:
         return datetime.fromtimestamp(epoch, tz=timezone.utc).isoformat().replace("+00:00", "Z")
 
-    assert (windows["5h"]["reset_at"], windows["5h"]["current_value"]) == (_iso(live_primary_reset), 45)
-    assert (windows["7d"]["reset_at"], windows["7d"]["current_value"]) == (_iso(live_secondary_reset), 1512)
-    assert (windows["monthly"]["reset_at"], windows["monthly"]["current_value"]) == (_iso(live_monthly_reset), 113)
+    assert (windows["5h"]["reset_at"], windows["5h"]["current_value"]) == (_iso(live_primary_reset), 89)
+    assert (windows["7d"]["reset_at"], windows["7d"]["current_value"]) == (_iso(live_secondary_reset), 560)
+    assert (windows["monthly"]["reset_at"], windows["monthly"]["current_value"]) == (_iso(live_monthly_reset), 42)
 
 
 @pytest.mark.asyncio
@@ -806,9 +806,9 @@ async def test_v1_usage_ignores_paused_and_deactivated_accounts_in_aggregate_cre
         {
             "limit_type": "credits",
             "limit_window": "5h",
-            "max_value": 225,
-            "current_value": 45,
-            "remaining_value": 180,
+            "max_value": 445,
+            "current_value": 89,
+            "remaining_value": 356,
             "model_filter": None,
             "reset_at": payload["upstream_limits"][0]["reset_at"],
             "source": "aggregate",
@@ -816,9 +816,9 @@ async def test_v1_usage_ignores_paused_and_deactivated_accounts_in_aggregate_cre
         {
             "limit_type": "credits",
             "limit_window": "7d",
-            "max_value": 7560,
-            "current_value": 1890,
-            "remaining_value": 5670,
+            "max_value": 2800,
+            "current_value": 700,
+            "remaining_value": 2100,
             "model_filter": None,
             "reset_at": payload["upstream_limits"][1]["reset_at"],
             "source": "aggregate",

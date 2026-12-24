@@ -45,8 +45,8 @@ failures retain the existing warning and stale-reservation recovery behavior.
 Reserve presentation follows the evaluator's weekly/monthly precedence. Fresh
 weekly usage can supersede an old monthly row in both the summary and editor.
 When a weekly reserve constrains the primary donut, its reduction remains reserved,
-not consumed: an unused Plus account with capacities 225/7560 and a 1% weekly
-maximum shows 75.6 usable, 149.4 reserved, and zero consumed primary credits.
+not consumed: an unused Plus account with capacities 445/2800 and a 1% weekly
+maximum shows 28 usable, 417 reserved, and zero consumed primary credits.
 
 Failure example: a bridge turn passes queue admission while its account is at 5% against a 10% limit, then waits for serialized dispatch. A refresh records 10% during the wait. The final check rejects the unsent turn with `account_usage_limit_reached` and releases its queue and lease accounting, while earlier turns on the bridge finish normally.
 ## Reauthentication warning state

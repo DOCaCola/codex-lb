@@ -43,14 +43,14 @@ def test_normalize_usage_window_defaults():
 
 
 def test_capacity_for_plan():
-    assert capacity_for_plan("plus", "5h") is not None
-    assert capacity_for_plan("plus", "7d") is not None
-    assert capacity_for_plan("prolite", "5h") == pytest.approx(2250.0)
-    assert capacity_for_plan("prolite", "7d") == pytest.approx(75600.0)
-    assert capacity_for_plan("self_serve_business_prolite", "5h") == pytest.approx(1125.0)
-    assert capacity_for_plan("self_serve_business_prolite", "7d") == pytest.approx(37800.0)
-    assert capacity_for_plan("promax", "5h") == pytest.approx(11250.0)
-    assert capacity_for_plan("promax", "7d") == pytest.approx(378000.0)
+    assert capacity_for_plan("plus", "5h") == pytest.approx(445.0)
+    assert capacity_for_plan("plus", "7d") == pytest.approx(2800.0)
+    assert capacity_for_plan("prolite", "5h") == pytest.approx(4450.0)
+    assert capacity_for_plan("prolite", "7d") == pytest.approx(28000.0)
+    assert capacity_for_plan("self_serve_business_prolite", "5h") == pytest.approx(2225.0)
+    assert capacity_for_plan("self_serve_business_prolite", "7d") == pytest.approx(14000.0)
+    assert capacity_for_plan("promax", "5h") == pytest.approx(22250.0)
+    assert capacity_for_plan("promax", "7d") == pytest.approx(140000.0)
     assert capacity_for_plan("unknown", "5h") is None
 
 
@@ -91,8 +91,8 @@ def test_summarize_usage_window_includes_prolite_capacity():
 
     summary = summarize_usage_window([row], {account.id: account}, "primary")
 
-    assert summary.capacity_credits == pytest.approx(2250.0)
-    assert summary.used_credits == pytest.approx(562.5)
+    assert summary.capacity_credits == pytest.approx(4450.0)
+    assert summary.used_credits == pytest.approx(1112.5)
     assert summary.used_percent == pytest.approx(25.0)
 
 

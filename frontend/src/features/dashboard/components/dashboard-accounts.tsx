@@ -26,7 +26,7 @@ import {
   summaryColor,
 } from "@/features/accounts/provider-summary";
 import { ExtraUsageBadge } from "@/features/claude/account-display";
-import { accountSubscriptionCredits } from "@/features/dashboard/account-credit-display";
+import { accountSubscriptionCredits, formatEstimatedCredits } from "@/features/dashboard/account-credit-display";
 import type { AccountSummary } from "@/features/dashboard/schemas";
 import { useDashboardPreferencesStore, useRecentLookbacks } from "@/hooks/use-dashboard-preferences";
 import { useDateDisplayFormatStore } from "@/hooks/use-date-format";
@@ -372,7 +372,7 @@ function ListRowAction({ summary, actions }: { summary: ProviderSummary; actions
 /** The footer line above the status strip; its reset button sits in the right corner on every card that has one. */
 function CardFooter({ children, action }: { children?: ReactNode; action: ReactNode }) {
   return (
-    <div className="flex min-h-[34px] items-center gap-2 border-t pt-[9px] text-xs text-muted-foreground" data-testid="account-card-footer">
+    <div className="flex min-h-[42px] items-center gap-2 border-t pt-[9px] text-xs text-muted-foreground" data-testid="account-card-footer">
       {children}
       <span className="flex-1" />
       {action}
@@ -380,7 +380,10 @@ function CardFooter({ children, action }: { children?: ReactNode; action: ReactN
   );
 }
 
-/** The credits line every Codex card shows, with the reset-credit button. */
+/**
+ * The credits line every Codex card shows, with the reset-credit button. OpenAI reports the purchased balance; the
+ * included amount is estimated from the plan size, so it is marked and rounded as an estimate.
+ */
 function CodexFooter({ account, actions }: { account: AccountSummary; actions: DashboardAccountActions }) {
   const { t } = useTranslation();
   const subscription = Math.max(0, Math.round(accountSubscriptionCredits(account) ?? 0));
@@ -388,12 +391,14 @@ function CodexFooter({ account, actions }: { account: AccountSummary; actions: D
   const showReset = (account.availableResetCredits ?? 0) > 0;
   return (
     <CardFooter action={showReset ? <CodexResetButton account={account} actions={actions} /> : null}>
-      <span className="min-w-0 truncate whitespace-nowrap" title={t("dashboard.accounts.creditsTitle")}>
-        {t("dashboard.accounts.credits", {
-          subscription: formatNumber(subscription),
-          purchased: account.creditsUnlimited ? t("common.states.unlimited") : formatNumber(purchased),
-        })}
-      </span>
+      <div className="min-w-0 leading-4" title={t("dashboard.accounts.creditsTitle")}>
+        <p className="truncate">{t("dashboard.accounts.creditsIncluded", { credits: formatEstimatedCredits(subscription) })}</p>
+        <p className="truncate">
+          {t("dashboard.accounts.creditsPurchased", {
+            credits: account.creditsUnlimited ? t("common.states.unlimited") : formatNumber(purchased),
+          })}
+        </p>
+      </div>
     </CardFooter>
   );
 }
