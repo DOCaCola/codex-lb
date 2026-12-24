@@ -372,7 +372,7 @@ function ListRowAction({ summary, actions }: { summary: ProviderSummary; actions
 /** The footer line above the status strip; its reset button sits in the right corner on every card that has one. */
 function CardFooter({ children, action }: { children?: ReactNode; action: ReactNode }) {
   return (
-    <div className="flex min-h-[42px] items-center gap-2 border-t pt-[9px] text-xs text-muted-foreground" data-testid="account-card-footer">
+    <div className="flex min-h-[34px] items-center gap-2 border-t pt-[9px] text-xs text-muted-foreground" data-testid="account-card-footer">
       {children}
       <span className="flex-1" />
       {action}
@@ -391,14 +391,12 @@ function CodexFooter({ account, actions }: { account: AccountSummary; actions: D
   const showReset = (account.availableResetCredits ?? 0) > 0;
   return (
     <CardFooter action={showReset ? <CodexResetButton account={account} actions={actions} /> : null}>
-      <div className="min-w-0 leading-4" title={t("dashboard.accounts.creditsTitle")}>
-        <p className="truncate">{t("dashboard.accounts.creditsIncluded", { credits: formatEstimatedCredits(subscription) })}</p>
-        <p className="truncate">
-          {t("dashboard.accounts.creditsPurchased", {
-            credits: account.creditsUnlimited ? t("common.states.unlimited") : formatNumber(purchased),
-          })}
-        </p>
-      </div>
+      <span className="min-w-0 truncate whitespace-nowrap" title={t("dashboard.accounts.creditsTitle")}>
+        {t("dashboard.accounts.credits", {
+          subscription: formatEstimatedCredits(subscription),
+          purchased: account.creditsUnlimited ? t("common.states.unlimited") : formatNumber(purchased),
+        })}
+      </span>
     </CardFooter>
   );
 }

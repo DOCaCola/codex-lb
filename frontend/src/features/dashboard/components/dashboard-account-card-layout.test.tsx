@@ -53,8 +53,7 @@ describe("dashboard account card layout", () => {
     const [ok, paused, empty] = screen.getAllByTestId("dashboard-account-card");
     expect(within(ok).queryByTestId("account-card-strip")).not.toBeInTheDocument();
     expect(within(paused).getByTestId("account-card-strip")).toBeInTheDocument();
-    expect(within(empty).getByText("≈0 included")).toBeInTheDocument();
-    expect(within(empty).getByText("0 purchased")).toBeInTheDocument();
+    expect(within(empty).getByTestId("account-card-footer")).toHaveTextContent("≈0 + 0 credits");
   });
 
   it("hatches the share a usage limit keeps back on the bar it applies to", () => {
