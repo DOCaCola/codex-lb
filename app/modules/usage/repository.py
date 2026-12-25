@@ -895,7 +895,7 @@ class UsageRepository:
             async with sqlite_writer_section():
                 from datetime import UTC
 
-                from app.modules.accounts.turbo import end_turbo_after_resets
+                from app.modules.accounts.turbo import end_turbo_after_resets, end_turbo_when_weekly_drained
                 from app.modules.quota_webhook.repository import observe
                 from app.modules.quota_webhook.schemas import Observation
 
@@ -916,7 +916,9 @@ class UsageRepository:
                     ],
                     observed_at=recorded_at,
                 )
-                turbo_ended = await end_turbo_after_resets(self._session, account_id, observation.resets)
+                turbo_ended = await end_turbo_after_resets(
+                    self._session, account_id, observation.resets
+                ) or await end_turbo_when_weekly_drained(self._session, account_id, entries)
                 # Telemetry write: this transaction only appends usage-history
                 # rows unless the reset observation or the end of turbo wrote state.
                 if not observation.durable and not turbo_ended:
@@ -1017,6 +1019,8 @@ class UsageRepository:
 
         try:
             async with sqlite_writer_section():
+                from app.modules.accounts.turbo import end_turbo_when_weekly_drained
+
                 bind = self._session.get_bind()
                 dialect_name = bind.dialect.name if bind is not None else "sqlite"
                 if dialect_name == "sqlite":
@@ -1080,15 +1084,21 @@ class UsageRepository:
                         return None
 
                 entries = _account_snapshot_entries(settlement.account_id, windows, recorded_at=recorded_at)
-                # Telemetry write: this transaction only locks the owner and
-                # appends usage-history rows, so it may skip synchronous WAL
-                # flush just like add_account_snapshot().
-                await relax_commit_durability(self._session)
+                turbo_ended = await end_turbo_when_weekly_drained(self._session, settlement.account_id, entries)
+                # Telemetry write: unless turbo ended, this transaction only
+                # locks the owner and appends usage-history rows, so it may skip
+                # synchronous WAL flush just like add_account_snapshot().
+                if not turbo_ended:
+                    await relax_commit_durability(self._session)
                 self._session.add_all(entries)
                 await self._session.commit()
         except BaseException:
             await self._session.rollback()
             raise
+        if turbo_ended:
+            from app.modules.proxy.account_cache import publish_account_turbo
+
+            publish_account_turbo([settlement.account_id], enabled=False)
         return settlement
 
     async def aggregate_since(

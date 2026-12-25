@@ -1,4 +1,4 @@
-"""Turbo mode lifecycle: dashboard toggle, fast-mode exclusivity and auto-off at weekly resets."""
+"""Turbo mode lifecycle: dashboard toggle, fast-mode exclusivity and its end at weekly resets or a drained quota."""
 
 from __future__ import annotations
 
@@ -266,3 +266,65 @@ async def test_turbo_without_auto_off_survives_a_weekly_reset(async_client, acco
     await _sample(account_id, start, 80, window_minutes=10080, reset_at=weekly_reset)
     await _sample(account_id, start + timedelta(seconds=60), 0, window_minutes=10080, reset_at=weekly_reset)
     assert await _enabled_at(account_id) is not None
+
+
+async def _reading(account_id: str, source: str, windows: list[UsageWindowWrite]) -> None:
+    async with SessionLocal() as session:
+        usage = UsageRepository(session)
+        if source == "poll":
+            await usage.add_account_snapshot(account_id, windows)
+        else:
+            await usage.settle_live_account_snapshot(account_id=account_id, chatgpt_account_id=None, windows=windows)
+
+
+@pytest.mark.parametrize("source", ["poll", "live"])
+@pytest.mark.parametrize("weekly_slot", ["primary", "secondary"])
+async def test_drained_weekly_quota_ends_turbo_even_without_auto_off(
+    async_client, account_id, fast_catalog, source, weekly_slot
+):
+    assert (await _turbo(async_client, account_id, auto_off=False)).status_code == 200
+    stale = await _get_account(account_id)
+    await get_routing_availability_cache().refresh_from_db()
+    reset = _epoch(now_utc() + timedelta(days=3))
+
+    def weekly(percent: float) -> UsageWindowWrite:
+        return UsageWindowWrite(window=weekly_slot, used_percent=percent, reset_at=reset, window_minutes=10080)
+
+    await _reading(account_id, source, [weekly(99)])
+    assert await _enabled_at(account_id) is not None
+    assert capability_routing.turbo_service_tier_for_account(stale, "gpt-6.3-astra", None) == "priority"
+
+    await _reading(account_id, source, [weekly(100)])
+    assert await _enabled_at(account_id) is None
+    assert capability_routing.turbo_service_tier_for_account(stale, "gpt-6.3-astra", None) is None
+
+    refused = await _turbo(async_client, account_id)
+    assert refused.status_code == 409
+    assert refused.json()["error"]["code"] == "weekly_quota_drained"
+    assert (await _turbo(async_client, account_id, enabled=False)).status_code == 200
+
+    await _reading(account_id, "poll", [weekly(0)])
+    assert (await _turbo(async_client, account_id)).status_code == 200
+
+
+@pytest.mark.parametrize("source", ["poll", "live"])
+async def test_drained_five_hour_window_keeps_turbo(async_client, account_id, source):
+    now = now_utc()
+    five_hour = UsageWindowWrite(
+        window="primary", used_percent=100, reset_at=_epoch(now + timedelta(hours=2)), window_minutes=300
+    )
+    weekly = UsageWindowWrite(
+        window="secondary", used_percent=60, reset_at=_epoch(now + timedelta(days=3)), window_minutes=10080
+    )
+    assert (await _turbo(async_client, account_id)).status_code == 200
+    await _reading(account_id, source, [five_hour, weekly])
+    assert await _enabled_at(account_id) is not None
+    assert (await _turbo(async_client, account_id)).status_code == 200
+
+
+async def test_turbo_can_start_once_the_drained_week_has_elapsed(async_client, account_id):
+    elapsed = UsageWindowWrite(
+        window="secondary", used_percent=100, reset_at=_epoch(now_utc() - timedelta(minutes=1)), window_minutes=10080
+    )
+    await _reading(account_id, "poll", [elapsed])
+    assert (await _turbo(async_client, account_id)).status_code == 200

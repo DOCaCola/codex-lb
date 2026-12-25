@@ -90,6 +90,7 @@ from app.modules.accounts.service import (
     AccountUsageResetConsumeUnavailableError,
     AccountUsageResetCreditsUnavailableError,
     AccountWarmupFailedError,
+    AccountWeeklyQuotaDrainedError,
     InvalidAuthJsonError,
 )
 from app.modules.limit_warmup.service import LimitWarmupUnavailableError
@@ -712,7 +713,10 @@ async def update_account_turbo(
             "Turbo mode is unavailable while fast mode is prohibited",
             code="fast_mode_prohibited",
         )
-    result = await context.service.set_turbo(account_id, payload)
+    try:
+        result = await context.service.set_turbo(account_id, payload)
+    except AccountWeeklyQuotaDrainedError as exc:
+        raise DashboardConflictError(str(exc), code="weekly_quota_drained") from exc
     if result is None:
         raise DashboardNotFoundError("Account not found", code="account_not_found")
     return result

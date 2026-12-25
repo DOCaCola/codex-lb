@@ -42,11 +42,31 @@ function turboSpeed(account: AccountSummary): TurboSpeed {
   };
 }
 
-/** The reset of the account's weekly window, at which auto-off ends turbo at the latest. */
-function weeklyResetAt(account: AccountSummary): string | null {
-  if ((account.windowMinutesSecondary ?? 0) >= WEEKLY_WINDOW_MINUTES) return account.resetAtSecondary ?? null;
-  if ((account.windowMinutesPrimary ?? 0) >= WEEKLY_WINDOW_MINUTES) return account.resetAtPrimary ?? null;
+type WeeklyWindow = { resetAt: string | null; remainingPercent: number | null };
+
+/** The account's weekly window; auto-off ends turbo at its reset at the latest. */
+function weeklyWindow(account: AccountSummary): WeeklyWindow | null {
+  if ((account.windowMinutesSecondary ?? 0) >= WEEKLY_WINDOW_MINUTES) {
+    return {
+      resetAt: account.resetAtSecondary ?? null,
+      remainingPercent: account.usage?.secondaryRemainingPercent ?? null,
+    };
+  }
+  if ((account.windowMinutesPrimary ?? 0) >= WEEKLY_WINDOW_MINUTES) {
+    return {
+      resetAt: account.resetAtPrimary ?? null,
+      remainingPercent: account.usage?.primaryRemainingPercent ?? null,
+    };
+  }
   return null;
+}
+
+/** Whether the weekly quota is used up, which ends turbo and prevents enabling it until the reset. */
+function isWeeklyQuotaDrained(account: AccountSummary): boolean {
+  const weekly = weeklyWindow(account);
+  return (
+    weekly?.remainingPercent === 0 && (weekly.resetAt === null || new Date(weekly.resetAt).getTime() > Date.now())
+  );
 }
 
 function useTurboText(account: AccountSummary) {
@@ -67,7 +87,7 @@ function useTurboText(account: AccountSummary) {
       ? t("accounts.turbo.line.mixed", { models: ultrafastNames.join(", ") })
       : t("accounts.turbo.line.ultrafast")
     : t("accounts.turbo.line.fast");
-  const resetAt = weeklyResetAt(account);
+  const resetAt = weeklyWindow(account)?.resetAt;
   const countdown = resetAt ? formatResetCountdown(resetAt) : null;
   return { speed, summary, line, countdown };
 }
@@ -203,6 +223,7 @@ export function TurboModeCardContent({
   const dateDisplayFormat = useDateDisplayFormatStore((s) => s.dateDisplayFormat);
   const { speed, countdown } = useTurboText(account);
   const on = Boolean(account.turboEnabledAt);
+  const weeklyDrained = isWeeklyQuotaDrained(account);
   const options = { enabled: on, ultrafast: account.turboUltrafast, autoOff: account.turboAutoOff };
   const ultrafastId = "turbo-ultrafast-" + account.accountId;
   const autoOffId = "turbo-auto-off-" + account.accountId;
@@ -253,6 +274,8 @@ export function TurboModeCardContent({
                     {t("nav.settings")}
                   </Link>
                 </p>
+              ) : weeklyDrained ? (
+                <p className="mt-1.5 text-amber-600 dark:text-amber-400">{t("accounts.turbo.weeklyDrained")}</p>
               ) : null}
             </>
           }
@@ -261,7 +284,7 @@ export function TurboModeCardContent({
               type="button"
               size="sm"
               className="turbo-enable h-8 gap-1.5 text-xs font-semibold text-white"
-              disabled={disabled || fastModeProhibited || speed.models.length === 0}
+              disabled={disabled || fastModeProhibited || weeklyDrained || speed.models.length === 0}
               onClick={() => onChange({ ...options, enabled: true }, "on")}
             >
               <TurboFan fast className="size-3.5" />

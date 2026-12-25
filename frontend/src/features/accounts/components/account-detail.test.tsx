@@ -83,6 +83,36 @@ describe("AccountDetail", () => {
     expect(screen.getByTestId("turbo-mode")).toHaveTextContent("Unavailable while fast mode is prohibited.");
   });
 
+  it.each([
+    { slot: "secondary", resetInHours: 24, drained: true },
+    { slot: "primary", resetInHours: 24, drained: true },
+    { slot: "secondary", resetInHours: -1, drained: false },
+  ])("offers turbo unless the weekly quota ($slot, reset in $resetInHours h) is used up", async (weekly) => {
+    const resetAt = new Date(Date.now() + weekly.resetInHours * 3_600_000).toISOString();
+    const inPrimary = weekly.slot === "primary";
+    renderDetail(
+      createAccountSummary({
+        turboModels: [{ model: "gpt-6.2-sol", fast: true, ultrafast: false }],
+        usage: { primaryRemainingPercent: inPrimary ? 0 : 80, secondaryRemainingPercent: inPrimary ? null : 0 },
+        windowMinutesPrimary: inPrimary ? 10_080 : 300,
+        windowMinutesSecondary: inPrimary ? null : 10_080,
+        resetAtPrimary: resetAt,
+        resetAtSecondary: inPrimary ? null : resetAt,
+      }),
+    );
+    await openSettings();
+
+    const enable = screen.getByRole("button", { name: "Enable turbo" });
+    const note = "Unavailable until the weekly quota resets.";
+    if (weekly.drained) {
+      expect(enable).toBeDisabled();
+      expect(screen.getByTestId("turbo-mode")).toHaveTextContent(note);
+    } else {
+      expect(enable).toBeEnabled();
+      expect(screen.getByTestId("turbo-mode")).not.toHaveTextContent(note);
+    }
+  });
+
   it("keeps usage on the Overview tab and account options on the Settings tab", async () => {
     renderDetail(createAccountSummary());
 

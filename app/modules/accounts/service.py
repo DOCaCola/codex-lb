@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import usage as usage_core
 from app.core.auth import (
     DEFAULT_EMAIL,
     DEFAULT_PLAN,
@@ -204,6 +205,10 @@ class AccountWarmupFailedError(Exception):
 
 class AccountStateTransitionError(Exception):
     """Raised when an operator action is not valid for the account state."""
+
+
+class AccountWeeklyQuotaDrainedError(Exception):
+    """Raised when turbo is requested for an account whose weekly quota is used up."""
 
 
 class AccountUsageResetCreditsUnavailableError(Exception):
@@ -1140,6 +1145,8 @@ class AccountsService:
         return result
 
     async def set_turbo(self, account_id: str, request: AccountTurboUpdateRequest) -> AccountTurboUpdateResponse | None:
+        if request.enabled and await self._weekly_quota_drained(account_id):
+            raise AccountWeeklyQuotaDrainedError("Turbo mode is unavailable until the weekly quota resets")
         state = await self._repo.update_turbo(
             account_id,
             enabled=request.enabled,
@@ -1423,6 +1430,19 @@ class AccountsService:
         await self._usage_updater.force_refresh_result(account)
         get_account_selection_cache().invalidate()
         return AccountWarmupResponse(status="started", account_id=account_id)
+
+    async def _weekly_quota_drained(self, account_id: str) -> bool:
+        assert self._usage_repo is not None
+        primary = await self._usage_repo.latest_entry_for_account(account_id, window="primary")
+        secondary = await self._usage_repo.latest_entry_for_account(account_id, window="secondary")
+        _, weekly = usage_core.normalize_weekly_only_rows(
+            [usage_history_to_window_row(primary)] if primary is not None else [],
+            [usage_history_to_window_row(secondary)] if secondary is not None else [],
+        )
+        return any(
+            (row.used_percent or 0) >= 100
+            for row in usage_core.expire_elapsed_window_rows(weekly, now_epoch=naive_utc_to_epoch(utcnow()))
+        )
 
     async def _latest_usage_percents(self, account_id: str) -> tuple[float | None, float | None]:
         if self._usage_repo is None:
