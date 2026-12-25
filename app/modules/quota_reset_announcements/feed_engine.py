@@ -169,7 +169,7 @@ class _Entries:
             key=lambda source: source.posted_at,
             reverse=True,
         )
-        window = (entry.resets_at, entry.confirmed_at)
+        window = match_window(entry)
         if entry.operator_edited_at is None and entry.id not in self._settled and reports:
             entry.resets_at = _first(
                 source.expected_at for role in ("announcement", "detail") for source in reports if source.role == role
@@ -187,7 +187,7 @@ class _Entries:
             entry.expired_at = entry.expired_at or self._now
         else:
             entry.expired_at = None
-        if (entry.resets_at, entry.confirmed_at) != window:
+        if match_window(entry) != window:
             self.rewindowed[entry.id] = entry
 
 

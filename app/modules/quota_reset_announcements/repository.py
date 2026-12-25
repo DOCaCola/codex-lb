@@ -68,12 +68,15 @@ def match_window(announcement: QuotaResetAnnouncement) -> tuple[datetime, dateti
     """The span in which a surprise reset belongs to the announcement.
 
     Without a time the span starts when the reset was announced. A confirmation
-    keeps it open for the accounts that reset late.
+    keeps it open for the accounts that reset late. A tracker giving up on the reset
+    never cuts an announced time short, and ends an announcement without one a day later.
     """
     if announcement.resets_at is not None:
         start, end = announcement.resets_at - MATCH_BEFORE, announcement.resets_at + MATCH_AFTER
     else:
         start, end = announcement.announced_at, announcement.announced_at + OPEN_ENDED
+        if announcement.expired_at is not None:
+            end = min(end, announcement.expired_at + MATCH_AFTER)
     confirmed_at = announcement.confirmed_at
     if confirmed_at is None:
         return start, end
@@ -82,11 +85,6 @@ def match_window(announcement: QuotaResetAnnouncement) -> tuple[datetime, dateti
         min(start, confirmed_at - MATCH_BEFORE),
         confirmed_end if announcement.resets_at is None else max(end, confirmed_end),
     )
-
-
-def lapsed(announcement: QuotaResetAnnouncement, *, has_resets: bool) -> bool:
-    """Whether a tracker saw the announcement expire with neither a confirmation nor a reset of ours."""
-    return announcement.expired_at is not None and announcement.confirmed_at is None and not has_resets
 
 
 def _awaiting(now: datetime):
@@ -126,7 +124,7 @@ async def attribute_reset(session: AsyncSession, event: QuotaResetEvent) -> Quot
         if not start <= event.observed_at <= end:
             continue
         claimed = await _claimed_windows(session, announcement.id)
-        if (event.account_id, event.window) in claimed or lapsed(announcement, has_resets=bool(claimed)):
+        if (event.account_id, event.window) in claimed:
             continue
         event.announcement_id = announcement.id
         return announcement
@@ -140,8 +138,6 @@ async def attribute_unclaimed_resets(session: AsyncSession, announcement: QuotaR
     """
     start, end = match_window(announcement)
     claimed = await _claimed_windows(session, announcement.id)
-    if lapsed(announcement, has_resets=bool(claimed)):
-        return
     events = await session.scalars(
         select(QuotaResetEvent)
         .where(
@@ -197,7 +193,7 @@ async def statuses_of(
                 announcement=announcement,
                 events=own,
                 sources=[source for source in sources if source.announcement_id == announcement.id],
-                state=_state(announcement, observable, reset_accounts, now, has_resets=bool(own)),
+                state=_state(announcement, observable, reset_accounts, now),
                 accounts_total=len(observable),
                 accounts_reset=len(reset_accounts),
             )
@@ -252,14 +248,11 @@ def _state(
     observable: Collection[str],
     reset_accounts: Collection[str],
     now: datetime,
-    *,
-    has_resets: bool,
 ) -> AnnouncementState:
     if (
         announcement.closed_at is not None
         or now > match_window(announcement)[1]
         or (observable and len(reset_accounts) == len(observable))
-        or lapsed(announcement, has_resets=has_resets)
     ):
         return "closed"
     if reset_accounts:

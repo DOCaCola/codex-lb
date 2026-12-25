@@ -2244,7 +2244,8 @@ class QuotaResetAnnouncement(Base):
     announced_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     # When the provider confirmed that the reset is rolling out.
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime)
-    # Set while a tracker reports that the announcement lapsed without a confirmation.
+    # Set while a tracker reports that the announcement lapsed without a confirmation. The entry
+    # keeps waiting for its accounts; without an announced time it closes a day later.
     expired_at: Mapped[datetime | None] = mapped_column(DateTime)
     # Set once the operator saved the entry. Trackers then leave its time, comment and link alone.
     operator_edited_at: Mapped[datetime | None] = mapped_column(DateTime)

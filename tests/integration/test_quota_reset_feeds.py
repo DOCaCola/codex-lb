@@ -223,21 +223,45 @@ async def test_confirmation_without_an_announcement_opens_a_confirmed_entry(asyn
     assert [(event["kind"], event["announcementId"]) for event in events] == [("announced", entry["id"])]
 
 
-async def test_lapsed_announcement_closes_unless_a_reset_or_confirmation_is_known(async_client, start):
+async def test_announcement_a_tracker_gave_up_on_stays_overdue_and_takes_late_resets(async_client, start):
     posted = start - timedelta(hours=9)
     deadline = start - timedelta(hours=2)
     await _apply(_announcement(POST, posted, expected=deadline), now=posted)
     assert [entry["state"] for entry in await _entries(async_client)] == ["overdue"]
 
     await _apply(_announcement(POST, posted, expected=deadline, live=False, expired=True))
-    assert [entry["state"] for entry in await _entries(async_client)] == ["closed"]
-    # Its reset is not counted any more.
-    await _surprise_reset(start + timedelta(seconds=5))
-    assert (await _entries(async_client))[0]["accountsReset"] == 0
+    (entry,) = await _entries(async_client)
+    assert (entry["state"], entry["openUntil"]) == ("overdue", _iso(deadline + timedelta(hours=24)))
+    assert [source["expired"] for source in entry["sources"]] == [True]
 
-    await _apply(_confirmation("7", start - timedelta(hours=1), announcing=POST))
+    await _surprise_reset(start + timedelta(seconds=5))
     (entry,) = await _entries(async_client)
     assert (entry["state"], entry["accountsReset"]) == ("rolling", 1)
+
+
+async def test_expired_announcement_closes_a_day_after_its_time(async_client, start):
+    posted = start - timedelta(hours=30)
+    deadline = start - timedelta(hours=25)
+    await _apply(_announcement(POST, posted, expected=deadline), now=posted)
+    await _apply(_announcement(POST, posted, expected=deadline, live=False, expired=True))
+
+    assert [entry["state"] for entry in await _entries(async_client)] == ["closed"]
+
+
+async def test_expiry_ends_an_announcement_without_a_time_a_day_later(async_client, start):
+    posted = start - timedelta(hours=40)
+    expired_at = start - timedelta(hours=25)
+    await _apply(_announcement(POST, posted), now=posted)
+    (entry,) = await _entries(async_client)
+    assert (entry["state"], entry["openUntil"]) == ("upcoming", _iso(posted + timedelta(days=7)))
+
+    await _apply(_announcement(POST, posted, live=False, expired=True), now=expired_at)
+    (entry,) = await _entries(async_client)
+    assert (entry["state"], entry["openUntil"]) == ("closed", _iso(expired_at + timedelta(hours=24)))
+
+    # The tracker withdrew the expiry.
+    await _apply(_announcement(POST, posted, live=False))
+    assert [entry["state"] for entry in await _entries(async_client)] == ["upcoming"]
 
 
 async def test_post_that_confirms_one_reset_and_announces_the_next(async_client, start):
