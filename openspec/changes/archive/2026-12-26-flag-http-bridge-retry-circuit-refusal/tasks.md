@@ -5,4 +5,4 @@
 ## 2. Verification
 
 - [x] 2.1 Unit regression: the refusal carries the marker and `Retry-After`, and nothing is enqueued or sent
-- [ ] 2.2 Archive after deployment
+- [x] 2.2 Archive after deployment

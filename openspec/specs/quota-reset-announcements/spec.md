@@ -100,7 +100,7 @@ The service SHALL report each announcement as `upcoming` while no account has re
 
 ### Requirement: Closing an announcement
 
-An announcement MUST close when every observable Codex account has reset, when its matching window ends, when a tracker reports it lapsed while it has neither a confirmation nor an attributed reset, or when an operator removes it. Removing an announcement with attributed resets or tracker reports MUST keep it as closed history. Removing one with neither MUST delete it.
+An announcement MUST close when every observable Codex account has reset, when its matching window ends, or when an operator removes it. A tracker's report that an announcement expired MUST NOT close it: an announcement with a time stays open until its matching window ends, and the window of an unconfirmed announcement without a time MUST end 24 hours after the reported expiry if that is earlier than its regular end. Removing an announcement with attributed resets or tracker reports MUST keep it as closed history. Removing one with neither MUST delete it.
 
 #### Scenario: All accounts reset
 
@@ -114,7 +114,13 @@ An announcement MUST close when every observable Codex account has reset, when i
 
 #### Scenario: Lapsed announcement
 
-- **WHEN** a tracker reports an announcement as expired without confirmation and no reset was attributed
+- **WHEN** a tracker reports an announcement as expired two hours after its time and no account has reset
+- **THEN** the announcement stays `overdue`
+- **AND** a surprise reset observed before its matching window ends is attributed to it
+
+#### Scenario: Expired announcement without a time
+
+- **WHEN** 24 hours have passed since a tracker reported an unconfirmed announcement without a time as expired
 - **THEN** the announcement is `closed`
 
 ### Requirement: Projection with an announced reset
@@ -320,3 +326,23 @@ The dashboard MUST refresh stale announcement data on return to the tab and duri
 - **WHEN** a weekly reset occurred in the background
 - **THEN** the account's card resumes its own countdown on refresh
 - **AND** other accounts still waiting show rollout progress even before the estimated time
+
+### Requirement: Next reset inside a tracked event
+
+When a tracker adds a new announcement to the event of an earlier reset, the service MUST treat it as the next reset if the post was published after the first reset attributed to that entry. The next reset MUST get its own entry, or join the entry an operator made for it, and later posts of the event MUST belong to it. A post that only updates the time, or that was published before any attributed reset, MUST update the existing entry. An earlier post MUST keep the time and text it was reported with once a later post gives the event's time.
+
+#### Scenario: Second announcement during the rollout
+
+- **WHEN** one account has reset for an announcement and a tracker adds a later announcement with a new deadline to the same event
+- **THEN** the later announcement gets its own upcoming entry with that deadline
+- **AND** the first entry keeps its time and its attributed resets
+
+#### Scenario: Reset postponed before the rollout
+
+- **WHEN** no account has reset and a tracker adds a later announcement with a new deadline to the same event
+- **THEN** the existing entry gets the new deadline and no entry is opened
+
+#### Scenario: Entry made by hand
+
+- **WHEN** an operator already entered the next reset
+- **THEN** the announcement joins the operator's entry and keeps its values

@@ -8,4 +8,4 @@
 ## 2. Verification
 
 - [x] 2.1 Integration coverage of the startup boundary, account failover, cooldown and pool exhaustion on Messages and Responses
-- [ ] 2.2 Archive after deployment
+- [x] 2.2 Archive after deployment

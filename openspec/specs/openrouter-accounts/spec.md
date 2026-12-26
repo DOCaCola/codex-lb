@@ -155,8 +155,12 @@ OpenRouter HTTP 403 rejections MUST retain their status without being labeled in
 - **THEN** the client sees status 403 and a sanitized reason, not an assertion that credentials are invalid
 
 #### Scenario: Unusable error body
-- **WHEN** an OpenRouter error body is oversized or not valid JSON
+- **WHEN** an OpenRouter error body is oversized, or is JSON without an error object
 - **THEN** the original error status is retained with a generic message and no raw body disclosure
+
+#### Scenario: Non-JSON error body
+- **WHEN** OpenRouter returns an HTML error page
+- **THEN** the original error status is retained and the message is the page title
 
 ### Requirement: Bounded reversible OpenRouter tool identities
 OpenRouter tool names SHALL meet the 64-character ASCII function-name constraint
