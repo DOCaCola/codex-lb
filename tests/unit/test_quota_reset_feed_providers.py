@@ -133,9 +133,13 @@ def test_nextreset_reports_each_post_of_a_reset_for_every_account():
         ("announcement", POST, POST),
         ("announcement", "2134200000000000000", POST),
     ]
+    announcement, update = report.signals
+    # The event's time and text come from its latest post.
+    assert (announcement.superseded, announcement.expected_at, announcement.text) == (True, None, None)
+    assert (update.superseded, update.updates_time) == (False, True)
+    assert (update.expected_at, update.text) == (datetime(2026, 12, 20), "tomorrow by 4pm PST")
     for signal in report.signals:
-        assert (signal.live, signal.expired, signal.text) == (True, False, "tomorrow by 4pm PST")
-        assert signal.expected_at == datetime(2026, 12, 20)
+        assert (signal.live, signal.expired) == (True, False)
         assert signal.announced_at == datetime(2026, 12, 19, 5, 41, 43)
 
 

@@ -56,6 +56,10 @@ class Signal:
     text: str | None = None
     # The tracker saw the announcement lapse without a confirmation.
     expired: bool = False
+    # The post only changes the time of a reset announced before.
+    updates_time: bool = False
+    # A later post of the same tracked reset gives its time and text now, so this report has none.
+    superseded: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,8 +186,9 @@ def parse_nextreset(body: bytes, now: datetime) -> FeedReport:
     """One report per post of each event for every account.
 
     An event is one announced reset. Its first announcement post identifies it,
-    later posts update its time or confirm it. A confirmation can also arrive
-    as an event of its own, without an announcement.
+    later posts update its time or confirm it. The event's time, text and expiry
+    are those of its latest announcing post. A confirmation can also arrive as an
+    event of its own, without an announcement.
     """
     data = _NextReset.model_validate_json(body)
     signals: list[Signal] = []
@@ -199,6 +204,7 @@ def parse_nextreset(body: bytes, now: datetime) -> FeedReport:
             key=lambda post: post[1].published_at,
         )
         announcing = next(((post_id, evidence) for post_id, evidence in posts if evidence.role == "announcement"), None)
+        latest = next((post_id for post_id, evidence in reversed(posts) if evidence.role in _ANNOUNCING_EVIDENCE), None)
         confirmed_at = _optional(event.confirmed_at)
         live = event.lifecycle == "scheduled" or (
             event.lifecycle == "confirmed" and confirmed_at is not None and confirmed_at >= now - MATCH_AFTER
@@ -210,6 +216,7 @@ def parse_nextreset(body: bytes, now: datetime) -> FeedReport:
                 role = "confirmation"
             else:
                 continue
+            current = role == "announcement" and post_id == latest
             signals.append(
                 Signal(
                     provider="nextreset",
@@ -220,9 +227,11 @@ def parse_nextreset(body: bytes, now: datetime) -> FeedReport:
                     live=live,
                     announcing_post_id=announcing[0] if announcing is not None else None,
                     announced_at=_naive(announcing[1].published_at) if announcing is not None else None,
-                    expected_at=_optional(event.expected_at) if role == "announcement" else None,
-                    text=event.target_window_text if role == "announcement" else None,
-                    expired=role == "announcement" and event.lifecycle == "expired_unconfirmed",
+                    expected_at=_optional(event.expected_at) if current else None,
+                    text=event.target_window_text if current else None,
+                    expired=current and event.lifecycle == "expired_unconfirmed",
+                    updates_time=evidence.role == "timing_update",
+                    superseded=role == "announcement" and not current,
                 )
             )
     return FeedReport(signals=signals, data_at=_optional(data.data_as_of))

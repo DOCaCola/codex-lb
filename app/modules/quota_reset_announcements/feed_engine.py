@@ -50,6 +50,11 @@ class _Entries:
         # Entries that no longer wait for resets, with the moment that settled them when
         # follow-up posts may still arrive: the operator's removal or the last observed reset.
         self._settled: dict[str, datetime | None] = {}
+        # When the first of our accounts reset for an entry.
+        self._rollout_began: dict[str, datetime] = {}
+        # The resets announced next inside one tracked event, by the event's announcing post:
+        # when each was announced and its own entry, oldest first.
+        self._next_resets: dict[str, list[tuple[datetime, QuotaResetAnnouncement]]] = {}
         # Entries whose reports changed, and those whose matching window moved.
         self.changed: dict[str, QuotaResetAnnouncement] = {}
         self.rewindowed: dict[str, QuotaResetAnnouncement] = {}
@@ -61,6 +66,8 @@ class _Entries:
             for source in await self._session.scalars(select(QuotaResetAnnouncementSource))
         }
         for status in await statuses_of(self._session, self._announcements, self._now):
+            if status.events:
+                self._rollout_began[status.announcement.id] = status.events[0].observed_at
             if status.state == "closed":
                 last_reset = status.events[-1].observed_at if status.events else None
                 self._settled[status.announcement.id] = status.announcement.closed_at or last_reset
@@ -72,6 +79,14 @@ class _Entries:
         """The newest entry a tracker linked the post to."""
         ids = {source.announcement_id for source in self._sources.values() if source.post_id == post_id}
         return _newest(entry for entry in self._announcements if entry.id in ids)
+
+    def _by_event(self, signal: Signal) -> QuotaResetAnnouncement | None:
+        """The entry of the reset a tracked event was about before the reported post."""
+        assert signal.announcing_post_id is not None
+        for announced_at, entry in reversed(self._next_resets.get(signal.announcing_post_id, [])):
+            if announced_at < signal.posted_at:
+                return entry
+        return self._by_post(signal.announcing_post_id)
 
     def _unposted(self) -> QuotaResetAnnouncement | None:
         """The entry the operator made that waits for its announcing post."""
@@ -106,23 +121,46 @@ class _Entries:
         self.rewindowed[entry.id] = entry
         return entry
 
+    async def _next_reset(self, signal: Signal, previous: QuotaResetAnnouncement) -> QuotaResetAnnouncement | None:
+        """The entry of a further reset the post announces, when the tracker filed it under ``previous``.
+
+        Once the first account has reset, a new announcement cannot be about that reset any more.
+        """
+        if signal.post_id == signal.announcing_post_id or signal.updates_time:
+            return None
+        entry = self._by_post(signal.post_id)
+        if entry is None:
+            began = self._rollout_began.get(previous.id)
+            if not signal.live or began is None or signal.posted_at <= began:
+                return None
+            entry = await self._adopt_or_open(signal.post_id, signal.posted_at)
+        assert signal.announcing_post_id is not None
+        self._next_resets.setdefault(signal.announcing_post_id, []).append((signal.posted_at, entry))
+        return entry
+
+    async def _adopt_or_open(self, post_id: str, announced_at: datetime) -> QuotaResetAnnouncement:
+        """The operator's entry that waits for its announcing post, or a new one."""
+        adopted = self._unposted()
+        if adopted is None:
+            return await self._open(post_id, announced_at)
+        adopted.post_id = post_id
+        return adopted
+
     async def target(self, signal: Signal) -> QuotaResetAnnouncement | None:
         """The entry a report belongs to. None when it is about a reset that is no longer pending."""
         if signal.role == "announcement":
             assert signal.announcing_post_id is not None and signal.announced_at is not None
-            found = self._by_post(signal.announcing_post_id)
-            if found is None and (found := self._by_post(signal.post_id)) is not None:
+            found = self._by_event(signal)
+            if found is not None:
+                return await self._next_reset(signal, found) or found
+            if (found := self._by_post(signal.post_id)) is not None:
                 # The entry was opened from a later post of this announcement.
                 found.post_id, found.announced_at = signal.announcing_post_id, signal.announced_at
                 self.rewindowed[found.id] = found
             if found is not None or not signal.live:
                 return found
-            adopted = self._unposted()
-            if adopted is None:
-                return await self._open(signal.announcing_post_id, signal.announced_at)
-            adopted.post_id = signal.announcing_post_id
-            return adopted
-        if signal.announcing_post_id is not None and (found := self._by_post(signal.announcing_post_id)) is not None:
+            return await self._adopt_or_open(signal.announcing_post_id, signal.announced_at)
+        if signal.announcing_post_id is not None and (found := self._by_event(signal)) is not None:
             return found
         found = self._by_post(signal.post_id) or self._linked(signal.post_id)
         # Codex Reset cannot open an entry. A confirmation of a named announcement belongs to that one only.
@@ -146,14 +184,14 @@ class _Entries:
         elif source.announcement_id != entry.id:
             previous = next(item for item in self._announcements if item.id == source.announcement_id)
             self.changed[previous.id] = previous
-        reported = {
+        reported: dict[str, str | datetime | bool | None] = {
             "announcement_id": entry.id,
             "post_url": signal.post_url,
             "posted_at": signal.posted_at,
-            "expected_at": signal.expected_at,
-            "post_text": signal.text,
             "expired": signal.expired,
         }
+        if not signal.superseded:
+            reported |= {"expected_at": signal.expected_at, "post_text": signal.text}
         for field, value in reported.items():
             if getattr(source, field, None) != value:
                 setattr(source, field, value)

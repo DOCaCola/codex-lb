@@ -50,6 +50,8 @@ def _announcement(
     live: bool = True,
     expired: bool = False,
     announcing: tuple[str, datetime] | None = None,
+    updates_time: bool = False,
+    superseded: bool = False,
 ) -> Signal:
     first_post, first_at = announcing or (post, at)
     return Signal(
@@ -64,6 +66,8 @@ def _announcement(
         expected_at=expected,
         text=text,
         expired=expired,
+        updates_time=updates_time,
+        superseded=superseded,
     )
 
 
@@ -287,6 +291,88 @@ async def test_post_that_confirms_one_reset_and_announces_the_next(async_client,
     await _surprise_reset(start + timedelta(minutes=10))
     first, second = await _entries(async_client)
     assert (first["accountsReset"], second["accountsReset"]) == (1, 1)
+
+
+@pytest.mark.parametrize("by_hand", [False, True], ids=["opened", "entered by hand"])
+async def test_next_reset_filed_under_a_rolling_one_gets_its_own_entry(async_client, start, by_hand):
+    posted = start - timedelta(hours=3)
+    deadline = start - timedelta(hours=2)
+    await _apply(_announcement(POST, posted, expected=deadline, text="before 1pm"), now=posted)
+    await _surprise_reset(start + timedelta(seconds=5))
+    if by_hand:
+        # The first entry completes, so the operator's entry is a new one.
+        await _surprise_reset(start + timedelta(seconds=6), "feed-b")
+        body = {"resetsAt": _iso(start + timedelta(hours=24)), "comment": "Second reset"}
+        assert (await async_client.put(PATH + "/current", json=body)).status_code == 200
+
+    # NextReset appends the second announcement to the first reset's event and moves the event's time.
+    second_posted = start + timedelta(minutes=2)
+    second_deadline = start + timedelta(hours=24)
+    first_post = (POST, posted)
+    reports = [
+        _announcement(POST, posted, superseded=True),
+        _announcement("2", second_posted, expected=second_deadline, text="tomorrow by 4pm", announcing=first_post),
+        _confirmation("2", second_posted, announcing=POST),
+    ]
+    now = second_posted + timedelta(minutes=1)
+    await _apply(*reports, now=now)
+
+    entries = await _entries(async_client)
+    first = next(entry for entry in entries if entry["accountsReset"])
+    second = next(entry for entry in entries if entry is not first)
+    assert len(entries) == 2
+    assert (first["resetsAt"], first["confirmedAt"]) == (_iso(deadline), _iso(second_posted))
+    assert (second["resetsAt"], second["confirmedAt"], second["accountsReset"]) == (_iso(second_deadline), None, 0)
+    assert second["comment"] == ("Second reset" if by_hand else "tomorrow by 4pm")
+    # Reading the same reports again changes nothing.
+    await _apply(*reports, now=now)
+    assert await _entries(async_client) == entries
+
+    # Later posts of the event are about the second reset.
+    moved = start + timedelta(hours=26)
+    await _apply(
+        _announcement(POST, posted, superseded=True),
+        _announcement("2", second_posted, announcing=first_post, superseded=True),
+        _announcement("3", start + timedelta(hours=20), expected=moved, announcing=first_post, updates_time=True),
+        _confirmation("4", start + timedelta(hours=25), announcing=POST),
+        now=start + timedelta(hours=25),
+    )
+    updated = {entry["id"]: entry for entry in await _entries(async_client)}
+    assert len(updated) == 2
+    assert updated[first["id"]]["confirmedAt"] == _iso(second_posted)
+    assert updated[second["id"]]["confirmedAt"] == _iso(start + timedelta(hours=25))
+    assert updated[second["id"]]["resetsAt"] == _iso(second_deadline if by_hand else moved)
+
+
+async def test_new_time_before_the_rollout_updates_the_same_entry(async_client, start):
+    posted = start - timedelta(hours=3)
+    await _apply(_announcement(POST, posted, expected=start + timedelta(hours=1)), now=posted)
+
+    moved = start + timedelta(hours=20)
+    await _apply(
+        _announcement(POST, posted, superseded=True),
+        _announcement("2", start - timedelta(minutes=5), expected=moved, announcing=(POST, posted)),
+    )
+
+    (entry,) = await _entries(async_client)
+    assert (entry["resetsAt"], entry["state"]) == (_iso(moved), "upcoming")
+
+
+async def test_time_update_during_a_rollout_stays_with_its_reset(async_client, start):
+    posted = start - timedelta(hours=3)
+    await _apply(_announcement(POST, posted, expected=start), now=posted)
+    await _surprise_reset(start + timedelta(seconds=5))
+
+    finished_by = start + timedelta(hours=2)
+    later = start + timedelta(minutes=5)
+    await _apply(
+        _announcement(POST, posted, superseded=True),
+        _announcement("2", later, expected=finished_by, announcing=(POST, posted), updates_time=True),
+        now=later,
+    )
+
+    (entry,) = await _entries(async_client)
+    assert (entry["resetsAt"], entry["state"]) == (_iso(finished_by), "rolling")
 
 
 async def test_post_after_every_account_reset_joins_the_finished_entry(async_client, start):
