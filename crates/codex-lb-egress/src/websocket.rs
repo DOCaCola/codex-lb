@@ -250,8 +250,7 @@ impl Liveness {
 async fn send_message(
     websocket: &mut NativeWebSocket,
     message: Message,
-    request: &NativeWebSocketRequest,
-    output: &Output,
+    relay: &mut Relay<'_>,
     liveness: &mut Liveness,
 ) -> Result<SendOutcome, NativeWebSocketFailure> {
     let mut ping = None;
@@ -287,7 +286,10 @@ async fn send_message(
                     }
                     // Tungstenite queues the pong for a ping it reads. The
                     // write in progress flushes it.
-                    if let Inbound::Closed = relay_inbound(inbound, request, output).await? {
+                    let relayed = relay.inbound(inbound).await?;
+                    // The upload may take long; the message must not wait for it.
+                    relay.finish().await?;
+                    if let Inbound::Closed = relayed {
                         return Ok(SendOutcome::Closed);
                     }
                 }
@@ -298,105 +300,250 @@ async fn send_message(
     Ok(SendOutcome::Sent)
 }
 
-/// Forward one inbound frame to the proxy.
-async fn relay_inbound(
-    inbound: Option<Result<Message, WebSocketError>>,
-    request: &NativeWebSocketRequest,
-    output: &Output,
-) -> Result<Inbound, NativeWebSocketFailure> {
-    let request_id = &request.request_id;
-    // Older protocol-v1 clients ignore capabilities they do not recognize.
-    // Only connections that opted in can receive fragments.
-    let (text_chunk_bytes, binary_chunk_bytes) = if request.ipc_fragments {
-        (IPC_TEXT_CHUNK_BYTES, IPC_BINARY_CHUNK_BYTES)
-    } else {
-        (usize::MAX, usize::MAX)
-    };
-    match inbound {
-        Some(Ok(Message::Text(text))) => {
-            let text = text.to_string();
-            let event = request
-                .interpret_responses
-                .then(|| interpret_websocket(&text))
-                .flatten();
-            if let Some(event) = event {
-                emit(
-                    output,
-                    &NativeEvent::WebsocketResponsesText {
-                        request_id: request_id.clone(),
-                        text,
-                        event_type: event.event_type,
-                        payload: event.payload,
-                        payload_response_id: event.payload_response_id,
-                        sequence_number: event.sequence_number,
-                    },
-                )
-                .await?;
-            } else {
-                for (chunk, more) in websocket_text_chunks(&text, text_chunk_bytes) {
+/// The part of an opaque message that has not been forwarded yet.
+enum PartialMessage {
+    Text { text: String, forwarded: usize },
+    Binary(Bytes),
+}
+
+impl PartialMessage {
+    /// Split off the next IPC event and the remainder that follows it.
+    fn next_fragment(
+        self,
+        request_id: &str,
+        text_bytes: usize,
+        binary_bytes: usize,
+    ) -> (NativeEvent, Option<Self>) {
+        match self {
+            Self::Text { text, forwarded } => {
+                let end = text.floor_char_boundary(forwarded.saturating_add(text_bytes));
+                let more = end < text.len();
+                let event = NativeEvent::WebsocketText {
+                    request_id: request_id.to_owned(),
+                    text: text[forwarded..end].to_owned(),
+                    more,
+                };
+                let rest = more.then_some(Self::Text {
+                    text,
+                    forwarded: end,
+                });
+                (event, rest)
+            }
+            Self::Binary(mut data) => {
+                let chunk = data.split_to(data.len().min(binary_bytes));
+                let more = !data.is_empty();
+                let event = NativeEvent::WebsocketBinary {
+                    request_id: request_id.to_owned(),
+                    data: base64::engine::general_purpose::STANDARD.encode(chunk),
+                    more,
+                };
+                (event, more.then_some(Self::Binary(data)))
+            }
+        }
+    }
+}
+
+/// Forwards inbound frames to the proxy.
+///
+/// A large opaque message leaves in several IPC events, and acknowledgements
+/// may go out between them. The next inbound message may not, so forwarding
+/// one first finishes the message before it.
+struct Relay<'a> {
+    request: &'a NativeWebSocketRequest,
+    output: &'a Output,
+    partial: Option<PartialMessage>,
+}
+
+impl Relay<'_> {
+    /// Forward the next fragment of the partly forwarded message, if any.
+    async fn next_fragment(&mut self) -> Result<(), std::io::Error> {
+        let Some(partial) = self.partial.take() else {
+            return Ok(());
+        };
+        // Older protocol-v1 clients ignore capabilities they do not recognize.
+        // Only connections that opted in can receive fragments.
+        let (text_bytes, binary_bytes) = if self.request.ipc_fragments {
+            (IPC_TEXT_CHUNK_BYTES, IPC_BINARY_CHUNK_BYTES)
+        } else {
+            (usize::MAX, usize::MAX)
+        };
+        let (event, rest) =
+            partial.next_fragment(&self.request.request_id, text_bytes, binary_bytes);
+        self.partial = rest;
+        emit(self.output, &event).await
+    }
+
+    /// Forward everything left of the partly forwarded message.
+    async fn finish(&mut self) -> Result<(), std::io::Error> {
+        while self.partial.is_some() {
+            self.next_fragment().await?;
+        }
+        Ok(())
+    }
+
+    /// Forward one inbound frame, of an opaque message only the first fragment.
+    async fn inbound(
+        &mut self,
+        inbound: Option<Result<Message, WebSocketError>>,
+    ) -> Result<Inbound, NativeWebSocketFailure> {
+        self.finish().await?;
+        let request_id = &self.request.request_id;
+        match inbound {
+            Some(Ok(Message::Text(text))) => {
+                let text = text.to_string();
+                let event = self
+                    .request
+                    .interpret_responses
+                    .then(|| interpret_websocket(&text))
+                    .flatten();
+                if let Some(event) = event {
                     emit(
-                        output,
-                        &NativeEvent::WebsocketText {
+                        self.output,
+                        &NativeEvent::WebsocketResponsesText {
                             request_id: request_id.clone(),
-                            text: chunk.to_owned(),
-                            more,
+                            text,
+                            event_type: event.event_type,
+                            payload: event.payload,
+                            payload_response_id: event.payload_response_id,
+                            sequence_number: event.sequence_number,
                         },
                     )
                     .await?;
+                } else {
+                    self.partial = Some(PartialMessage::Text { text, forwarded: 0 });
+                    self.next_fragment().await?;
                 }
+                Ok(Inbound::Relayed)
             }
-            Ok(Inbound::Relayed)
-        }
-        Some(Ok(Message::Binary(data))) => {
-            for (chunk, more) in websocket_binary_chunks(&data, binary_chunk_bytes) {
+            Some(Ok(Message::Binary(data))) => {
+                self.partial = Some(PartialMessage::Binary(data));
+                self.next_fragment().await?;
+                Ok(Inbound::Relayed)
+            }
+            Some(Ok(Message::Ping(payload))) => Ok(Inbound::Ping(payload)),
+            Some(Ok(Message::Pong(_) | Message::Frame(_))) => Ok(Inbound::Relayed),
+            Some(Ok(Message::Close(frame))) => {
+                let (code, reason) = frame
+                    .map(|frame| {
+                        (
+                            Some(u16::from(frame.code)),
+                            (!frame.reason.is_empty()).then(|| frame.reason.to_string()),
+                        )
+                    })
+                    .unwrap_or((None, None));
                 emit(
-                    output,
-                    &NativeEvent::WebsocketBinary {
+                    self.output,
+                    &NativeEvent::WebsocketClose {
                         request_id: request_id.clone(),
-                        data: base64::engine::general_purpose::STANDARD.encode(chunk),
-                        more,
+                        code,
+                        reason,
+                        close_frame_received: true,
                     },
                 )
                 .await?;
+                Ok(Inbound::Closed)
             }
-            Ok(Inbound::Relayed)
+            Some(Err(error)) => Err(error.into()),
+            None => {
+                emit(
+                    self.output,
+                    &NativeEvent::WebsocketClose {
+                        request_id: request_id.clone(),
+                        code: None,
+                        reason: None,
+                        close_frame_received: false,
+                    },
+                )
+                .await?;
+                Ok(Inbound::Closed)
+            }
         }
-        Some(Ok(Message::Ping(payload))) => Ok(Inbound::Ping(payload)),
-        Some(Ok(Message::Pong(_) | Message::Frame(_))) => Ok(Inbound::Relayed),
-        Some(Ok(Message::Close(frame))) => {
-            let (code, reason) = frame
-                .map(|frame| {
-                    (
-                        Some(u16::from(frame.code)),
-                        (!frame.reason.is_empty()).then(|| frame.reason.to_string()),
+    }
+}
+
+/// Carry out one proxy command. Returns whether the connection stays open.
+async fn execute_command(
+    websocket: &mut NativeWebSocket,
+    command: WebSocketCommand,
+    relay: &mut Relay<'_>,
+    liveness: &mut Liveness,
+) -> Result<bool, NativeWebSocketFailure> {
+    let output = relay.output;
+    let request_id = &relay.request.request_id;
+    match command {
+        WebSocketCommand::Send {
+            command_id,
+            message,
+        } => {
+            let sent = send_message(websocket, message, relay, liveness).await;
+            if !matches!(sent, Ok(SendOutcome::Sent)) {
+                // The connection ends here. A message that arrived in full
+                // before that still belongs to the proxy.
+                relay.finish().await?;
+            }
+            match sent? {
+                SendOutcome::Sent => {
+                    emit(
+                        output,
+                        &NativeEvent::WebsocketSent {
+                            request_id: request_id.clone(),
+                            command_id,
+                        },
                     )
-                })
-                .unwrap_or((None, None));
+                    .await?;
+                    Ok(true)
+                }
+                SendOutcome::Closed => Ok(false),
+                SendOutcome::Failed(error) => {
+                    emit_websocket_error(
+                        output,
+                        request_id,
+                        Some(command_id),
+                        &NativeWebSocketFailure::WebSocket(error),
+                    )
+                    .await?;
+                    Ok(false)
+                }
+            }
+        }
+        WebSocketCommand::Close {
+            command_id,
+            code,
+            reason,
+        } => {
+            let frame = CloseFrame {
+                code: CloseCode::from(code),
+                reason: reason.clone().into(),
+            };
+            if let Err(error) = websocket.send(Message::Close(Some(frame))).await {
+                emit_websocket_error(
+                    output,
+                    request_id,
+                    Some(command_id),
+                    &NativeWebSocketFailure::WebSocket(error),
+                )
+                .await?;
+                return Ok(false);
+            }
             emit(
                 output,
-                &NativeEvent::WebsocketClose {
+                &NativeEvent::WebsocketSent {
                     request_id: request_id.clone(),
-                    code,
-                    reason,
-                    close_frame_received: true,
+                    command_id,
                 },
             )
             .await?;
-            Ok(Inbound::Closed)
-        }
-        Some(Err(error)) => Err(error.into()),
-        None => {
             emit(
                 output,
                 &NativeEvent::WebsocketClose {
                     request_id: request_id.clone(),
-                    code: None,
-                    reason: None,
+                    code: Some(code),
+                    reason: (!reason.is_empty()).then_some(reason),
                     close_frame_received: false,
                 },
             )
             .await?;
-            Ok(Inbound::Closed)
+            Ok(false)
         }
     }
 }
@@ -407,13 +554,12 @@ pub(crate) async fn execute_websocket(
     output: &Output,
     roots: &NativeRoots,
 ) -> Result<(), NativeWebSocketFailure> {
-    let request_id = request.request_id.clone();
     let (mut websocket, response) = connect_native_websocket(&request, roots).await?;
     let response_headers = websocket_headers(response.headers());
     emit(
         output,
         &NativeEvent::WebsocketOpen {
-            request_id: request_id.clone(),
+            request_id: request.request_id.clone(),
             status: response.status().as_u16(),
             headers: response_headers,
         },
@@ -421,8 +567,28 @@ pub(crate) async fn execute_websocket(
     .await?;
 
     let mut liveness = Liveness::new(&request);
+    let mut relay = Relay {
+        request: &request,
+        output,
+        partial: None,
+    };
 
     loop {
+        // One queued command per fragment lets sends and the delivery of a
+        // large message both make progress.
+        if relay.partial.is_some() {
+            match commands.try_recv() {
+                Ok(command) => {
+                    if !execute_command(&mut websocket, command, &mut relay, &mut liveness).await? {
+                        return Ok(());
+                    }
+                }
+                Err(mpsc::error::TryRecvError::Empty) => {}
+                Err(mpsc::error::TryRecvError::Disconnected) => return Ok(()),
+            }
+            relay.next_fragment().await?;
+            continue;
+        }
         tokio::select! {
             _ = &mut liveness.next_ping, if liveness.ping_interval.is_some() => {
                 if let Some(ping) = liveness.ping_due() {
@@ -436,74 +602,8 @@ pub(crate) async fn execute_websocket(
                 let Some(command) = command else {
                     return Ok(());
                 };
-                match command {
-                    WebSocketCommand::Send { command_id, message } => {
-                        let sent = send_message(
-                            &mut websocket,
-                            message,
-                            &request,
-                            output,
-                            &mut liveness,
-                        )
-                        .await?;
-                        match sent {
-                            SendOutcome::Sent => {
-                                emit(
-                                    output,
-                                    &NativeEvent::WebsocketSent {
-                                        request_id: request_id.clone(),
-                                        command_id,
-                                    },
-                                ).await?;
-                            }
-                            SendOutcome::Closed => return Ok(()),
-                            SendOutcome::Failed(error) => {
-                                emit_websocket_error(
-                                    output,
-                                    &request_id,
-                                    Some(command_id),
-                                    &NativeWebSocketFailure::WebSocket(error),
-                                ).await?;
-                                return Ok(());
-                            }
-                        }
-                    }
-                    WebSocketCommand::Close { command_id, code, reason } => {
-                        let frame = CloseFrame {
-                            code: CloseCode::from(code),
-                            reason: reason.clone().into(),
-                        };
-                        match websocket.send(Message::Close(Some(frame))).await {
-                            Ok(()) => {
-                                emit(
-                                    output,
-                                    &NativeEvent::WebsocketSent {
-                                        request_id: request_id.clone(),
-                                        command_id,
-                                    },
-                                ).await?;
-                                emit(
-                                    output,
-                                    &NativeEvent::WebsocketClose {
-                                        request_id,
-                                        code: Some(code),
-                                        reason: (!reason.is_empty()).then_some(reason),
-                                        close_frame_received: false,
-                                    },
-                                ).await?;
-                                return Ok(());
-                            }
-                            Err(error) => {
-                                emit_websocket_error(
-                                    output,
-                                    &request_id,
-                                    Some(command_id),
-                                    &NativeWebSocketFailure::WebSocket(error),
-                                ).await?;
-                                return Ok(());
-                            }
-                        }
-                    }
+                if !execute_command(&mut websocket, command, &mut relay, &mut liveness).await? {
+                    return Ok(());
                 }
             }
             incoming = websocket.next() => {
@@ -512,7 +612,7 @@ pub(crate) async fn execute_websocket(
                 if matches!(incoming, Some(Ok(_))) {
                     liveness.inbound_frame();
                 }
-                match relay_inbound(incoming, &request, output).await? {
+                match relay.inbound(incoming).await? {
                     Inbound::Relayed => {}
                     Inbound::Ping(payload) => websocket.send(Message::Pong(payload)).await?,
                     Inbound::Closed => return Ok(()),
@@ -641,35 +741,6 @@ fn websocket_upgrade_request(
 // envelope. JSON escaping can expand text sixfold; base64 expands by 4/3.
 const IPC_TEXT_CHUNK_BYTES: usize = 3 * 1024 * 1024;
 const IPC_BINARY_CHUNK_BYTES: usize = 16 * 1024 * 1024;
-
-fn websocket_text_chunks(mut rest: &str, chunk_bytes: usize) -> impl Iterator<Item = (&str, bool)> {
-    assert!(chunk_bytes >= 4);
-    let mut finished = false;
-    std::iter::from_fn(move || {
-        if finished {
-            return None;
-        }
-        let mut cut = rest.len().min(chunk_bytes);
-        while !rest.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        let (chunk, tail) = rest.split_at(cut);
-        rest = tail;
-        finished = rest.is_empty();
-        Some((chunk, !finished))
-    })
-}
-
-fn websocket_binary_chunks(data: &[u8], chunk_bytes: usize) -> impl Iterator<Item = (&[u8], bool)> {
-    let mut chunks = data.chunks(chunk_bytes).peekable();
-    let mut empty = data.is_empty();
-    std::iter::from_fn(move || {
-        if std::mem::take(&mut empty) {
-            return Some((&[][..], false));
-        }
-        chunks.next().map(|chunk| (chunk, chunks.peek().is_some()))
-    })
-}
 
 pub(crate) fn native_websocket_config(max_message_bytes: usize) -> WebSocketConfig {
     let mut extensions = ExtensionsConfig::default();
@@ -938,23 +1009,50 @@ fn websocket_error_detail(error: &WebSocketError) -> String {
 mod tests {
     use super::*;
 
+    fn fragments(
+        message: PartialMessage,
+        text_bytes: usize,
+        binary_bytes: usize,
+    ) -> Vec<(String, bool)> {
+        let mut partial = Some(message);
+        std::iter::from_fn(|| {
+            let (event, rest) = partial
+                .take()?
+                .next_fragment("request", text_bytes, binary_bytes);
+            partial = rest;
+            match event {
+                NativeEvent::WebsocketText { text, more, .. } => Some((text, more)),
+                NativeEvent::WebsocketBinary { data, more, .. } => Some((data, more)),
+                _ => unreachable!("opaque messages become text or binary events"),
+            }
+        })
+        .collect()
+    }
+
     #[test]
-    fn opaque_ipc_chunks_preserve_utf8_and_binary_message_boundaries() {
+    fn opaque_ipc_fragments_preserve_utf8_and_binary_message_boundaries() {
+        let text = |text: &str, limit| {
+            let text = text.to_owned();
+            fragments(PartialMessage::Text { text, forwarded: 0 }, limit, 1)
+        };
+        let binary =
+            |data: &'static [u8]| fragments(PartialMessage::Binary(Bytes::from_static(data)), 1, 2);
+        let expected = |parts: &[(&str, bool)]| {
+            parts
+                .iter()
+                .map(|(part, more)| ((*part).to_owned(), *more))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
-            websocket_text_chunks("abc🙂z", 4).collect::<Vec<_>>(),
-            vec![("abc", true), ("🙂", true), ("z", false)]
+            text("abc🙂z", 4),
+            expected(&[("abc", true), ("🙂", true), ("z", false)])
         );
+        assert_eq!(text("abc🙂z", usize::MAX), expected(&[("abc🙂z", false)]));
+        assert_eq!(text("", 4), expected(&[("", false)]));
         assert_eq!(
-            websocket_text_chunks("", 4).collect::<Vec<_>>(),
-            vec![("", false)]
+            binary(b"abcde"),
+            expected(&[("YWI=", true), ("Y2Q=", true), ("ZQ==", false)])
         );
-        assert_eq!(
-            websocket_binary_chunks(b"abcde", 2).collect::<Vec<_>>(),
-            vec![(&b"ab"[..], true), (&b"cd"[..], true), (&b"e"[..], false)]
-        );
-        assert_eq!(
-            websocket_binary_chunks(b"", 2).collect::<Vec<_>>(),
-            vec![(&b""[..], false)]
-        );
+        assert_eq!(binary(b""), expected(&[("", false)]));
     }
 }

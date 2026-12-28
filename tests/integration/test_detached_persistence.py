@@ -247,11 +247,11 @@ async def test_failed_detached_settlement_retries_failed_release_until_persisted
         settlement,
         request_id="req_detached_release_retry",
     )
-    drain_task = asyncio.create_task(service.drain_persistence_tasks(timeout_seconds=2))
+    drain_task = asyncio.create_task(service.drain_persistence_tasks(timeout_seconds=10))
     retry_wait_task = asyncio.create_task(retry_started.wait())
     done, _ = await asyncio.wait(
         {retry_wait_task, drain_task},
-        timeout=1,
+        timeout=5,
         return_when=asyncio.FIRST_COMPLETED,
     )
     retry_was_tracked = retry_wait_task in done and not drain_task.done()

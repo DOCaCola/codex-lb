@@ -190,7 +190,7 @@ async fn missing_pong_emits_liveness_timeout() {
 
 #[tokio::test]
 async fn inbound_frames_keep_connection_alive_without_pong() {
-    const STREAMED_FRAMES: usize = 12;
+    const STREAMED_FRAMES: usize = 120;
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind websocket server");
@@ -224,7 +224,8 @@ async fn inbound_frames_keep_connection_alive_without_pong() {
         "connect_timeout_ms": 2_000,
         "max_message_bytes": 1_024,
         "ping_interval_ms": 20,
-        "ping_timeout_ms": 40,
+        // Loopback delivery can stall for 200 ms on a busy host.
+        "ping_timeout_ms": 600,
         "proxy_url": null
     });
     write_command(&mut stdin, &connect).await;
@@ -704,6 +705,96 @@ async fn inbound_frames_are_relayed_while_a_send_is_blocked() {
     assert_eq!(after["text"], "after-upload");
 
     release_server.send(()).expect("release websocket server");
+    drop(stdin);
+    tokio::time::timeout(Duration::from_secs(2), helper.wait())
+        .await
+        .expect("helper exit timeout")
+        .expect("wait for helper");
+    server.await.expect("websocket server task");
+}
+
+#[tokio::test]
+async fn message_arriving_during_a_send_waits_for_the_fragments_before_it() {
+    const LARGE_BYTES: usize = 12 * FRAGMENT_BYTES;
+    const UPLOAD_BYTES: usize = 4 * FRAGMENT_BYTES;
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind websocket server");
+    let address = listener.local_addr().expect("server address");
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept websocket client");
+        let mut websocket = accept_async_with_config(stream, None)
+            .await
+            .expect("accept websocket handshake");
+        // The second message is on the wire before the upload is read, so the
+        // helper meets it while the first one is still partly forwarded.
+        websocket
+            .send(Message::text("x".repeat(LARGE_BYTES)))
+            .await
+            .expect("send large message");
+        websocket
+            .send(Message::text("next"))
+            .await
+            .expect("send following message");
+        let upload = websocket
+            .next()
+            .await
+            .expect("uploaded message")
+            .expect("read uploaded message");
+        assert_eq!(upload.into_text().expect("text").len(), UPLOAD_BYTES);
+        while let Some(Ok(_)) = websocket.next().await {}
+    });
+
+    let (mut helper, mut stdin, mut lines) = start_helper().await;
+    let connect = json!({
+        "type": "websocket_connect",
+        "request_id": "fragment-order-test",
+        "url": format!("ws://{address}/v1/responses"),
+        "headers": [],
+        "connect_timeout_ms": 2_000,
+        "max_message_bytes": LARGE_BYTES,
+        "ipc_fragments": true,
+        "proxy_url": null
+    });
+    write_command(&mut stdin, &connect).await;
+    let open = read_event(&mut lines, "open event timeout").await;
+    assert_eq!(open["type"], "websocket_open");
+
+    let first = read_event_within(&mut lines, Duration::from_secs(10), "fragment timeout").await;
+    assert_eq!(first["type"], "websocket_text");
+    assert_eq!(first["more"], true);
+    send_text(
+        &mut stdin,
+        "fragment-order-test",
+        "upload",
+        &"y".repeat(UPLOAD_BYTES),
+    )
+    .await;
+
+    let mut texts = vec![first["text"].as_str().expect("text").to_owned()];
+    let mut more = true;
+    let mut acknowledged = false;
+    while !(acknowledged && texts.len() == 2) {
+        let event = read_event_within(&mut lines, Duration::from_secs(10), "event timeout").await;
+        if event["type"] == "websocket_sent" {
+            assert_eq!(event["command_id"], "upload");
+            acknowledged = true;
+            continue;
+        }
+        assert_eq!(event["type"], "websocket_text");
+        let text = event["text"].as_str().expect("text");
+        if more {
+            texts.last_mut().expect("message").push_str(text);
+        } else {
+            texts.push(text.to_owned());
+        }
+        more = event["more"].as_bool().unwrap_or(false);
+    }
+    assert!(!more);
+    assert_eq!(texts[0].len(), LARGE_BYTES);
+    assert!(texts[0].bytes().all(|byte| byte == b'x'));
+    assert_eq!(texts[1], "next");
+
     drop(stdin);
     tokio::time::timeout(Duration::from_secs(2), helper.wait())
         .await

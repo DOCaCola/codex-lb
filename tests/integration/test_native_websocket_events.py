@@ -116,8 +116,8 @@ async def test_native_websocket_acknowledges_send_before_final_fragment() -> Non
             assert worker.stdin is not None and worker.stdout is not None
             reader, writer = worker.stdout, worker.stdin
 
-            async def send(command: dict[str, Any]) -> None:
-                writer.write(json.dumps(command).encode() + b"\n")
+            async def send(command: dict[str, Any], payload: bytes = b"") -> None:
+                writer.write(json.dumps(command).encode() + b"\n" + payload)
                 await writer.drain()
 
             async def receive() -> dict[str, Any]:
@@ -140,7 +140,16 @@ async def test_native_websocket_acknowledges_send_before_final_fragment() -> Non
             first = await receive()
             assert first["type"] == "websocket_text" and first["more"]
             parts = [first["text"]]
-            await send({"type": "websocket_send_text", "request_id": "ws", "command_id": "mid", "text": "during"})
+            payload = b"during"
+            await send(
+                {
+                    "type": "websocket_send_text",
+                    "request_id": "ws",
+                    "command_id": "mid",
+                    "payload_bytes": len(payload),
+                },
+                payload,
+            )
             await send({"type": "cancel", "request_id": "sync"})
             acknowledged = False
             command_accepted = False
@@ -503,6 +512,7 @@ async def test_native_websocket_routing_preserves_delivery_watermarks(
             reasoning_effort=None,
             api_key_reservation=None,
             started_at=REAL_CLOCK.monotonic(),
+            response_create_sent_at=REAL_CLOCK.monotonic(),
         )
         for i in (1, 2)
     ]
