@@ -38,6 +38,7 @@ from app.modules.antigravity.search import (
 )
 from app.modules.antigravity.tool_names import GoogleToolNames
 from app.modules.antigravity.tool_schema import ReferenceCopyBudget, compile_tool_schema
+from app.modules.claude.capabilities import rejects_forced_tool_choice
 from app.modules.claude.code_mode import code_mode_contract
 from app.modules.claude.protocol import _custom_tool_input_schema as custom_tool_input_schema
 from app.modules.claude.tool_names import ToolIdentity
@@ -562,9 +563,15 @@ def project_responses(
         contents.append({"role": "user", "parts": [{"text": "(continue)"}]})
         logger.info("antigravity_continuation_projected request_id=%s reason=model_tail", get_request_id())
     request: dict[str, JsonValue] = {"contents": cast(JsonValue, contents)}
+    # Cloud Code answers these models' forced calling modes with 400, and a response schema too, even
+    # without tools (OmniRoute #23896). They choose tools freely and read the schema as an instruction.
+    unforced = rejects_forced_tool_choice(family.id)
+    output_schema = _output_schema(payload.get("text"))
     system_texts, rewrites = rewrite_system([str(part["text"]) for part in system])
     if rewrites:
         logger.info("antigravity_system_rewritten request_id=%s rules=%s", get_request_id(), ",".join(rewrites))
+    if output_schema is not None and unforced:
+        system_texts.append(_output_instruction(output_schema))
     if system_texts:
         request["systemInstruction"] = {"role": "user", "parts": [{"text": text} for text in system_texts]}
     choice = payload.get("tool_choice", "auto")
@@ -596,6 +603,9 @@ def project_responses(
         calling = {"mode": "ANY", "allowedFunctionNames": [tools.wire_name(identity)]}
     elif choice != "auto":
         raise invalid("Unsupported tool choice", "tool_choice")
+    if unforced and choice not in ("auto", "none"):
+        calling = None
+        logger.info("antigravity_tool_choice_unforced request_id=%s model=%s", get_request_id(), family.id)
     if declarations:
         request["tools"] = [{"functionDeclarations": declarations}]
         if calling is not None:
@@ -619,18 +629,34 @@ def project_responses(
         if not isinstance(stops, list) or not all(isinstance(stop, str) and stop for stop in stops):
             raise invalid("Stop sequences must be non-empty strings", "stop")
         generation["stopSequences"] = stops
-    text = payload.get("text")
-    if isinstance(text, dict):
-        output_format = text.get("format")
-        if isinstance(output_format, dict) and output_format.get("type") not in (None, "text"):
-            if output_format.get("type") != "json_schema" or not isinstance(output_format.get("schema"), dict):
-                raise invalid("Antigravity structured output requires a JSON schema", "text.format")
-            generation["responseMimeType"] = "application/json"
-            generation["responseJsonSchema"] = output_format["schema"]
-        if text.get("verbosity") is not None:
-            raise invalid("Antigravity has no verbosity control; specify verbosity in instructions", "text.verbosity")
+    if output_schema is not None and not unforced:
+        generation["responseMimeType"] = "application/json"
+        generation["responseJsonSchema"] = output_schema
     request["generationConfig"] = generation
     return GeminiProjection(request, tools, restored, sentinels, thinking_disabled, policy)
+
+
+def _output_schema(text: JsonValue) -> dict[str, JsonValue] | None:
+    """The JSON schema a Responses ``text`` option requests; None for plain text."""
+    if not isinstance(text, dict):
+        return None
+    if text.get("verbosity") is not None:
+        raise invalid("Antigravity has no verbosity control; specify verbosity in instructions", "text.verbosity")
+    output_format = text.get("format")
+    if not isinstance(output_format, dict) or output_format.get("type") in (None, "text"):
+        return None
+    schema = output_format.get("schema")
+    if output_format.get("type") != "json_schema" or not isinstance(schema, dict):
+        raise invalid("Antigravity structured output requires a JSON schema", "text.format")
+    return schema
+
+
+def _output_instruction(schema: dict[str, JsonValue]) -> str:
+    return (
+        "Your final answer must be valid JSON that strictly follows this JSON schema:\n"
+        f"```json\n{json.dumps(schema, ensure_ascii=False, indent=2)}\n```\n"
+        "Answer with the JSON only, no other text and no markdown code fences."
+    )
 
 
 def _declaration(name: str, description: JsonValue, parameters: dict[str, JsonValue] | None) -> JsonValue:

@@ -32,6 +32,10 @@ CLAUDE = CatalogFamily(
     max_output_tokens=64_000,
     supports_thinking=True,
 )
+# Tiered catalog entries (claude-opus-5-5-high, ...) share one family without the effort suffix.
+CLAUDE_UNFORCED = CLAUDE.model_copy(
+    update={"id": "claude-opus-5-5", "display_name": "Claude Opus 5.5", "tiers": {"high": "claude-opus-5-5-high"}}
+)
 SHELL = {
     "type": "function",
     "name": "shell",
@@ -210,6 +214,26 @@ def test_tool_choice_projection() -> None:
     assert required.request["toolConfig"] == {"functionCallingConfig": {"mode": "ANY"}}
     named = _project({"input": "x", "tools": [SHELL], "tool_choice": {"type": "function", "name": "shell"}})
     assert named.request["toolConfig"] == {"functionCallingConfig": {"mode": "ANY", "allowedFunctionNames": ["shell"]}}
+
+
+@pytest.mark.parametrize("choice", ["required", {"type": "function", "name": "shell"}])
+def test_forced_tool_choice_becomes_auto_for_models_that_reject_it(choice: Any) -> None:
+    auto = _project({"input": "x", "tools": [SHELL]}, CLAUDE_UNFORCED)
+    forced = _project({"input": "x", "tools": [SHELL], "tool_choice": choice}, CLAUDE_UNFORCED)
+    assert "toolConfig" not in forced.request
+    assert forced.request == auto.request
+    none = _project({"input": "x", "tools": [SHELL], "tool_choice": "none"}, CLAUDE_UNFORCED)
+    assert none.request["toolConfig"] == {"functionCallingConfig": {"mode": "NONE"}}
+
+
+def test_unknown_forced_tool_is_rejected_for_every_model() -> None:
+    for family in (GEMINI, CLAUDE_UNFORCED):
+        with pytest.raises(ClientPayloadError) as raised:
+            _project(
+                {"input": "x", "tools": [SHELL], "tool_choice": {"type": "function", "name": "missing"}},
+                family,
+            )
+        assert raised.value.param == "tool_choice"
 
 
 def test_forbidden_tool_calls_keep_the_cached_declarations() -> None:
@@ -425,3 +449,19 @@ def test_structured_output_uses_json_schema() -> None:
     projection = _project({"input": "x", "text": {"format": {"type": "json_schema", "name": "r", "schema": schema}}})
     assert projection.request["generationConfig"]["responseMimeType"] == "application/json"
     assert projection.request["generationConfig"]["responseJsonSchema"] == schema
+
+
+@pytest.mark.parametrize("tools", [[], [SHELL]])
+def test_structured_output_is_an_instruction_for_models_that_reject_forced_tools(tools: list[Any]) -> None:
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean", "description": "für ja"}}}
+    payload = {"instructions": "Be brief.", "input": "x", "tools": tools}
+    plain = _project(payload, CLAUDE_UNFORCED).request
+    request = _project(
+        {**payload, "text": {"format": {"type": "json_schema", "name": "r", "schema": schema}}}, CLAUDE_UNFORCED
+    ).request
+    assert request["generationConfig"] == plain["generationConfig"]
+    assert "toolConfig" not in request
+    first, instruction = request["systemInstruction"]["parts"]
+    assert first == {"text": "Be brief."}
+    assert json.loads(instruction["text"].split("```json\n")[1].split("\n```")[0]) == schema
+    assert "für ja" in instruction["text"]
