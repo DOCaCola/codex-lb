@@ -5,8 +5,8 @@ import json
 import logging
 import sys
 from collections import deque
-from collections.abc import Callable, Collection, Generator
-from contextlib import contextmanager
+from collections.abc import AsyncGenerator, Callable, Collection, Generator
+from contextlib import asynccontextmanager, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -105,6 +105,7 @@ from app.core.openai.turn_metadata import codex_turn_metadata
 from app.core.resilience.network_recovery import (
     NetworkRecoveryDecision,
     ProcessNetworkRecovery,
+    is_process_network_error,
     process_network_error_code,
 )
 from app.core.resilience.toggles import bind_resilience_toggles, current_resilience_toggles
@@ -397,6 +398,7 @@ from app.modules.proxy._service.support import (
     _sleep_for_account_selection_recovery,
     _stream_settlement_error_payload,
     _StreamSettlement,
+    _surface_network_outage,
     _take_websocket_held_prelude,
     _trim_replayed_completed_output_prefix,
     _wait_for_websocket_continuity_gap,
@@ -979,7 +981,7 @@ async def _wait_for_process_network_recovery(
     deadline: float,
 ) -> NetworkRecoveryDecision:
     error = _parse_openai_error(exc.payload)
-    return await recovery.wait(
+    decision = await recovery.wait(
         error_code=_normalize_error_code(
             error.code if error else None,
             error.type if error else None,
@@ -989,6 +991,57 @@ async def _wait_for_process_network_recovery(
         rotate_shared_client=True,
         failed_session=exc.failed_session,
     )
+    if decision == "unavailable":
+        _surface_network_outage(exc)
+    return decision
+
+
+@asynccontextmanager
+async def _websocket_keepalives_while_connecting(
+    proxy: _WebSocketServiceProtocol,
+    websocket: WebSocket,
+    *,
+    pending_requests: deque[_WebSocketRequestState],
+    pending_lock: anyio.Lock,
+    client_send_lock: anyio.Lock,
+    downstream_activity: _DownstreamWebSocketActivity,
+    codex_session_affinity: bool,
+) -> AsyncGenerator[anyio.CancelScope]:
+    """Keep a waiting client connected; cancel the connect once the client left.
+
+    No relay reads the upstream yet, so nothing else sends the keepalives a
+    client needs while the connect waits out a network outage.
+    """
+    scheduler = scheduler_for(proxy)
+    scope = anyio.CancelScope()
+
+    async def send_keepalives(interval_seconds: float) -> None:
+        while True:
+            await scheduler.sleep(interval_seconds)
+            try:
+                await proxy._emit_pending_websocket_keepalive(
+                    websocket,
+                    pending_requests=pending_requests,
+                    pending_lock=pending_lock,
+                    client_send_lock=client_send_lock,
+                    downstream_activity=downstream_activity,
+                    codex_session_affinity=codex_session_affinity,
+                )
+            except Exception:
+                downstream_activity.mark_disconnected()
+                _facade().logger.debug("Downstream websocket disconnected while connecting upstream", exc_info=True)
+                scope.cancel()
+                return
+
+    keepalive_interval = _facade().get_settings().sse_keepalive_interval_seconds
+    keepalives = scheduler.create_task(send_keepalives(keepalive_interval)) if keepalive_interval > 0 else None
+    try:
+        with scope:
+            yield scope
+    finally:
+        if keepalives is not None:
+            keepalives.cancel()
+            await asyncio.gather(keepalives, return_exceptions=True)
 
 
 async def _route_websocket_response_interrupt(
@@ -3169,23 +3222,35 @@ class _WebSocketMixin:
                             key: value for key, value in filtered_headers.items() if key.lower() != "x-codex-turn-state"
                         }
                     connect_headers = _facade()._headers_with_turn_state(filtered_headers, upstream_turn_state)
-                    account, upstream = await _facade()._call_with_supported_optional_kwargs(
-                        proxy._connect_proxy_websocket,
-                        connect_headers,
-                        optional_kwargs={"downstream_activity": downstream_activity},
-                        sticky_key=request_affinity.selection_key,
-                        sticky_kind=request_affinity.kind,
-                        reallocate_sticky=request_affinity.reallocate_sticky,
-                        sticky_max_age_seconds=request_affinity.max_age_seconds,
-                        prefer_earlier_reset=prefer_earlier_reset,
-                        prefer_earlier_reset_window=_facade()._prefer_earlier_reset_window(settings),
-                        routing_strategy=routing_strategy,
-                        model=request_state.model,
-                        request_state=request_state,
-                        api_key=request_state.api_key or api_key,
+                    async with _websocket_keepalives_while_connecting(
+                        proxy,
+                        websocket,
+                        pending_requests=pending_requests,
+                        pending_lock=pending_lock,
                         client_send_lock=client_send_lock,
-                        websocket=websocket,
-                    )
+                        downstream_activity=downstream_activity,
+                        codex_session_affinity=codex_session_affinity,
+                    ) as connect_scope:
+                        account, upstream = await _facade()._call_with_supported_optional_kwargs(
+                            proxy._connect_proxy_websocket,
+                            connect_headers,
+                            optional_kwargs={"downstream_activity": downstream_activity},
+                            sticky_key=request_affinity.selection_key,
+                            sticky_kind=request_affinity.kind,
+                            reallocate_sticky=request_affinity.reallocate_sticky,
+                            sticky_max_age_seconds=request_affinity.max_age_seconds,
+                            prefer_earlier_reset=prefer_earlier_reset,
+                            prefer_earlier_reset_window=_facade()._prefer_earlier_reset_window(settings),
+                            routing_strategy=routing_strategy,
+                            model=request_state.model,
+                            request_state=request_state,
+                            api_key=request_state.api_key or api_key,
+                            client_send_lock=client_send_lock,
+                            websocket=websocket,
+                        )
+                    if connect_scope.cancelled_caught:
+                        # The client left; the scope cleanup settles its request.
+                        break
                     if upstream is None or account is None:
                         proxy._cancel_request_state_api_key_reservation_heartbeat(request_state)
                         if request_state_registered:
@@ -5149,6 +5214,7 @@ class _WebSocketMixin:
                     error_code=error_code or "upstream_error",
                     error_message=error_message or "Upstream error",
                     downstream_activity=downstream_activity,
+                    retry_after_seconds=exc.retry_after_seconds,
                 )
                 return None, None
             except BaseException:
@@ -5963,6 +6029,16 @@ class _WebSocketMixin:
     ) -> str:
         proxy = cast(_WebSocketServiceProtocol, self)
         _ = proxy
+        error = _parse_openai_error(exc.payload)
+        if is_process_network_error(error.code if error else None):
+            # Every account shares this host's network, so another account
+            # cannot help and this one did nothing wrong.
+            _facade().logger.info(
+                "Websocket connect surfaced a network outage request_id=%s account_id=%s",
+                request_state.request_log_id or request_state.request_id,
+                account.id,
+            )
+            return "surface"
         confirmed_pre_dispatch = is_confirmed_pre_dispatch_transport_error(exc)
         transport_failure_code = websocket_connect_transport_failure_code(
             exc,
@@ -8528,6 +8604,7 @@ class _WebSocketMixin:
         error_message: str,
         sanitize_previous_response_error: bool = True,
         downstream_activity: _DownstreamWebSocketActivity | None = None,
+        retry_after_seconds: int | None = None,
     ) -> None:
         proxy = cast(_WebSocketServiceProtocol, self)
         _ = proxy
@@ -8535,6 +8612,7 @@ class _WebSocketMixin:
         if replay_fallback is not None:
             status_code, payload, error_code, error_message, rejected_account_id = replay_fallback
             account_id = rejected_account_id
+            retry_after_seconds = None
         if sanitize_previous_response_error:
             status_code, payload, error_code, error_message = _sanitize_websocket_connect_failure(
                 request_state=request_state,
@@ -8568,6 +8646,7 @@ class _WebSocketMixin:
                             expose_stale_previous_response_classifier=(
                                 request_state.expose_stale_previous_response_classifier
                             ),
+                            retry_after_seconds=retry_after_seconds,
                         )
                     )
                 )

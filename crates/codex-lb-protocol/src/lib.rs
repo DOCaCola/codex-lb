@@ -219,6 +219,9 @@ pub enum NativeEvent {
         /// `io_connection_reset`), recorded so a failure can be attributed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         failure_detail: Option<String>,
+        /// Set when the failure means this host could not reach the network.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        network_failure: Option<NetworkFailure>,
         retryable_same_contract: bool,
         is_tls_verification_failure: bool,
         status: Option<u16>,
@@ -236,9 +239,25 @@ pub enum NativeEvent {
         /// source chain (for example `hyper_incomplete_message`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         failure_detail: Option<String>,
+        /// Set when the failure means this host could not reach the network.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        network_failure: Option<NetworkFailure>,
         retryable_same_contract: bool,
         is_tls_verification_failure: bool,
     },
+}
+
+/// Why a connection attempt never reached the upstream host.
+///
+/// These say nothing about the account or the upstream service. Name lookup
+/// and connect timeouts count only for direct connections: behind a
+/// configured proxy they describe the proxy endpoint.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkFailure {
+    Dns,
+    Route,
+    ConnectTimeout,
 }
 
 #[cfg(test)]

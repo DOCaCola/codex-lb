@@ -23,6 +23,7 @@ from app.core.clients.native_egress import (
     NativeWebSocketRequest,
     NativeWebSocketRoutingMetadata,
     SubprocessNativeEgressClient,
+    _transport_error_from_event,
     _websocket_error_from_event,
     close_discovered_native_egress_client,
     discover_native_egress_client,
@@ -110,6 +111,19 @@ def test_native_websocket_protocol_event_preserves_protocol_error_type() -> None
     )
 
     assert isinstance(error, NativeEgressProtocolError)
+
+
+@pytest.mark.parametrize("decode", [_transport_error_from_event, _websocket_error_from_event])
+@pytest.mark.parametrize("network_failure", ["dns", "route", "connect_timeout", None])
+def test_native_connect_failure_keeps_the_reported_network_stage(decode, network_failure: str | None) -> None:
+    event = {"message": "connect failed", "failure_phase": "connect", "retryable_same_contract": True}
+    if network_failure is not None:
+        event["network_failure"] = network_failure
+
+    error = decode(event)
+
+    assert isinstance(error, NativeEgressTransportError)
+    assert error.network_failure == network_failure
 
 
 def _echo_helper_source() -> str:

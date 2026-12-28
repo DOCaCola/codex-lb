@@ -6802,7 +6802,7 @@ async def _dispatch_source_responses_attempt(
             from app.modules.claude.transport import forward_native
 
             result = await open_with_disconnect_watch(
-                request, owner, forward_native(native_request, count_tokens=count_tokens)
+                request, owner, forward_native(native_request, count_tokens=count_tokens, wait_for_network=True)
             )
         elif claude_attempt is not None:
             from app.modules.claude.inference import collect_response

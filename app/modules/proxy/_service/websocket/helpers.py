@@ -2861,6 +2861,7 @@ def _wrapped_websocket_error_event(
     payload: OpenAIErrorEnvelope,
     *,
     expose_stale_previous_response_classifier: bool = False,
+    retry_after_seconds: int | None = None,
 ) -> dict[str, JsonValue]:
     error = payload["error"]
     error_code = _normalize_error_code(
@@ -2896,6 +2897,8 @@ def _wrapped_websocket_error_event(
         "status": status_code,
         "error": error_payload,
     }
+    if retry_after_seconds is not None:
+        event["headers"] = {"retry-after": str(retry_after_seconds)}
     return event
 
 

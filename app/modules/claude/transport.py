@@ -51,6 +51,7 @@ from app.modules.model_sources.forwarding import (
     _timeout_error,
     source_stream_idle_seconds,
     unreachable_error,
+    wait_out_network_outage,
 )
 
 # Anthropic can hold its response headers until it has processed the prompt, so a
@@ -128,15 +129,20 @@ async def _open_responses(
     native_timing = SourceStreamUsageParser(holder, response_shape="claude", clock=clock, started_at=started_at)
 
     async def open_stream(body: WireBody) -> tuple[contextlib.AsyncExitStack, aiohttp.ClientResponse]:
-        stack, response, _ = await _open_source_stream(
+        stack, response, _ = await wait_out_network_outage(
             prepared.source,
-            "/v1/messages?beta=true",
-            payload,
-            encryptor=None,
-            prepared_headers=body.headers(prepared.headers),
-            prepared_body=body.data,
-            header_deadline_seconds=CLAUDE_HEADER_DEADLINE_SECONDS,
-            first_frame_deadline_seconds=None,
+            lambda: _open_source_stream(
+                prepared.source,
+                "/v1/messages?beta=true",
+                payload,
+                encryptor=None,
+                prepared_headers=body.headers(prepared.headers),
+                prepared_body=body.data,
+                header_deadline_seconds=CLAUDE_HEADER_DEADLINE_SECONDS,
+                first_frame_deadline_seconds=None,
+                scheduler=scheduler,
+                clock=clock,
+            ),
             scheduler=scheduler,
             clock=clock,
         )
@@ -439,9 +445,12 @@ def _responses_error(error: ModelSourceForwardingError) -> dict[str, JsonValue]:
     return {**payload, "error": {**detail, "code": "context_length_exceeded"}}
 
 
-async def forward_native(prepared: PreparedClaudeRequest, *, count_tokens: bool = False) -> SourceResponsesCompletion:
+async def forward_native(
+    prepared: PreparedClaudeRequest, *, count_tokens: bool = False, wait_for_network: bool = False
+) -> SourceResponsesCompletion:
+    """Send a non-streaming Messages request; ``wait_for_network`` holds it through a network outage."""
     try:
-        return await _forward_native(prepared, count_tokens=count_tokens)
+        return await _forward_native(prepared, count_tokens=count_tokens, wait_for_network=wait_for_network)
     except ModelSourceForwardingError as exc:
         if prepared.ingress_body is not None:
             raise
@@ -450,7 +459,7 @@ async def forward_native(prepared: PreparedClaudeRequest, *, count_tokens: bool 
             raise
     logger.info("claude_signature_recovery source_id=%s attempt=1", prepared.source.id)
     try:
-        result = await _forward_native(replace(prepared, body=recovered))
+        result = await _forward_native(replace(prepared, body=recovered), wait_for_network=wait_for_network)
     except ModelSourceForwardingError:
         logger.info("claude_signature_recovery source_id=%s outcome=rejected", prepared.source.id)
         raise
@@ -458,7 +467,9 @@ async def forward_native(prepared: PreparedClaudeRequest, *, count_tokens: bool 
     return result
 
 
-async def _forward_native(prepared: PreparedClaudeRequest, *, count_tokens: bool = False) -> SourceResponsesCompletion:
+async def _forward_native(
+    prepared: PreparedClaudeRequest, *, count_tokens: bool = False, wait_for_network: bool = False
+) -> SourceResponsesCompletion:
     from app.modules.claude.threads import MessageThread, normalize_thread_error, record_message
 
     await require_current_identity(prepared.source.id, prepared.identity_generation)
@@ -471,32 +482,43 @@ async def _forward_native(prepared: PreparedClaudeRequest, *, count_tokens: bool
     started_at = REAL_CLOCK.monotonic()
 
     async def post(body: WireBody) -> tuple[aiohttp.ClientResponse, dict[str, JsonValue] | None]:
-        async with lease_model_source_session() as session:
-            async with session.post(
-                prepared.url,
-                headers=body.headers(prepared.headers),
-                data=body.data,
-                timeout=_source_client_timeout(prepared.source),
-                allow_redirects=False,
-            ) as response:
-                await record_headers(
-                    prepared.source.id, prepared.credential_generation, response.headers, requested_at=requested_at
-                )
-                if response.status >= 400:
-                    data = await _read_error_body(response, source=prepared.source, scheduler=REAL_SCHEDULER)
-                    raise ModelSourceForwardingError(
-                        status_code=response.status,
-                        payload=cast(dict[str, JsonValue], _redact_json_value({**data, "type": "error"}, secret)),
-                        upstream_status_code=response.status,
-                        retry_after=response.headers.get("Retry-After"),
-                        upstream_headers=public_headers(response.headers),
+        try:
+            async with lease_model_source_session() as session:
+                async with session.post(
+                    prepared.url,
+                    headers=body.headers(prepared.headers),
+                    data=body.data,
+                    timeout=_source_client_timeout(prepared.source),
+                    allow_redirects=False,
+                ) as response:
+                    await record_headers(
+                        prepared.source.id, prepared.credential_generation, response.headers, requested_at=requested_at
                     )
-                return response, await _response_json(response)
+                    if response.status >= 400:
+                        data = await _read_error_body(response, source=prepared.source, scheduler=REAL_SCHEDULER)
+                        raise ModelSourceForwardingError(
+                            status_code=response.status,
+                            payload=cast(dict[str, JsonValue], _redact_json_value({**data, "type": "error"}, secret)),
+                            upstream_status_code=response.status,
+                            retry_after=response.headers.get("Retry-After"),
+                            upstream_headers=public_headers(response.headers),
+                        )
+                    return response, await _response_json(response)
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            raise unreachable_error(prepared.source, exc) from exc
+
+    async def post_when_online(body: WireBody) -> tuple[aiohttp.ClientResponse, dict[str, JsonValue] | None]:
+        return await wait_out_network_outage(prepared.source, lambda: post(body))
 
     plain = prepared.ingress_body if prepared.ingress_body is not None else serialize(prepared.body)
     try:
         try:
-            response, data = await send(await encode(plain), prepared.budget, prepared.source.id, post)
+            response, data = await send(
+                await encode(plain),
+                prepared.budget,
+                prepared.source.id,
+                post_when_online if wait_for_network else post,
+            )
         except ModelSourceForwardingError as exc:
             raise normalize_thread_error(prepared.body, exc) from None
         if data is None:
@@ -567,5 +589,3 @@ async def _forward_native(prepared: PreparedClaudeRequest, *, count_tokens: bool
         )
     except ValidationError as exc:
         raise _failure("invalid_upstream_response", "Claude returned invalid usage metadata") from exc
-    except (aiohttp.ClientError, TimeoutError) as exc:
-        raise unreachable_error(prepared.source, exc) from exc

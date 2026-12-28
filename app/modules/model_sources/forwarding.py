@@ -9,7 +9,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, 
 from contextlib import AbstractContextManager, AsyncExitStack, nullcontext
 from dataclasses import dataclass, field
 from json import JSONDecodeError
-from math import isfinite
+from math import inf, isfinite
 from typing import Any, Literal, cast
 
 import aiohttp
@@ -23,10 +23,18 @@ from app.core.config.settings import get_settings
 from app.core.crypto import TokenEncryptor
 from app.core.openai.additional_tools import merge_additional_tools
 from app.core.openai.parsing import classify_event_type
-from app.core.resilience.network_recovery import is_pre_dispatch_connection_failure
+from app.core.resilience.network_recovery import (
+    NETWORK_OUTAGE_RETRY_AFTER_SECONDS,
+    PROCESS_NETWORK_UNAVAILABLE_CODE,
+    ProcessNetworkRecovery,
+    is_pre_dispatch_connection_failure,
+    is_process_network_failure,
+    is_proxy_endpoint_failure,
+)
 from app.core.runtime_logging import redact_rendered_log_text
 from app.core.types import JsonValue
 from app.core.utils.json_guards import is_json_mapping
+from app.core.utils.request_id import get_request_id
 from app.core.utils.shared_future import (
     _await_cleanup_deferring_cancellation as _shared_await_cleanup_deferring_cancellation,
 )
@@ -104,6 +112,7 @@ class ModelSourceForwardingError(Exception):
         timeout_phase: TimeoutPhase | None = None,
         upstream_headers: Mapping[str, str] | None = None,
         pre_dispatch: bool = False,
+        network_outage: bool = False,
         in_stream_refusal: bool = False,
     ) -> None:
         super().__init__(str(payload))
@@ -115,9 +124,13 @@ class ModelSourceForwardingError(Exception):
         # Which bounded phase expired for ``model_source_timeout``/``model_source_idle_timeout``.
         self.timeout_phase = timeout_phase
         self.upstream_headers = dict(upstream_headers or {})
-        # The connection failed before any request byte was sent (TLS excluded):
-        # replaying it cannot duplicate an upstream generation.
+        # The connection failed before any request byte was sent (TLS and a
+        # waited-out network outage excluded): replaying it cannot duplicate an
+        # upstream generation.
         self.pre_dispatch = pre_dispatch
+        # This host could not reach the network at all, so the request is worth
+        # holding until it can (``wait_out_network_outage``).
+        self.network_outage = network_outage
         # The source accepted the stream (``upstream_status_code`` is its 2xx) but
         # refused the request with an account refusal before any output: another
         # account of the pool may serve it, exactly as after an HTTP 429.
@@ -476,6 +489,26 @@ async def forward_responses(
     tool_names.declare_plaintext_arguments(payload)
     if source.kind == "openrouter":
         payload = tool_names.project(payload, responses=True)
+    return await wait_out_network_outage(
+        source,
+        lambda: _forward_projected_responses(
+            source,
+            payload,
+            tool_names,
+            encryptor=encryptor,
+            recode_credential_failures=recode_credential_failures,
+        ),
+    )
+
+
+async def _forward_projected_responses(
+    source: ModelSource,
+    payload: dict[str, JsonValue],
+    tool_names: ToolNames,
+    *,
+    encryptor: TokenEncryptor | None,
+    recode_credential_failures: bool,
+) -> SourceResponsesCompletion:
     started_at = REAL_CLOCK.monotonic()
     try:
         async with lease_model_source_session() as session:
@@ -496,11 +529,11 @@ async def forward_responses(
                 data = await _response_json(response)
                 if data is None:
                     raise _invalid_upstream_response_error(source, response.status)
-                payload = tool_names.restore(data)
+                restored = tool_names.restore(data)
                 if source.kind == "openrouter":
-                    assign_phases(payload)
+                    assign_phases(restored)
                 return SourceResponsesCompletion(
-                    payload=payload,
+                    payload=restored,
                     usage=_usage_from_responses_payload(data),
                     timings=(
                         SourceTimings(None, round((REAL_CLOCK.monotonic() - started_at) * 1000))
@@ -666,12 +699,17 @@ async def stream_responses(
     usage_parser = SourceStreamUsageParser(
         usage_holder, response_shape="responses", clock=clock if source.kind in _GATEWAY_TIMED_KINDS else None
     )
-    stack, response, first_chunk = await _open_source_stream(
+    stack, response, first_chunk = await wait_out_network_outage(
         source,
-        "/responses",
-        payload,
-        encryptor=encryptor,
-        recode_credential_failures=recode_credential_failures,
+        lambda: _open_source_stream(
+            source,
+            "/responses",
+            payload,
+            encryptor=encryptor,
+            recode_credential_failures=recode_credential_failures,
+            scheduler=scheduler,
+            clock=clock,
+        ),
         scheduler=scheduler,
         clock=clock,
     )
@@ -1279,6 +1317,7 @@ def unreachable_error(
     failure, so it never qualifies for a replay.
     """
 
+    pre_dispatch = is_pre_dispatch_connection_failure(exc) and not isinstance(exc, aiohttp.ClientSSLError)
     return ModelSourceForwardingError(
         status_code=502,
         payload={
@@ -1290,8 +1329,59 @@ def unreachable_error(
         },
         upstream_status_code=None,
         timeout_phase=timeout_phase,
-        pre_dispatch=is_pre_dispatch_connection_failure(exc) and not isinstance(exc, aiohttp.ClientSSLError),
+        pre_dispatch=pre_dispatch,
+        # An operator's own endpoint can be down by itself; the hosted
+        # providers going dark at the connector means this host is offline.
+        network_outage=(
+            pre_dispatch
+            and source.kind != "openai_compatible"
+            and not is_proxy_endpoint_failure(exc)
+            and (
+                isinstance(exc, (aiohttp.ClientConnectorDNSError, aiohttp.ConnectionTimeoutError))
+                or is_process_network_failure(exc)
+            )
+        ),
     )
+
+
+async def wait_out_network_outage[T](
+    source: ModelSource,
+    attempt: Callable[[], Awaitable[T]],
+    *,
+    scheduler: Scheduler = REAL_SCHEDULER,
+    clock: Clock = REAL_CLOCK,
+) -> T:
+    """Repeat ``attempt`` while this host has no network, then report the outage with a retry time.
+
+    Callers must stop waiting once their client left: the request is sent as
+    soon as the network returns.
+    """
+
+    recovery = ProcessNetworkRecovery(
+        transport="model_source",
+        request_id=get_request_id(),
+        account_id=source.id,
+        clock=clock,
+        scheduler=scheduler,
+    )
+    while True:
+        try:
+            result = await attempt()
+        except ModelSourceForwardingError as exc:
+            if not exc.network_outage:
+                raise
+            decision = await recovery.wait(
+                error_code=PROCESS_NETWORK_UNAVAILABLE_CODE,
+                retryable_same_contract=True,
+                deadline=inf,
+            )
+            if decision == "retry":
+                continue
+            exc.pre_dispatch = False
+            exc.retry_after = str(NETWORK_OUTAGE_RETRY_AFTER_SECONDS)
+            raise
+        recovery.log_recovered()
+        return result
 
 
 def _source_url(source: ModelSource, path: str) -> str:

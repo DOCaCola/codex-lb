@@ -42,7 +42,10 @@ from app.core.openai.models import OpenAIEvent
 from app.core.openai.parsing import classify_event_type
 from app.core.openai.requests import _normalize_assistant_content, project_verified_context_outputs
 from app.core.plan_types import account_plan_matches_allowed
-from app.core.resilience.network_recovery import PROCESS_NETWORK_UNAVAILABLE_CODE
+from app.core.resilience.network_recovery import (
+    NETWORK_OUTAGE_RETRY_AFTER_SECONDS,
+    PROCESS_NETWORK_UNAVAILABLE_CODE,
+)
 from app.core.resilience.overload import is_local_overload_error_code
 from app.core.types import JsonValue
 from app.core.upstream_proxy import ResolvedUpstreamRoute
@@ -2761,6 +2764,12 @@ def _is_account_neutral_error_code(code: str | None) -> bool:
 
 def _is_local_account_cap_code(code: str | None) -> bool:
     return code in _LOCAL_ACCOUNT_CAP_ERROR_CODES
+
+
+def _surface_network_outage(exc: ProxyResponseError) -> None:
+    """Hand the outage to the client: no enclosing recovery loop waits again."""
+    exc.retryable_same_contract = False
+    exc.retry_after_seconds = NETWORK_OUTAGE_RETRY_AFTER_SECONDS
 
 
 def _api_key_fair_share_threshold_pct_from_settings(settings: object) -> int:

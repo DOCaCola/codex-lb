@@ -67,6 +67,7 @@ from app.modules.proxy._load_balancer.quarantine import quarantine_permanent_fai
 from app.modules.proxy._service.support import (
     _request_log_client_fields,
     _RequestLogFailureMetadata,
+    _surface_network_outage,
     is_claim_contention_unpenalized,
 )
 from app.modules.proxy.affinity import (
@@ -2067,6 +2068,8 @@ class _CompactMixin:
                         )
                         if recovery_decision == "retry":
                             continue
+                        if recovery_decision == "unavailable":
+                            _surface_network_outage(exc)
                         if recovery_decision == "exhausted":
                             await settle_compact_usage(
                                 api_key=api_key,

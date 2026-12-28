@@ -157,6 +157,18 @@ async def test_server_level_handshake_failure_surfaces_without_penalty() -> None
 
 
 @pytest.mark.asyncio
+async def test_network_outage_surfaces_without_penalty_failover_or_marker() -> None:
+    harness = _DecisionHarness()
+
+    action = await _decide(harness, _transport_error(502, "proxy_network_unavailable", "no network"))
+
+    assert action == "surface"
+    assert harness.penalty_calls == []
+    # HTTP uses the same network, so the client must not be sent there.
+    assert transport_health.upstream_websocket_transport_recently_failed() is False
+
+
+@pytest.mark.asyncio
 async def test_refresh_transport_failure_keeps_penalized_failover_path() -> None:
     # An OAuth refresh transport error is converted to a 502
     # ``upstream_unavailable`` so the connect loop applies its normal

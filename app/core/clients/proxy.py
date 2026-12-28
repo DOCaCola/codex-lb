@@ -5006,13 +5006,25 @@ async def _stream_responses_with_session(
         return
     except NativeEgressTransportError as exc:
         retryable_same_contract = exc.retryable_same_contract
-        native_error_code = "upstream_unavailable" if retryable_same_contract else "upstream_error"
+        if exc.network_failure is not None:
+            native_error_code = PROCESS_NETWORK_UNAVAILABLE_CODE
+        else:
+            native_error_code = "upstream_unavailable" if retryable_same_contract else "upstream_error"
         native_error_message = str(exc) or "Native upstream request failed"
         error_code = native_error_code
         error_message = native_error_message
         failure_phase = exc.failure_phase
         failure_detail = exc.failure_detail
         failure_exception_type = type(exc).__name__
+        if exc.network_failure is not None:
+            # Each helper request opens its own connection attempt, so there
+            # is no shared HTTP generation to retire.
+            raise _process_network_failure_error(
+                native_error_message,
+                exc,
+                retryable_same_contract=retryable_same_contract,
+                failed_session=None,
+            ) from exc
         if raise_for_status and retryable_same_contract:
             raise ProxyResponseError(
                 502,
@@ -5793,12 +5805,10 @@ class _CompactCommandTransport:
                 and transport_error.retryable_same_contract
                 and not transport_error.is_tls_verification_failure
             )
-            process_failure = transport_error is not None and transport_error.failure_phase in {
-                "helper_exit",
-                "helper_read",
-                "helper_write",
-                "shutdown",
-            }
+            process_failure = transport_error is not None and (
+                transport_error.network_failure is not None
+                or transport_error.failure_phase in {"helper_exit", "helper_read", "helper_write", "shutdown"}
+            )
             error_code = PROCESS_NETWORK_UNAVAILABLE_CODE if process_failure else "upstream_unavailable"
             error_message = "Native compact upstream request failed"
             failure_detail = transport_error.failure_detail if transport_error is not None else "native_protocol_error"

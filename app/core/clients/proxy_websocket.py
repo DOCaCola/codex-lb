@@ -1424,7 +1424,13 @@ def _native_websocket_handshake_error(
     policy: _UpstreamWebSocketPolicy,
 ) -> ProxyResponseError:
     status_code = exc.status_code if exc.status_code is not None and 400 <= exc.status_code <= 599 else 502
-    if policy.credential_safe_connect_errors:
+    if exc.network_failure is not None:
+        payload = openai_error(
+            PROCESS_NETWORK_UNAVAILABLE_CODE,
+            "Upstream websocket connection failed: network unavailable",
+            error_type="server_error",
+        )
+    elif policy.credential_safe_connect_errors:
         message = (
             f"Upstream websocket handshake failed with HTTP {status_code}"
             if exc.status_code is not None

@@ -5,7 +5,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use base64::Engine as _;
-use codex_lb_protocol::{NativeEvent, NativeWebSocketRequest};
+use codex_lb_protocol::{NativeEvent, NativeWebSocketRequest, NetworkFailure};
 use codex_lb_responses::stream::interpret_websocket;
 use futures_util::{SinkExt, StreamExt};
 use rustls::ClientConfig;
@@ -18,6 +18,7 @@ use tokio_tungstenite::client_async_tls_with_config;
 use tokio_tungstenite::proxy::connect_via_proxy;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::error::{ProtocolError, TlsError};
+use tokio_tungstenite::tungstenite::handshake::client::Request as WebSocketRequest;
 use tokio_tungstenite::tungstenite::handshake::client::Response as WebSocketResponse;
 use tokio_tungstenite::tungstenite::http::HeaderName as WebSocketHeaderName;
 use tokio_tungstenite::tungstenite::http::HeaderValue as WebSocketHeaderValue;
@@ -31,7 +32,7 @@ use tungstenite::extensions::ExtensionsConfig;
 use tungstenite::extensions::compression::deflate::DeflateConfig;
 use url::Url;
 
-use crate::http::{error_chain_has_invalid_certificate, variant_name};
+use crate::http::{error_chain_has_invalid_certificate, is_route_failure, variant_name};
 use crate::roots::NativeRoots;
 use crate::runtime::{Output, emit};
 
@@ -66,6 +67,8 @@ pub(crate) enum WebSocketCommand {
 #[derive(Debug)]
 pub(crate) enum NativeWebSocketFailure {
     Connect(WebSocketError),
+    /// The connection attempt never reached the host; a timeout has no error.
+    Network(NetworkFailure, Option<std::io::Error>),
     WebSocket(WebSocketError),
     Timeout,
     LivenessTimeout,
@@ -76,6 +79,7 @@ impl std::fmt::Display for NativeWebSocketFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Connect(error) => write!(formatter, "{error}"),
+            Self::Network(failure, _) => write!(formatter, "websocket connect failed: {failure:?}"),
             Self::WebSocket(error) => write!(formatter, "{error}"),
             Self::Timeout => formatter.write_str("websocket connect timed out"),
             Self::LivenessTimeout => formatter.write_str("websocket pong timed out"),
@@ -404,13 +408,7 @@ pub(crate) async fn execute_websocket(
     roots: &NativeRoots,
 ) -> Result<(), NativeWebSocketFailure> {
     let request_id = request.request_id.clone();
-    let connect_timeout = Duration::from_millis(request.connect_timeout_ms);
-    let connected =
-        tokio::time::timeout(connect_timeout, connect_native_websocket(&request, roots))
-            .await
-            .map_err(|_| NativeWebSocketFailure::Timeout)?
-            .map_err(NativeWebSocketFailure::Connect)?;
-    let (mut websocket, response) = connected;
+    let (mut websocket, response) = connect_native_websocket(&request, roots).await?;
     let response_headers = websocket_headers(response.headers());
     emit(
         output,
@@ -527,7 +525,93 @@ pub(crate) async fn execute_websocket(
 pub(crate) async fn connect_native_websocket(
     native_request: &NativeWebSocketRequest,
     roots: &NativeRoots,
-) -> Result<(NativeWebSocket, WebSocketResponse), WebSocketError> {
+) -> Result<(NativeWebSocket, WebSocketResponse), NativeWebSocketFailure> {
+    let deadline =
+        tokio::time::Instant::now() + Duration::from_millis(native_request.connect_timeout_ms);
+    let (request, host, port) =
+        websocket_upgrade_request(native_request).map_err(NativeWebSocketFailure::Connect)?;
+    let tls_config = native_tls_config(roots).map_err(NativeWebSocketFailure::Connect)?;
+    // A direct dial has its own stage: running out of time there means the
+    // host was never reached, while a later timeout is the upstream's.
+    let stream: Box<dyn AsyncIo> = match native_request.proxy_url.as_deref() {
+        None => Box::new(
+            tokio::time::timeout_at(deadline, dial(&host_port(&host, port)))
+                .await
+                .map_err(|_| {
+                    NativeWebSocketFailure::Network(NetworkFailure::ConnectTimeout, None)
+                })??,
+        ),
+        Some(proxy_url) => tokio::time::timeout_at(
+            deadline,
+            open_proxy_tunnel(proxy_url, &host, port, tls_config.clone()),
+        )
+        .await
+        .map_err(|_| NativeWebSocketFailure::Timeout)?
+        .map_err(connect_failure)?,
+    };
+    tokio::time::timeout_at(
+        deadline,
+        client_async_tls_with_config(
+            request,
+            stream,
+            Some(native_websocket_config(native_request.max_message_bytes)),
+            Some(Connector::Rustls(tls_config)),
+        ),
+    )
+    .await
+    .map_err(|_| NativeWebSocketFailure::Timeout)?
+    .map_err(NativeWebSocketFailure::Connect)
+}
+
+/// Look up and connect to the upstream host itself.
+async fn dial(authority: &str) -> Result<TcpStream, NativeWebSocketFailure> {
+    let addresses: Vec<_> = tokio::net::lookup_host(authority)
+        .await
+        .map_err(|error| NativeWebSocketFailure::Network(NetworkFailure::Dns, Some(error)))?
+        .collect();
+    TcpStream::connect(addresses.as_slice())
+        .await
+        .map_err(|error| connect_failure(WebSocketError::Io(error)))
+}
+
+fn connect_failure(error: WebSocketError) -> NativeWebSocketFailure {
+    match error {
+        WebSocketError::Io(error) if is_route_failure(&error) => {
+            NativeWebSocketFailure::Network(NetworkFailure::Route, Some(error))
+        }
+        error => NativeWebSocketFailure::Connect(error),
+    }
+}
+
+async fn open_proxy_tunnel(
+    proxy_url: &str,
+    host: &str,
+    port: u16,
+    tls_config: Arc<ClientConfig>,
+) -> Result<Box<dyn AsyncIo>, WebSocketError> {
+    let proxy = ProxyEndpoint::parse(proxy_url)?;
+    let stream = TcpStream::connect(proxy.config.authority()).await?;
+    let stream: Box<dyn AsyncIo> = if proxy.tls {
+        let server_name = rustls::pki_types::ServerName::try_from(proxy.config.host.clone())
+            .map_err(|_| TlsError::InvalidDnsName)?;
+        Box::new(
+            TlsConnector::from(tls_config)
+                .connect(server_name, stream)
+                .await
+                .map_err(WebSocketError::Io)?,
+        )
+    } else {
+        Box::new(stream)
+    };
+    Ok(Box::new(
+        connect_via_proxy(stream, &proxy.config, host, port).await?,
+    ))
+}
+
+/// The upgrade request with the host and port it is addressed to.
+fn websocket_upgrade_request(
+    native_request: &NativeWebSocketRequest,
+) -> Result<(WebSocketRequest, String, u16), WebSocketError> {
     let mut request = native_request.url.as_str().into_client_request()?;
     for (name, value) in &native_request.headers {
         request.headers_mut().append(
@@ -550,38 +634,7 @@ pub(crate) async fn connect_native_websocket(
             _ => None,
         })
         .ok_or(tokio_tungstenite::tungstenite::error::UrlError::UnsupportedUrlScheme)?;
-
-    let tls_config = native_tls_config(roots)?;
-    let stream: Box<dyn AsyncIo> = match native_request.proxy_url.as_deref() {
-        None => Box::new(TcpStream::connect(host_port(&host, port)).await?),
-        Some(proxy_url) => {
-            let proxy = ProxyEndpoint::parse(proxy_url)?;
-            let stream = TcpStream::connect(proxy.config.authority()).await?;
-            let stream: Box<dyn AsyncIo> = if proxy.tls {
-                let server_name = rustls::pki_types::ServerName::try_from(
-                    proxy.config.host.clone(),
-                )
-                .map_err(|_| tokio_tungstenite::tungstenite::error::TlsError::InvalidDnsName)?;
-                Box::new(
-                    TlsConnector::from(tls_config.clone())
-                        .connect(server_name, stream)
-                        .await
-                        .map_err(WebSocketError::Io)?,
-                )
-            } else {
-                Box::new(stream)
-            };
-            Box::new(connect_via_proxy(stream, &proxy.config, &host, port).await?)
-        }
-    };
-
-    client_async_tls_with_config(
-        request,
-        stream,
-        Some(native_websocket_config(native_request.max_message_bytes)),
-        Some(Connector::Rustls(tls_config)),
-    )
-    .await
+    Ok((request, host, port))
 }
 
 // Keep each line below the parent's 24 MiB reader bound, including the
@@ -707,6 +760,7 @@ pub(crate) async fn emit_websocket_setup_error(
             message: message.to_owned(),
             failure_phase: "setup".to_owned(),
             failure_detail: None,
+            network_failure: None,
             retryable_same_contract: false,
             is_tls_verification_failure: false,
             status: None,
@@ -724,6 +778,15 @@ pub(crate) async fn emit_websocket_error(
     failure: &NativeWebSocketFailure,
 ) -> Result<(), std::io::Error> {
     let (message, phase, retryable, tls_verification, status, headers, body) = match failure {
+        NativeWebSocketFailure::Network(..) => (
+            "native websocket could not reach the network",
+            "connect",
+            true,
+            false,
+            None,
+            Vec::new(),
+            None,
+        ),
         NativeWebSocketFailure::Timeout => (
             "native websocket connection timed out",
             "connect",
@@ -817,6 +880,10 @@ pub(crate) async fn emit_websocket_error(
             message: message.to_owned(),
             failure_phase: phase.to_owned(),
             failure_detail: websocket_failure_detail(failure),
+            network_failure: match failure {
+                NativeWebSocketFailure::Network(failure, _) => Some(*failure),
+                _ => None,
+            },
             retryable_same_contract: retryable,
             is_tls_verification_failure: tls_verification,
             status,
@@ -850,6 +917,9 @@ fn websocket_failure_detail(failure: &NativeWebSocketFailure) -> Option<String> 
         NativeWebSocketFailure::Output(error) => {
             Some(format!("io_{}", variant_name(&error.kind())))
         }
+        NativeWebSocketFailure::Network(_, error) => error
+            .as_ref()
+            .map(|error| format!("io_{}", variant_name(&error.kind()))),
         NativeWebSocketFailure::Timeout | NativeWebSocketFailure::LivenessTimeout => None,
     }
 }

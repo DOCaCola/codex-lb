@@ -4,6 +4,7 @@ import asyncio
 import errno
 import logging
 import socket
+import time
 from typing import cast
 from unittest.mock import AsyncMock
 
@@ -13,6 +14,7 @@ from aiohttp.client_exceptions import ClientConnectorError
 from aiohttp.client_reqrep import ConnectionKey
 
 import app.core.resilience.network_recovery as network_recovery
+from tests.simulation.virtual_time import VirtualClock, VirtualScheduler
 from tests.unit._proxy_test_helpers import WindowsOSError
 
 pytestmark = pytest.mark.unit
@@ -91,7 +93,7 @@ async def test_recovery_controller_retries_and_logs_recovery(monkeypatch, caplog
     rotate = AsyncMock(return_value="rotated")
     monkeypatch.setattr(network_recovery.asyncio, "sleep", sleep)
     monkeypatch.setattr(network_recovery, "rotate_shared_http_transport", rotate)
-    monkeypatch.setattr(network_recovery.time, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(time, "monotonic", lambda: 100.0)
     recovery = network_recovery.ProcessNetworkRecovery(
         transport="websocket",
         request_id="req_network_recovery",
@@ -133,7 +135,7 @@ async def test_private_recovery_controller_redacts_account_diagnostics(monkeypat
     rotate = AsyncMock(return_value="rotated")
     monkeypatch.setattr(network_recovery.asyncio, "sleep", sleep)
     monkeypatch.setattr(network_recovery, "rotate_shared_http_transport", rotate)
-    monkeypatch.setattr(network_recovery.time, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(time, "monotonic", lambda: 100.0)
     recovery = network_recovery.ProcessNetworkRecovery(
         transport="refresh",
         request_id="req_private_network_recovery",
@@ -179,7 +181,7 @@ async def test_private_recovery_rotation_failure_suppresses_traceback(monkeypatc
         decision = await recovery.wait(
             error_code=network_recovery.PROCESS_NETWORK_UNAVAILABLE_CODE,
             retryable_same_contract=False,
-            deadline=network_recovery.time.monotonic() + 10.0,
+            deadline=time.monotonic() + 10.0,
             rotate_shared_client=True,
             failed_session=cast(aiohttp.ClientSession, object()),
         )
@@ -201,7 +203,7 @@ async def test_private_recovery_rotation_failure_suppresses_traceback(monkeypatc
 async def test_recovery_controller_is_bounded_by_remaining_budget(monkeypatch) -> None:
     sleep = AsyncMock()
     monkeypatch.setattr(network_recovery.asyncio, "sleep", sleep)
-    monkeypatch.setattr(network_recovery.time, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(time, "monotonic", lambda: 100.0)
     recovery = network_recovery.ProcessNetworkRecovery(transport="stream", request_id="req_bounded")
 
     decision = await recovery.wait(
@@ -230,7 +232,7 @@ async def test_recovery_controller_rotates_concrete_failed_generation_after_dead
     failed_session = cast(aiohttp.ClientSession, object())
     monkeypatch.setattr(network_recovery.asyncio, "sleep", sleep)
     monkeypatch.setattr(network_recovery, "rotate_shared_http_transport", rotate)
-    monkeypatch.setattr(network_recovery.time, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(time, "monotonic", lambda: 100.0)
     recovery = network_recovery.ProcessNetworkRecovery(transport="compact", request_id="req_expired_rotation")
 
     decision = await recovery.wait(
@@ -277,7 +279,7 @@ async def test_recovery_controller_rejects_unsafe_network_replay_without_failed_
     decision = await recovery.wait(
         error_code=network_recovery.PROCESS_NETWORK_UNAVAILABLE_CODE,
         retryable_same_contract=False,
-        deadline=network_recovery.time.monotonic() + 10.0,
+        deadline=time.monotonic() + 10.0,
         rotate_shared_client=True,
     )
 
@@ -298,7 +300,7 @@ async def test_recovery_controller_rotates_concrete_failed_generation_without_re
     decision = await recovery.wait(
         error_code=network_recovery.PROCESS_NETWORK_UNAVAILABLE_CODE,
         retryable_same_contract=False,
-        deadline=network_recovery.time.monotonic() + 10.0,
+        deadline=time.monotonic() + 10.0,
         rotate_shared_client=True,
         failed_session=failed_session,
     )
@@ -327,7 +329,7 @@ async def test_unsafe_recovery_rotation_timeout_preserves_original_failure(monke
     decision = await recovery.wait(
         error_code=network_recovery.PROCESS_NETWORK_UNAVAILABLE_CODE,
         retryable_same_contract=False,
-        deadline=network_recovery.time.monotonic() + 0.01,
+        deadline=time.monotonic() + 0.01,
         rotate_shared_client=True,
         failed_session=cast(aiohttp.ClientSession, object()),
     )
@@ -348,7 +350,7 @@ async def test_recovery_controller_bounds_rotation_by_deadline(monkeypatch) -> N
     decision = await recovery.wait(
         error_code=network_recovery.PROCESS_NETWORK_UNAVAILABLE_CODE,
         retryable_same_contract=True,
-        deadline=network_recovery.time.monotonic() + 0.01,
+        deadline=time.monotonic() + 0.01,
         rotate_shared_client=True,
     )
 
@@ -364,7 +366,7 @@ async def test_recovery_controller_recomputes_deadline_after_rotation(monkeypatc
         return "rotated"
 
     sleep = AsyncMock()
-    monkeypatch.setattr(network_recovery.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
     monkeypatch.setattr(network_recovery.asyncio, "sleep", sleep)
     monkeypatch.setattr(network_recovery, "rotate_shared_http_transport", rotate)
     recovery = network_recovery.ProcessNetworkRecovery(transport="websocket", request_id="req_rotation_deadline")
@@ -378,6 +380,36 @@ async def test_recovery_controller_recomputes_deadline_after_rotation(monkeypatc
 
     assert decision == "exhausted"
     sleep.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_recovery_controller_gives_up_ten_minutes_into_each_outage() -> None:
+    clock = VirtualClock()
+    scheduler = VirtualScheduler(clock)
+    recovery = network_recovery.ProcessNetworkRecovery(
+        transport="stream", request_id="req_long_outage", clock=clock, scheduler=scheduler
+    )
+
+    async def outlast_outage() -> float:
+        started_at = clock.monotonic()
+        while (
+            decision := await recovery.wait(
+                error_code=network_recovery.PROCESS_NETWORK_UNAVAILABLE_CODE,
+                retryable_same_contract=True,
+                deadline=7200.0,
+            )
+        ) == "retry":
+            pass
+        assert decision == "unavailable"
+        return clock.monotonic() - started_at
+
+    for _ in range(2):
+        waited = scheduler.create_task(outlast_outage())
+        await scheduler.advance(network_recovery.NETWORK_OUTAGE_WAIT_SECONDS)
+        assert waited.done()
+        assert waited.result() == pytest.approx(network_recovery.NETWORK_OUTAGE_WAIT_SECONDS)
+        # A connection in between ends the outage: the next one gets the full wait.
+        recovery.log_recovered()
 
 
 @pytest.mark.asyncio

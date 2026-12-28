@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import logging
 import math
@@ -1084,6 +1085,80 @@ async def test_open_source_stream_connect_timeout_stays_unreachable_with_connect
 
 
 _CONNECTION_KEY = ConnectionKey("api.anthropic.com", 443, True, True, None, None, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [
+        aiohttp.ClientConnectorDNSError(_CONNECTION_KEY, OSError(-3, "Temporary failure in name resolution")),
+        aiohttp.ConnectionTimeoutError("Connection timeout to host"),
+    ],
+    ids=["dns", "connect_timeout"],
+)
+async def test_stream_responses_waits_out_a_network_outage(monkeypatch: pytest.MonkeyPatch, failure: Exception) -> None:
+    response = _FakeResponse(content=_FakeContent(b"data: hello\n\n"))
+    session, context, _lease = _install_session(monkeypatch, response, enter_error=failure)
+    clock, scheduler = _virtual()
+    source = _responses_source()
+    source.kind = "claude"
+    task = scheduler.create_task(
+        forwarding_module.stream_responses(source, {"model": "m"}, scheduler=scheduler, clock=clock)
+    )
+
+    await scheduler.advance(300.0)
+    assert not task.done()
+    assert len(session.calls) > 1
+    context._enter_error = None
+    await scheduler.advance(5.0)
+
+    stream = task.result()
+    assert stream.upstream_status_code == 200
+    await stream.aclose()
+    await scheduler.cancel_owned_tasks()
+
+
+@pytest.mark.asyncio
+async def test_network_outage_longer_than_the_wait_is_reported_with_a_retry_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failure = aiohttp.ClientConnectorDNSError(_CONNECTION_KEY, OSError(-3, "dns"))
+    _install_session(monkeypatch, _FakeResponse(), enter_error=failure)
+    clock, scheduler = _virtual()
+    source = _responses_source()
+    source.kind = "claude"
+    task = scheduler.create_task(
+        forwarding_module.stream_responses(source, {"model": "m"}, scheduler=scheduler, clock=clock)
+    )
+
+    await scheduler.advance(599.0)
+    assert not task.done()
+    await scheduler.advance(1.0)
+
+    error = task.exception()
+    assert isinstance(error, ModelSourceForwardingError)
+    assert cast(dict[str, object], error.payload["error"])["code"] == "model_source_unreachable"
+    assert error.retry_after == "30"
+    # The provider's own connect-retry loop must not start a second wait.
+    assert not error.pre_dispatch
+
+
+@pytest.mark.parametrize(
+    ("kind", "exc", "network_outage"),
+    [
+        ("claude", aiohttp.ClientConnectorDNSError(_CONNECTION_KEY, OSError(-3, "dns")), True),
+        ("claude", aiohttp.ClientConnectorError(_CONNECTION_KEY, OSError(errno.ENETUNREACH, "unreachable")), True),
+        ("claude", aiohttp.ClientConnectorError(_CONNECTION_KEY, ConnectionRefusedError(111, "refused")), False),
+        ("claude", aiohttp.ServerDisconnectedError(), False),
+        # An operator's own server can be down while this host is online.
+        ("openai_compatible", aiohttp.ClientConnectorDNSError(_CONNECTION_KEY, OSError(-3, "dns")), False),
+    ],
+    ids=["dns", "route", "refused", "after_dispatch", "own_server"],
+)
+def test_only_a_host_without_network_waits(kind: str, exc: Exception, network_outage: bool) -> None:
+    source = _responses_source()
+    source.kind = kind
+    assert forwarding_module.unreachable_error(source, exc).network_outage is network_outage
 
 
 @pytest.mark.parametrize(

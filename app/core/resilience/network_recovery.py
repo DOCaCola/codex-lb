@@ -4,7 +4,6 @@ import asyncio
 import errno
 import logging
 import socket
-import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Literal
@@ -14,6 +13,7 @@ from aiohttp_socks import ProxyConnectionError as SocksProxyConnectionError
 from python_socks import ProxyConnectionError as PythonSocksProxyConnectionError
 
 from app.core.clients.http import refresh_http_client_after_network_failure
+from app.core.clock import REAL_CLOCK, REAL_SCHEDULER, Clock, Scheduler
 from app.core.utils.retry import backoff_seconds
 
 logger = logging.getLogger(__name__)
@@ -36,13 +36,19 @@ _ROUTE_ERROR_NUMBERS = frozenset(
 # timeouts (64, 121) stay endpoint-attributed, as ECONNRESET/ETIMEDOUT do.
 _WINDOWS_ROUTE_ERROR_NUMBERS = frozenset({1231, 1232})
 _MAX_RETRY_DELAY_SECONDS = 5.0
+# How long one request waits for the network before it reports the outage.
+NETWORK_OUTAGE_WAIT_SECONDS = 600.0
+# When a client should come back once that wait is over.
+NETWORK_OUTAGE_RETRY_AFTER_SECONDS = 30
 # Retiring a known-bad generation protects later callers rather than retrying
 # the failed request, so it cannot inherit an already-expired request deadline.
 # Keep that lifecycle cleanup independently bounded in case client construction
 # or lock acquisition stalls.
 _CONCRETE_FAILED_GENERATION_ROTATION_TIMEOUT_SECONDS = 5.0
 
-NetworkRecoveryDecision = Literal["not_applicable", "retry", "exhausted"]
+# ``exhausted``: the request's own budget ran out. ``unavailable``: the outage
+# outlasted ``NETWORK_OUTAGE_WAIT_SECONDS``.
+NetworkRecoveryDecision = Literal["not_applicable", "retry", "exhausted", "unavailable"]
 
 
 def _exception_chain(exc: BaseException) -> Iterator[BaseException]:
@@ -147,6 +153,9 @@ class ProcessNetworkRecovery:
     account_id: str | None = None
     redact_sensitive_details: bool = False
     attempts: int = 0
+    clock: Clock = REAL_CLOCK
+    scheduler: Scheduler = REAL_SCHEDULER
+    _outage_started_at: float | None = None
     _shared_rotation_requested: bool = False
     _recovered_logged: bool = False
 
@@ -161,7 +170,8 @@ class ProcessNetworkRecovery:
     ) -> NetworkRecoveryDecision:
         if not is_process_network_error(error_code):
             return "not_applicable"
-        remaining_budget_seconds = deadline - time.monotonic()
+        started_at = self.clock.monotonic()
+        remaining_budget_seconds = deadline - started_at
         should_rotate = (
             rotate_shared_client
             and not self._shared_rotation_requested
@@ -179,6 +189,8 @@ class ProcessNetworkRecovery:
         self._recovered_logged = False
         if retryable_same_contract:
             self.attempts += 1
+            if self._outage_started_at is None:
+                self._outage_started_at = started_at
         # A consumed request body cannot be replayed, but its concrete failed
         # shared generation must still be retired for subsequent callers. The
         # session identity keeps that cleanup compare-and-swap scoped.
@@ -219,26 +231,33 @@ class ProcessNetworkRecovery:
             return "not_applicable"
         # Rotation can block on client teardown/creation. Never calculate the
         # recovery sleep from the pre-rotation budget snapshot.
-        remaining_budget_seconds = deadline - time.monotonic()
+        now = self.clock.monotonic()
+        remaining_budget_seconds = deadline - now
         if remaining_budget_seconds <= 0:
             self._log("exhausted", delay_seconds=0.0)
             return "exhausted"
+        assert self._outage_started_at is not None
+        remaining_wait_seconds = self._outage_started_at + NETWORK_OUTAGE_WAIT_SECONDS - now
+        if remaining_wait_seconds <= 0:
+            self._log("unavailable", delay_seconds=0.0)
+            return "unavailable"
         delay = min(
             _MAX_RETRY_DELAY_SECONDS,
             backoff_seconds(self.attempts),
             remaining_budget_seconds,
+            remaining_wait_seconds,
         )
         self._log("retrying", delay_seconds=delay)
         # The caller's absolute request deadline owns both rotation and
         # backoff; cancellation after the budget boundary must not leak into a
         # later replay attempt.
         try:
-            async with asyncio.timeout(remaining_budget_seconds):
-                await asyncio.sleep(delay)
+            async with self.scheduler.timeout(remaining_budget_seconds):
+                await self.scheduler.sleep(delay)
         except TimeoutError:
             self._log("exhausted", delay_seconds=0.0)
             return "exhausted"
-        if deadline - time.monotonic() <= 0:
+        if deadline - self.clock.monotonic() <= 0:
             self._log("exhausted", delay_seconds=0.0)
             return "exhausted"
         return "retry"
@@ -248,6 +267,7 @@ class ProcessNetworkRecovery:
             self._log("recovered", delay_seconds=0.0)
             self._recovered_logged = True
             self._shared_rotation_requested = False
+            self._outage_started_at = None
 
     def _log(self, stage: str, *, delay_seconds: float) -> None:
         logger.log(

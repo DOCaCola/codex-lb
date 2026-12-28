@@ -3,9 +3,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
-use codex_lb_protocol::{NativeEvent, NativeRequest, NativeSseOptions};
+use codex_lb_protocol::{NativeEvent, NativeRequest, NativeSseOptions, NetworkFailure};
 use codex_lb_responses::compact::{CompactCollector, CompactResult};
 use codex_lb_responses::stream::interpret;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::output::EventBatch;
@@ -33,6 +34,36 @@ impl std::fmt::Display for StreamIdleTimeout {
 }
 
 impl std::error::Error for StreamIdleTimeout {}
+
+/// A failed name lookup, typed so it can be told from other connect errors.
+#[derive(Debug)]
+struct DnsFailure(std::io::Error);
+
+impl std::fmt::Display for DnsFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("native upstream name lookup failed")
+    }
+}
+
+impl std::error::Error for DnsFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+/// The system resolver, reporting its failures as `DnsFailure`.
+struct SystemResolver;
+
+impl Resolve for SystemResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move {
+            let addresses = tokio::net::lookup_host((name.as_str(), 0))
+                .await
+                .map_err(DnsFailure)?;
+            Ok(Box::new(addresses.collect::<Vec<_>>().into_iter()) as Addrs)
+        })
+    }
+}
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct ClientKey {
@@ -64,6 +95,7 @@ impl ClientPool {
         let mut builder = reqwest::Client::builder()
             .use_rustls_tls()
             .tls_built_in_root_certs(false)
+            .dns_resolver(Arc::new(SystemResolver))
             .http2_initial_stream_window_size(CODEX_H2_INITIAL_STREAM_WINDOW_SIZE)
             .http2_initial_connection_window_size(CODEX_H2_INITIAL_CONNECTION_WINDOW_SIZE)
             .http2_max_frame_size(CODEX_H2_MAX_FRAME_SIZE)
@@ -384,6 +416,42 @@ pub(crate) fn classify_error(
         "request",
         false,
         tls_verification,
+    )
+}
+
+/// The network failure behind `error`, or `None` when the upstream host or a
+/// configured proxy was reached.
+pub(crate) fn network_failure(
+    error: &(dyn std::error::Error + 'static),
+    direct: bool,
+) -> Option<NetworkFailure> {
+    let request_error = error.downcast_ref::<reqwest::Error>()?;
+    if !request_error.is_connect() {
+        return None;
+    }
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(request_error);
+    while let Some(source) = current {
+        if source.is::<DnsFailure>() {
+            return direct.then_some(NetworkFailure::Dns);
+        }
+        if source
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(is_route_failure)
+        {
+            return Some(NetworkFailure::Route);
+        }
+        current = source.source();
+    }
+    (direct && request_error.is_timeout()).then_some(NetworkFailure::ConnectTimeout)
+}
+
+/// Whether this host has no route to the address it tried to connect to.
+pub(crate) fn is_route_failure(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NetworkDown
+            | std::io::ErrorKind::NetworkUnreachable
+            | std::io::ErrorKind::HostUnreachable
     )
 }
 

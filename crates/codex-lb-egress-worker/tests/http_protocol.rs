@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use codex_lb_protocol::{
-    NativeCommand, NativeEvent, NativeRequest, NativeSseOptions, PROTOCOL_VERSION,
+    NativeCommand, NativeEvent, NativeRequest, NativeSseOptions, NetworkFailure, PROTOCOL_VERSION,
 };
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::{TcpListener, TcpStream};
@@ -604,6 +604,58 @@ async fn origin_closing_before_response_names_the_failure() {
 
     stop_helper(helper, stdin, lines).await;
     server.await.expect("origin task");
+}
+
+#[tokio::test]
+async fn connect_failures_say_whether_the_network_was_unreachable() {
+    let refused_address = {
+        let closed = TcpListener::bind("127.0.0.1:0").await.expect("bind port");
+        closed.local_addr().expect("closed address")
+    };
+    let cases = [
+        (
+            "http://codex-lb.invalid/response".to_owned(),
+            None,
+            Some(NetworkFailure::Dns),
+        ),
+        (
+            format!("http://{refused_address}/response"),
+            Some("http://codex-lb.invalid:3128".to_owned()),
+            None,
+        ),
+        (format!("http://{refused_address}/response"), None, None),
+    ];
+
+    let (helper, mut stdin, mut lines) = start_helper().await;
+    for (index, (url, proxy_url, expected)) in cases.into_iter().enumerate() {
+        let mut command = sse_request(&format!("connect-{index}"), url.clone(), 1_000, 1024);
+        let NativeCommand::Request(request) = &mut command else {
+            unreachable!("sse_request builds a request");
+        };
+        request.proxy_url = proxy_url;
+        request.connect_timeout_ms = Some(10_000);
+        request.timeout_ms = None;
+        write_command(&mut stdin, &command).await;
+        let event = tokio::time::timeout(Duration::from_secs(12), lines.next_line())
+            .await
+            .expect("connect failure timeout")
+            .expect("read helper event")
+            .expect("helper event");
+        match serde_json::from_str(&event).expect("decode helper event") {
+            NativeEvent::Error {
+                failure_phase,
+                network_failure,
+                retryable_same_contract,
+                ..
+            } => {
+                assert_eq!(failure_phase, "connect", "{url}");
+                assert!(retryable_same_contract, "{url}");
+                assert_eq!(network_failure, expected, "{url}");
+            }
+            _ => panic!("expected an error event for {url}"),
+        }
+    }
+    stop_helper(helper, stdin, lines).await;
 }
 
 #[tokio::test]

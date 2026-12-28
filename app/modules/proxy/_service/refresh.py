@@ -7,6 +7,7 @@ from app.core.auth.refresh import RefreshError
 from app.core.clients.proxy import CodexControlRequestPrivacyPolicy, ProxyResponseError
 from app.core.errors import openai_error
 from app.core.resilience.network_recovery import (
+    NETWORK_OUTAGE_RETRY_AFTER_SECONDS,
     PROCESS_NETWORK_UNAVAILABLE_CODE,
     ProcessNetworkRecovery,
 )
@@ -72,6 +73,7 @@ async def ensure_fresh_with_budget(
             recovery.log_recovered()
             return refreshed
         except RefreshError as exc:
+            retry_after_seconds: int | None = None
             if exc.transport_error_code == PROCESS_NETWORK_UNAVAILABLE_CODE and deadline is not None:
                 decision = await recovery.wait(
                     error_code=exc.transport_error_code,
@@ -84,6 +86,8 @@ async def ensure_fresh_with_budget(
                     continue
                 if decision == "exhausted":
                     raise _refresh_budget_exhausted() from exc
+                if decision == "unavailable":
+                    retry_after_seconds = NETWORK_OUTAGE_RETRY_AFTER_SECONDS
             if exc.transport_error_code == PROCESS_NETWORK_UNAVAILABLE_CODE:
                 # Reading a refresh response may consume a rotating token. Keep
                 # the error account-neutral without replaying that contract.
@@ -92,6 +96,7 @@ async def ensure_fresh_with_budget(
                     openai_error(PROCESS_NETWORK_UNAVAILABLE_CODE, exc.message),
                     failure_phase="refresh",
                     retryable_same_contract=False,
+                    retry_after_seconds=retry_after_seconds,
                 ) from exc
             reason = _refresh_upstream_proxy_fail_closed_reason(exc)
             if reason is not None:

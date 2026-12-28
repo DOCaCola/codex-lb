@@ -930,6 +930,43 @@ async def test_native_direct_websocket_denial_does_not_open_python_transport(mon
 
 
 @pytest.mark.asyncio
+async def test_native_direct_websocket_connect_without_network_is_a_replayable_outage(monkeypatch) -> None:
+    native_client = SimpleNamespace(
+        websocket=AsyncMock(
+            side_effect=NativeEgressTransportError(
+                "native websocket connect failed",
+                failure_phase="connect",
+                network_failure="connect_timeout",
+                retryable_same_contract=True,
+            )
+        )
+    )
+    monkeypatch.setattr(proxy_websocket_module, "discover_native_egress_client", lambda: native_client)
+    monkeypatch.setattr(
+        proxy_websocket_module,
+        "get_settings",
+        lambda: SimpleNamespace(
+            upstream_base_url="https://chatgpt.com/backend-api",
+            upstream_response_create_max_bytes=15 * 1024 * 1024,
+            upstream_connect_timeout_seconds=7.0,
+            upstream_websocket_trust_env=False,
+        ),
+    )
+
+    with pytest.raises(ProxyResponseError) as exc_info:
+        await connect_responses_websocket(
+            {},
+            "access-token",
+            "account-123",
+            allow_direct_egress=True,
+            codex_lb_account_id=None,
+        )
+
+    assert _proxy_error_code(exc_info.value) == "proxy_network_unavailable"
+    assert exc_info.value.retryable_same_contract is True
+
+
+@pytest.mark.asyncio
 async def test_direct_websocket_network_send_and_receive_are_typed_and_rotate_without_reconnect(monkeypatch):
     class _NetworkFailureConnection(_FakeConnection):
         state = State.OPEN

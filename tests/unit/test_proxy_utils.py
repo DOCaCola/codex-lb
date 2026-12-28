@@ -132,7 +132,7 @@ from app.modules.request_logs.repository import PreviousResponseOwnerRecord, Req
 from app.modules.usage.authorization import OwnerAuthorization, OwnerAuthorizationKind
 from app.modules.usage.repository import AccountUsageLimitSnapshot, AdditionalUsageRepository, UsageRepository
 from app.modules.usage.updater import UsageUpdater
-from tests.simulation.virtual_time import VirtualClock
+from tests.simulation.virtual_time import VirtualClock, VirtualScheduler
 from tests.unit._proxy_test_helpers import WindowsOSError, runtime_basic_auth_url
 from tests.unit.hypothesis_strategies import json_objects, json_values
 
@@ -7744,6 +7744,7 @@ def _make_proxy_settings(*, trace_channels: frozenset[str] = frozenset()) -> Sim
         proxy_request_budget_seconds=75.0,
         compact_request_budget_seconds=75.0,
         transcription_request_budget_seconds=120.0,
+        sse_keepalive_interval_seconds=10.0,
         http_responses_session_bridge_gateway_safe_mode=False,
         http_responses_session_bridge_inline_images_enabled=True,
         trace_channels=trace_channels,
@@ -47325,9 +47326,11 @@ async def test_emit_websocket_connect_failure_releases_response_create_gate(monk
         ),
         error_code="upstream_unavailable",
         error_message="Previous response owner account is unavailable; retry later.",
+        retry_after_seconds=30,
     )
 
     release_reservation.assert_awaited_once_with(None)
+    assert json.loads(websocket_send.await_args.args[0])["headers"] == {"retry-after": "30"}
     assert response_create_gate.locked() is False
     assert request_state.awaiting_response_created is False
     assert request_state.response_create_gate_acquired is False
@@ -54225,6 +54228,31 @@ async def test_open_upstream_websocket_dns_failure_recovers_on_same_account(monk
         request_id=None,
         failed_session=None,
     )
+
+
+@pytest.mark.asyncio
+async def test_open_upstream_websocket_reports_an_outlasting_outage_with_a_retry_time(monkeypatch):
+    service = proxy_service.ProxyService(_repo_factory(_RequestLogsRecorder()))
+    network_error = proxy_module.ProxyResponseError(
+        502,
+        openai_error("proxy_network_unavailable", "Temporary failure in name resolution"),
+        retryable_same_contract=True,
+    )
+    monkeypatch.setattr(service, "_open_upstream_websocket", AsyncMock(side_effect=network_error))
+    monkeypatch.setattr(network_recovery_module, "NETWORK_OUTAGE_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr(network_recovery_module, "rotate_shared_http_transport", AsyncMock(return_value="rotated"))
+
+    with pytest.raises(proxy_module.ProxyResponseError) as exc_info:
+        await service._open_upstream_websocket_with_budget(
+            _make_account("acc_ws_long_outage"),
+            {},
+            timeout_seconds=10.0,
+        )
+
+    assert exc_info.value is network_error
+    assert network_error.retry_after_seconds == 30
+    # No enclosing loop may wait for the same outage again.
+    assert network_error.retryable_same_contract is False
 
 
 @pytest.mark.asyncio
@@ -62909,6 +62937,51 @@ async def test_emit_pending_websocket_keepalive_uses_the_visible_response_id_for
         {"type": "response.in_progress", "response": {"id": "resp_x_staged", "status": "in_progress"}},
         {"type": "codex.keepalive", "request_id": "ws_req_keepalive_precreated", "status": "pending_response_created"},
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_left", [False, True])
+async def test_websocket_keepalives_cover_a_waiting_upstream_connect(monkeypatch, client_left: bool):
+    """A connect waiting out a network outage has no relay yet: the client still
+    gets keepalives, and once it left the request must not be sent anymore."""
+    clock = VirtualClock()
+    scheduler = VirtualScheduler(clock)
+    service = proxy_service.ProxyService(_repo_factory(_RequestLogsRecorder()), clock=clock, scheduler=scheduler)
+    monkeypatch.setattr(proxy_service, "get_settings", lambda: SimpleNamespace(sse_keepalive_interval_seconds=10.0))
+    send_text = AsyncMock(side_effect=RuntimeError("closed") if client_left else None)
+    downstream_activity = proxy_service._DownstreamWebSocketActivity()
+    connected: list[bool] = []
+
+    async def connect() -> bool:
+        async with websocket_mixin_module._websocket_keepalives_while_connecting(
+            cast(Any, service),
+            cast(WebSocket, SimpleNamespace(send_text=send_text)),
+            pending_requests=deque(
+                [
+                    _accepted_lifecycle_request_state(
+                        request_id="ws_req_connecting",
+                        awaiting_response_created=True,
+                        response_id=None,
+                        response_event_count=0,
+                    )
+                ]
+            ),
+            pending_lock=anyio.Lock(),
+            client_send_lock=anyio.Lock(),
+            downstream_activity=downstream_activity,
+            codex_session_affinity=True,
+        ) as connect_scope:
+            await scheduler.sleep(35.0)
+            connected.append(True)
+        return connect_scope.cancelled_caught
+
+    task = scheduler.create_task(connect())
+    await scheduler.advance(35.0)
+
+    assert task.result() is client_left
+    assert connected == ([] if client_left else [True])
+    assert send_text.await_count == (1 if client_left else 3)
+    assert downstream_activity.disconnected is client_left
 
 
 def _held_prelude_request_state(**overrides: Any) -> proxy_service._WebSocketRequestState:

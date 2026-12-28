@@ -7,7 +7,9 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::http::{ClientKey, ClientPool, classify_error, error_chain_detail, execute_request};
+use crate::http::{
+    ClientKey, ClientPool, classify_error, error_chain_detail, execute_request, network_failure,
+};
 use crate::roots::NativeRoots;
 use crate::websocket::{
     WebSocketCommand, emit_websocket_error, emit_websocket_setup_error, execute_websocket,
@@ -117,15 +119,7 @@ pub async fn run_stdio() -> Result<(), RequestError> {
                     }
                     NativeCommand::Request(request) => {
                         if request.request_id.is_empty() || active.lock().await.contains_key(&request.request_id) {
-                            emit_error(
-                                &output,
-                                &request.request_id,
-                                "native helper rejected the request",
-                                "setup",
-                                None,
-                                false,
-                                false,
-                            ).await?;
+                            emit(&output, &rejected_request(&request.request_id)).await?;
                             continue;
                         }
                         if request.timeout_ms == Some(0)
@@ -136,15 +130,7 @@ pub async fn run_stdio() -> Result<(), RequestError> {
                                     || (options.collect_compact && options.interpret_responses)
                             })
                         {
-                            emit_error(
-                                &output,
-                                &request.request_id,
-                                "native helper rejected the request",
-                                "setup",
-                                None,
-                                false,
-                                false,
-                            ).await?;
+                            emit(&output, &rejected_request(&request.request_id)).await?;
                             continue;
                         }
                         let key = ClientKey {
@@ -159,20 +145,17 @@ pub async fn run_stdio() -> Result<(), RequestError> {
                         let client = match clients.get(&key) {
                             Ok(client) => client,
                             Err(error) => {
-                                let (message, phase, retryable, tls_verification) = classify_error(&error);
-                                emit_error(
-                                    &output,
-                                    &request.request_id,
-                                    message,
-                                    phase,
-                                    error_chain_detail(&error),
-                                    retryable,
-                                    tls_verification,
-                                ).await?;
+                                let failure = failed_request(
+                                    request.request_id,
+                                    &error,
+                                    request.proxy_url.is_none(),
+                                );
+                                emit(&output, &failure).await?;
                                 continue;
                             }
                         };
                         let request_id = request.request_id.clone();
+                        let direct = request.proxy_url.is_none();
                         let body = request.payload_bytes.map(|_| payload);
                         let (cancel_tx, cancel_rx) = oneshot::channel();
                         active
@@ -193,17 +176,9 @@ pub async fn run_stdio() -> Result<(), RequestError> {
                                             let _ = emit(&task_output, &terminal).await;
                                         }
                                         Err(error) => {
-                                            let (message, phase, retryable, tls_verification) =
-                                                classify_error(error.as_ref());
-                                            let _ = emit_error(
-                                                &task_output,
-                                                &request_id,
-                                                message,
-                                                phase,
-                                                error_chain_detail(error.as_ref()),
-                                                retryable,
-                                                tls_verification,
-                                            ).await;
+                                            let failure =
+                                                failed_request(request_id.clone(), error.as_ref(), direct);
+                                            let _ = emit(&task_output, &failure).await;
                                         }
                                     }
                                 }
@@ -408,27 +383,34 @@ async fn dispatch_websocket_command(
     Ok(())
 }
 
-async fn emit_error(
-    output: &Output,
-    request_id: &str,
-    message: &str,
-    failure_phase: &str,
-    failure_detail: Option<String>,
-    retryable_same_contract: bool,
-    is_tls_verification_failure: bool,
-) -> Result<(), std::io::Error> {
-    emit(
-        output,
-        &NativeEvent::Error {
-            request_id: request_id.to_owned(),
-            message: message.to_owned(),
-            failure_phase: failure_phase.to_owned(),
-            failure_detail,
-            retryable_same_contract,
-            is_tls_verification_failure,
-        },
-    )
-    .await
+fn rejected_request(request_id: &str) -> NativeEvent {
+    NativeEvent::Error {
+        request_id: request_id.to_owned(),
+        message: "native helper rejected the request".to_owned(),
+        failure_phase: "setup".to_owned(),
+        failure_detail: None,
+        network_failure: None,
+        retryable_same_contract: false,
+        is_tls_verification_failure: false,
+    }
+}
+
+/// The terminal event for `error`; `direct` when no proxy was configured.
+fn failed_request(
+    request_id: String,
+    error: &(dyn std::error::Error + 'static),
+    direct: bool,
+) -> NativeEvent {
+    let (message, phase, retryable, tls_verification) = classify_error(error);
+    NativeEvent::Error {
+        request_id,
+        message: message.to_owned(),
+        failure_phase: phase.to_owned(),
+        failure_detail: error_chain_detail(error),
+        network_failure: network_failure(error, direct),
+        retryable_same_contract: retryable,
+        is_tls_verification_failure: tls_verification,
+    }
 }
 
 #[cfg(test)]

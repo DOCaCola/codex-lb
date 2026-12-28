@@ -95,6 +95,7 @@ from app.modules.proxy._service.support import (
     _signal_propagated_responses_service_cleanup_ready,
     _stream_settlement_error_payload,
     _StreamSettlement,
+    _surface_network_outage,
     _TerminalStreamError,
     _TransientStreamError,
     _WebSocketUpstreamControl,
@@ -1660,6 +1661,8 @@ class _StreamingRetryMixin:
                     )
                     if recovery_decision == "retry":
                         continue
+                    if recovery_decision == "unavailable":
+                        _surface_network_outage(exc)
                     if recovery_decision == "exhausted":
                         raise ProxyResponseError(
                             502,
@@ -3273,6 +3276,8 @@ class _StreamingRetryMixin:
                                 )
                                 if recovery_decision == "retry":
                                     continue
+                                if recovery_decision == "unavailable":
+                                    _surface_network_outage(tex)
                                 if recovery_decision == "exhausted":
                                     _facade()._raise_proxy_budget_exhausted()
                                 if _facade()._is_account_neutral_error_code(code):

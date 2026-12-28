@@ -371,6 +371,81 @@ async fn dropped_connection_names_the_underlying_error() {
 }
 
 #[tokio::test]
+async fn connect_failures_say_whether_the_network_was_unreachable() {
+    // Accepts the connection into its backlog and never answers the upgrade.
+    let silent = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind silent server");
+    let silent_address = silent.local_addr().expect("silent address");
+    let refused_address = {
+        let closed = TcpListener::bind("127.0.0.1:0").await.expect("bind port");
+        closed.local_addr().expect("closed address")
+    };
+    let cases = [
+        (
+            "ws://codex-lb.invalid/v1/responses".to_owned(),
+            Value::Null,
+            10_000,
+            json!("dns"),
+        ),
+        (
+            format!("ws://{silent_address}/v1/responses"),
+            json!("http://codex-lb.invalid:3128"),
+            10_000,
+            Value::Null,
+        ),
+        (
+            format!("ws://{refused_address}/v1/responses"),
+            Value::Null,
+            10_000,
+            Value::Null,
+        ),
+        (
+            format!("ws://{silent_address}/v1/responses"),
+            Value::Null,
+            100,
+            Value::Null,
+        ),
+    ];
+
+    let (mut helper, mut stdin, mut lines) = start_helper().await;
+    for (index, (url, proxy_url, connect_timeout_ms, network_failure)) in
+        cases.into_iter().enumerate()
+    {
+        write_command(
+            &mut stdin,
+            &json!({
+                "type": "websocket_connect",
+                "request_id": format!("connect-{index}"),
+                "url": url,
+                "headers": [],
+                "connect_timeout_ms": connect_timeout_ms,
+                "max_message_bytes": 1_024,
+                "ping_interval_ms": 20_000,
+                "ping_timeout_ms": 120_000,
+                "proxy_url": proxy_url
+            }),
+        )
+        .await;
+        let failure = read_event_within(
+            &mut lines,
+            Duration::from_secs(12),
+            "connect failure timeout",
+        )
+        .await;
+        assert_eq!(failure["type"], "websocket_error", "{url}");
+        assert_eq!(failure["failure_phase"], "connect", "{url}");
+        assert_eq!(failure["retryable_same_contract"], true, "{url}");
+        assert_eq!(failure["network_failure"], network_failure, "{url}");
+    }
+    drop(stdin);
+    tokio::time::timeout(Duration::from_secs(2), helper.wait())
+        .await
+        .expect("helper exit timeout")
+        .expect("wait for helper");
+}
+
+#[tokio::test]
 async fn oversized_message_names_the_capacity_limit() {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await

@@ -1020,7 +1020,9 @@ def _native_transport_error(
         return CodexTransportError(
             codex_transport_error_message(operation, endpoint_id, exc),
             status_code=exc.status_code,
-            error_code=PROCESS_NETWORK_UNAVAILABLE_CODE if process_failure else None,
+            error_code=(
+                PROCESS_NETWORK_UNAVAILABLE_CODE if process_failure or exc.network_failure is not None else None
+            ),
             retryable_same_contract=(exc.retryable_same_contract and not exc.is_tls_verification_failure),
             failure_phase=exc.failure_phase,
             is_tls_verification_failure=exc.is_tls_verification_failure,

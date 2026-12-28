@@ -47,6 +47,7 @@ from app.modules.model_sources.forwarding import (
     _timeout_error,
     _usage_from_responses_mapping,
     source_stream_idle_seconds,
+    wait_out_network_outage,
 )
 
 logger = logging.getLogger(__name__)
@@ -103,16 +104,21 @@ class _Upstream:
     async def open(self) -> AsyncGenerator[str]:
         prepared = self.attempt.prepared
         try:
-            stack, response, _ = await _open_source_stream(
+            stack, response, _ = await wait_out_network_outage(
                 prepared.source,
-                STREAM_PATH,
-                self.envelope,
-                encryptor=None,
-                prepared_headers=prepared.headers,
-                skip_auto_headers=GO_SKIP_AUTO_HEADERS,
-                header_deadline_seconds=ANTIGRAVITY_HEADER_DEADLINE_SECONDS,
-                first_frame_deadline_seconds=None,
-                compact_json=True,
+                lambda: _open_source_stream(
+                    prepared.source,
+                    STREAM_PATH,
+                    self.envelope,
+                    encryptor=None,
+                    prepared_headers=prepared.headers,
+                    skip_auto_headers=GO_SKIP_AUTO_HEADERS,
+                    header_deadline_seconds=ANTIGRAVITY_HEADER_DEADLINE_SECONDS,
+                    first_frame_deadline_seconds=None,
+                    compact_json=True,
+                    scheduler=self.scheduler,
+                    clock=self.clock,
+                ),
                 scheduler=self.scheduler,
                 clock=self.clock,
             )
