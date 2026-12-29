@@ -99,6 +99,22 @@ async def test_reset_dedup_and_second_same_deadline(configured):
     assert "a@example.com" not in rows[0].payload
 
 
+async def test_old_usage_reported_again_during_a_rollout_is_not_a_second_reset(configured):
+    old = int((configured + timedelta(days=3)).replace(tzinfo=UTC).timestamp())
+    new = int((configured + timedelta(days=7)).replace(tzinfo=UTC).timestamp())
+    samples = [(98, old), (0, new), (98, old + 1), (98, old - 1), (0, new + 1), (98, old), (2, new)]
+    for minute, (percent, reset) in enumerate(samples):
+        await snapshot(configured + timedelta(minutes=minute), percent, reset=reset)
+
+    (row,) = await deliveries()
+    assert json.loads(row.payload)["used_percent_before"] == 98
+
+    # The next reset of the new cycle still counts.
+    await snapshot(configured + timedelta(hours=20), 40, reset=new)
+    await snapshot(configured + timedelta(hours=21), 0, reset=new + 72_000)
+    assert [json.loads(row.payload)["used_percent_before"] for row in await deliveries()] == [98, 40]
+
+
 async def test_multiple_accounts_not_batched_and_old_samples_ignored(configured):
     for account in ["webhook-a", "webhook-b"]:
         reset = int((configured + timedelta(days=3)).replace(tzinfo=UTC).timestamp())

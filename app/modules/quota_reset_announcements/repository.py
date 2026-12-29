@@ -27,7 +27,8 @@ from app.modules.quota_reset_announcements.schemas import AnnouncementState
 # Older databases can contain 5h events, including ones already linked to a rollout.
 _TRACKED_RESET = QuotaResetEvent.window_minutes >= DEFAULT_WINDOW_MINUTES_SECONDARY
 
-# A surprise reset this long before or after the announced or confirmed time belongs to the announcement.
+# A surprise reset this long before or after the announced or confirmed time belongs to the announcement,
+# and so does every one between the announcement and its time.
 MATCH_BEFORE = timedelta(hours=6)
 MATCH_AFTER = timedelta(hours=24)
 # An announcement without a time or confirmation waits this long. By then every weekly
@@ -67,12 +68,14 @@ class AnnouncementStatus:
 def match_window(announcement: QuotaResetAnnouncement) -> tuple[datetime, datetime]:
     """The span in which a surprise reset belongs to the announcement.
 
-    Without a time the span starts when the reset was announced. A confirmation
-    keeps it open for the accounts that reset late. A tracker giving up on the reset
-    never cuts an announced time short, and ends an announcement without one a day later.
+    The span starts when the reset was announced, because an announced time is a deadline
+    the reset can come well before. A confirmation keeps it open for the accounts that
+    reset late. A tracker giving up on the reset never cuts an announced time short, and
+    ends an announcement without one a day later.
     """
     if announcement.resets_at is not None:
-        start, end = announcement.resets_at - MATCH_BEFORE, announcement.resets_at + MATCH_AFTER
+        start = min(announcement.announced_at, announcement.resets_at - MATCH_BEFORE)
+        end = announcement.resets_at + MATCH_AFTER
     else:
         start, end = announcement.announced_at, announcement.announced_at + OPEN_ENDED
         if announcement.expired_at is not None:

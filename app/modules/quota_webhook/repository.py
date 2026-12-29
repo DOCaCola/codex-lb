@@ -24,7 +24,7 @@ from app.db.models import (
 )
 from app.db.session import get_background_session
 from app.modules.quota_reset_announcements.repository import attribute_reset
-from app.modules.quota_webhook.schemas import ALL_KINDS, Observation, ResetKind, WebhookUpdate, detect_reset
+from app.modules.quota_webhook.schemas import ALL_KINDS, Baseline, Observation, ResetKind, WebhookUpdate, detect_reset
 
 logger = logging.getLogger(__name__)
 MAX_PENDING = 1000
@@ -190,9 +190,13 @@ async def observe(
         baseline = await session.get(QuotaWebhookBaseline, (account_id, window))
         if baseline is not None and observed_at <= baseline.observed_at:
             continue
+        accepted = Baseline(**sample.model_dump())
         if baseline is not None and baseline.snapshot != "null" and baseline.identity == identity:
-            before = Observation.model_validate_json(baseline.snapshot)
+            before = Baseline.model_validate_json(baseline.snapshot)
+            if before.is_superseded(sample):
+                continue
             kind: ResetKind | None = detect_reset(before, sample)
+            accepted = before.followed_by(sample, reset=kind is not None)
             if (
                 kind == "unexpected"
                 and redemption is not None
@@ -249,7 +253,7 @@ async def observe(
             baseline = QuotaWebhookBaseline(account_id=account_id, window=window)
             session.add(baseline)
         baseline.identity = identity
-        baseline.snapshot = sample.model_dump_json()
+        baseline.snapshot = accepted.model_dump_json()
         baseline.observed_at = observed_at
     return ResetObservation(resets=resets, durable=config.enabled or bool(resets))
 

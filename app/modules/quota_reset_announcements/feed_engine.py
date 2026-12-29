@@ -144,7 +144,24 @@ class _Entries:
         if adopted is None:
             return await self._open(post_id, announced_at)
         adopted.post_id = post_id
+        if announced_at < adopted.announced_at:
+            adopted.announced_at = announced_at
+            self.rewindowed[adopted.id] = adopted
         return adopted
+
+    async def _reset_after(self, signal: Signal, previous: QuotaResetAnnouncement) -> QuotaResetAnnouncement | None:
+        """The entry of a further reset a post announces that was read as a follow-up to ``previous``.
+
+        A deadline still ahead of a post made after every account reset can only be that of another reset.
+        """
+        if signal.role != "detail" or signal.expected_at is None or previous.closed_at is not None:
+            return None
+        completed_at = self._settled.get(previous.id)
+        if completed_at is None or not completed_at < signal.posted_at < signal.expected_at:
+            return None
+        if any(post_id == signal.post_id and role == "confirmation" for _, post_id, role in self._sources):
+            return None
+        return await self._adopt_or_open(signal.post_id, signal.posted_at)
 
     async def target(self, signal: Signal) -> QuotaResetAnnouncement | None:
         """The entry a report belongs to. None when it is about a reset that is no longer pending."""
@@ -162,10 +179,14 @@ class _Entries:
             return await self._adopt_or_open(signal.announcing_post_id, signal.announced_at)
         if signal.announcing_post_id is not None and (found := self._by_event(signal)) is not None:
             return found
-        found = self._by_post(signal.post_id) or self._linked(signal.post_id)
-        # Codex Reset cannot open an entry. A confirmation of a named announcement belongs to that one only.
-        if found is not None or signal.role == "detail" or signal.announcing_post_id is not None:
+        if (found := self._by_post(signal.post_id)) is not None:
             return found
+        if (found := self._linked(signal.post_id)) is not None:
+            return await self._reset_after(signal, found) or found
+        # Codex Reset cannot open an entry for a post no other tracker reported.
+        # A confirmation of a named announcement belongs to that one only.
+        if signal.role == "detail" or signal.announcing_post_id is not None:
+            return None
         found = self._about(signal.posted_at, fresh=signal.live)
         if found is not None or not signal.live:
             return found
@@ -210,7 +231,11 @@ class _Entries:
         window = match_window(entry)
         if entry.operator_edited_at is None and entry.id not in self._settled and reports:
             entry.resets_at = _first(
-                source.expected_at for role in ("announcement", "detail") for source in reports if source.role == role
+                source.expected_at
+                for source in sorted(
+                    reports, key=lambda source: (source.posted_at, source.role != "detail"), reverse=True
+                )
+                if source.role in ("announcement", "detail")
             )
             text = _first(
                 source.post_text for role in ("detail", "announcement") for source in reports if source.role == role

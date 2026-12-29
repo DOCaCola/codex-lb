@@ -7,6 +7,8 @@ from app.modules.shared.schemas import DashboardModel
 
 ResetKind = Literal["scheduled", "unexpected", "redeemed"]
 ALL_KINDS: list[ResetKind] = ["scheduled", "unexpected", "redeemed"]
+# The provider reports one deadline with a difference of a second or two between samples.
+DEADLINE_JITTER_SECONDS = 60
 
 
 class Observation(BaseModel):
@@ -14,6 +16,34 @@ class Observation(BaseModel):
     reset_at: int | None
     window_minutes: int | None
     observed_at: datetime
+
+
+class Baseline(Observation):
+    """The last accepted sample of a window."""
+
+    # The deadline of the cycle the last reset cut short. Until a rollout has reached all of
+    # its servers, the provider can still answer with that cycle.
+    ended_reset_at: int | None = None
+
+    def is_superseded(self, sample: Observation) -> bool:
+        """Whether the sample still shows the cycle that already ended with a reset."""
+        return (
+            self.ended_reset_at is not None
+            and sample.reset_at is not None
+            and abs(sample.reset_at - self.ended_reset_at) <= DEADLINE_JITTER_SECONDS
+        )
+
+    def followed_by(self, sample: Observation, *, reset: bool) -> "Baseline":
+        """The baseline after an accepted sample. A reset that keeps the deadline ends no cycle."""
+        ended = self.ended_reset_at
+        if (
+            reset
+            and self.reset_at is not None
+            and sample.reset_at is not None
+            and sample.reset_at > self.reset_at + DEADLINE_JITTER_SECONDS
+        ):
+            ended = self.reset_at
+        return Baseline(**sample.model_dump(), ended_reset_at=ended)
 
 
 class WebhookUpdate(DashboardModel):

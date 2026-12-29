@@ -297,14 +297,27 @@ async def test_redeemed_reset_is_not_counted(async_client, accounts):
     assert (await _current(async_client))["observations"] == []
 
 
-async def test_surprise_reset_outside_the_tolerance_is_not_counted(async_client, accounts):
-    await _announce(async_client, accounts + timedelta(hours=7))
-
+async def test_surprise_reset_before_the_announcement_and_the_tolerance_is_not_counted(async_client, accounts):
     await _surprise_reset(accounts)
+    # Entered after the reset, which is more than six hours ahead of the announced time.
+    async with SessionLocal() as session:
+        await session.execute(update(QuotaResetEvent).values(observed_at=now_utc() - timedelta(minutes=1)))
+        await session.commit()
+    await _announce(async_client, accounts + timedelta(hours=7))
 
     (payload,) = await _payloads()
     assert (payload["kind"], payload["announcement"]) == ("unexpected", None)
     assert (await _current(async_client))["state"] == "upcoming"
+
+
+async def test_surprise_reset_long_before_the_deadline_is_counted(async_client, accounts):
+    entry = await _announce(async_client, accounts + timedelta(hours=30))
+
+    await _surprise_reset(accounts)
+
+    (payload,) = await _payloads()
+    assert payload["announcement"]["id"] == entry["id"]
+    assert (await _current(async_client))["state"] == "rolling"
 
 
 async def test_removing_a_rolling_entry_keeps_its_observed_resets(async_client, accounts):

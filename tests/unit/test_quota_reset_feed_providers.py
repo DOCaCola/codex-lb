@@ -170,6 +170,27 @@ def test_nextreset_reports_a_lapsed_announcement_and_a_confirmation_on_its_own()
     assert pending.live is True
 
 
+@pytest.mark.parametrize(
+    ("expected_at", "reported"),
+    [
+        # The first reset's time, kept for a post made an hour after it.
+        ("2026-12-29T00:00:00.000Z", None),
+        ("2026-12-30T08:00:00.000Z", datetime(2026, 12, 30, 8, 0)),
+    ],
+)
+def test_nextreset_time_that_passed_before_the_latest_post_is_left_out(expected_at, reported):
+    evidence = [
+        _evidence("announcement", "2137685978311720999", "2026-12-28T23:03:48.000Z"),
+        _evidence("announcement", "2137714741552595054", "2026-12-29T00:58:05.000Z"),
+    ]
+    document = {"events": [_event("scheduled", evidence, expectedAt=expected_at)]}
+
+    first, second = parse_nextreset(_body(document), datetime(2026, 12, 29, 1, 0)).signals
+
+    assert (first.superseded, first.expected_at) == (True, None)
+    assert (second.superseded, second.expected_at) == (False, reported)
+
+
 def test_nextreset_reports_a_post_that_confirms_one_reset_and_announces_the_next():
     shared = "2127987172976529572"
     report = parse_nextreset(

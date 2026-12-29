@@ -187,8 +187,10 @@ def parse_nextreset(body: bytes, now: datetime) -> FeedReport:
 
     An event is one announced reset. Its first announcement post identifies it,
     later posts update its time or confirm it. The event's time, text and expiry
-    are those of its latest announcing post. A confirmation can also arrive as an
-    event of its own, without an announcement.
+    are those of its latest announcing post. NextReset can file the next reset
+    under the event of the last one and keep the old time, so a time that had
+    passed when the latest post was made is left out. A confirmation can also
+    arrive as an event of its own, without an announcement.
     """
     data = _NextReset.model_validate_json(body)
     signals: list[Signal] = []
@@ -217,6 +219,7 @@ def parse_nextreset(body: bytes, now: datetime) -> FeedReport:
             else:
                 continue
             current = role == "announcement" and post_id == latest
+            ahead = event.expected_at is not None and event.expected_at > evidence.published_at
             signals.append(
                 Signal(
                     provider="nextreset",
@@ -227,7 +230,7 @@ def parse_nextreset(body: bytes, now: datetime) -> FeedReport:
                     live=live,
                     announcing_post_id=announcing[0] if announcing is not None else None,
                     announced_at=_naive(announcing[1].published_at) if announcing is not None else None,
-                    expected_at=_optional(event.expected_at) if current else None,
+                    expected_at=_optional(event.expected_at) if current and ahead else None,
                     text=event.target_window_text if current else None,
                     expired=current and event.lifecycle == "expired_unconfirmed",
                     updates_time=evidence.role == "timing_update",

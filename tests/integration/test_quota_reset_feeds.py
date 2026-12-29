@@ -384,13 +384,45 @@ async def test_post_after_every_account_reset_joins_the_finished_entry(async_cli
 
     later = start + timedelta(minutes=5)
     await _apply(_sighting("7", later), now=later + timedelta(minutes=1))
-    await _apply(
-        _detail("7", later, expected=start + timedelta(days=1), text="Reset is live"),
-        now=later + timedelta(minutes=1),
-    )
+    await _apply(_detail("7", later, text="Reset is live"), now=later + timedelta(minutes=1))
 
     (entry,) = await _entries(async_client)
     assert (entry["resetsAt"], entry["comment"], len(entry["sources"])) == (None, None, 3)
+
+
+@pytest.mark.parametrize("confirming", [False, True], ids=["next reset", "confirmation"])
+async def test_deadline_after_a_finished_reset_announces_the_next(async_client, start, confirming):
+    posted = start - timedelta(hours=2)
+    await _apply(_announcement(POST, posted, expected=start, text="by 4pm"), now=posted)
+    for account in ("feed-a", "feed-b"):
+        await _surprise_reset(start + timedelta(seconds=5), account)
+
+    later = start + timedelta(hours=1)
+    now = later + timedelta(minutes=1)
+    deadline = start + timedelta(days=1)
+    await _apply(_sighting("2", later), now=now)
+    assert [entry["state"] for entry in await _entries(async_client)] == ["closed"]
+    if confirming:
+        await _apply(_confirmation("2", later, announcing=POST), now=now)
+    await _apply(_detail("2", later, expected=deadline, text="We will reset again tomorrow"), now=now)
+    await _apply(_sighting("2", later), now=now)
+
+    first, *further = await _entries(async_client)
+    assert (first["resetsAt"], first["accountsReset"]) == (_iso(start), 2)
+    if confirming:
+        assert further == []
+        return
+    (second,) = further
+    assert (second["resetsAt"], second["comment"]) == (_iso(deadline), "We will reset again tomorrow")
+    assert (second["state"], second["accountsReset"], len(second["sources"])) == ("upcoming", 0, 2)
+
+    # NextReset files the post under the finished reset and has no time for it yet.
+    await _apply(
+        _announcement(POST, posted, superseded=True),
+        _announcement("2", later, text="again tomorrow", announcing=(POST, posted)),
+        now=now,
+    )
+    assert [entry["resetsAt"] for entry in await _entries(async_client)] == [_iso(start), _iso(deadline)]
 
 
 async def _feed(provider: str) -> QuotaResetFeed:
