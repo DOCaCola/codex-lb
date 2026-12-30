@@ -108,6 +108,7 @@ def test_agent_followup_requires_same_owner_proof(history: str, shape: str, expe
     if shape == "multiple":
         input_items.append({**_agent_followup(), "id": "amsg_second"})
     original = deepcopy(input_items)
+    portable = shape == "plaintext"
     for same_owner in (False, True):
         result = (
             responses_input_suffix_retains_prior_output(
@@ -121,21 +122,26 @@ def test_agent_followup_requires_same_owner_proof(history: str, shape: str, expe
                 allow_same_owner_agent_messages=same_owner,
             )
         )
-        assert result is (same_owner and expected)
+        assert result is (portable or (same_owner and expected))
     projection = project_responses_input_for_account_neutral_fresh_replay(input_items, stored_count=1)
     assert projection is not None
     assert projection.input_items == input_items
-    assert not responses_payload_is_account_neutral_fresh_replay({"input": projection.input_items})
+    assert responses_payload_is_account_neutral_fresh_replay({"input": projection.input_items}) is portable
     assert input_items == original
 
 
+@pytest.mark.parametrize("plaintext", [False, True])
 @pytest.mark.parametrize(
     "case", ["missing-output", "missing-call", "missing-parallel-call", "unknown-manifest", "interleaved"]
 )
-def test_agent_followup_cannot_replace_missing_tool_context(case: str) -> None:
+def test_agent_followup_cannot_replace_missing_tool_context(case: str, plaintext: bool) -> None:
     call: JsonValue = {"type": "custom_tool_call", "call_id": "call_1", "name": "shell", "input": "pwd"}
     output: JsonValue = {"type": "custom_tool_call_output", "call_id": "call_1", "output": "/workspace"}
-    suffix: list[JsonValue] = [call, output, _agent_followup()]
+    agent = _agent_followup()
+    if plaintext:
+        del agent["id"]
+        agent["content"] = [{"type": "input_text", "text": "Check completed."}]
+    suffix: list[JsonValue] = [call, output, agent]
     manifest = {"call_1": "custom_tool_call"}
     if case == "missing-output":
         suffix.pop(1)
@@ -146,7 +152,7 @@ def test_agent_followup_cannot_replace_missing_tool_context(case: str) -> None:
     elif case == "unknown-manifest":
         manifest = {}
     elif case == "interleaved":
-        suffix = [call, _agent_followup(), output]
+        suffix = [call, agent, output]
     input_items: list[JsonValue] = [{"role": "user", "content": "Check."}, *suffix]
     assert not responses_input_suffix_matches_pending_tool_calls(
         input_items, stored_count=1, pending_tool_calls=manifest, allow_same_owner_agent_messages=True
@@ -5162,6 +5168,18 @@ _POSITIONS: tuple[_Position, ...] = (
         _ITEM_FIELDS["tool_search_output"],
         frozenset({"call_id", "execution", "tools"}),
     ),
+    _Position(
+        "agent message",
+        {
+            "type": "agent_message",
+            "author": "/root/worker",
+            "recipient": "/root",
+            "content": [{"type": "input_text", "text": "done"}],
+        },
+        (),
+        _ITEM_FIELDS["agent_message"],
+        frozenset({"author", "content", "recipient"}),
+    ),
 )
 # Two legal values per field: the first says whether a field the identity omits
 # can change a key, and the pair together says whether a field the identity
@@ -5170,6 +5188,7 @@ _POSITIONS: tuple[_Position, ...] = (
 _LEGAL_VALUES: dict[str, tuple[JsonValue, JsonValue]] = {
     "allowed_domains": (["a.test"], ["b.test"]),
     "arguments": ('{"q":1}', '{"q":2}'),
+    "author": ("/root/one", "/root/two"),
     "blocked_domains": (["a.test"], ["b.test"]),
     "call_id": ("call_one", "call_two"),
     "caller": ({"type": "direct"}, {"type": "direct"}),
@@ -5201,6 +5220,7 @@ _LEGAL_VALUES: dict[str, tuple[JsonValue, JsonValue]] = {
     "patch": ("*** Begin Patch one", "*** Begin Patch two"),
     "path": ("one.py", "two.py"),
     "phase": ("commentary", "final_answer"),
+    "recipient": ("/root", "/root/one"),
     "refusal": ("no", "never"),
     "region": ("Seoul", "Kanto"),
     "role": ("user", "developer"),
@@ -5374,6 +5394,12 @@ _SAMPLE_ITEM_BY_TYPE: dict[str, dict[str, JsonValue]] = {
     "apply_patch_call_output": {"type": "apply_patch_call_output", "call_id": "call_p", "output": "done"},
     "custom_tool_call": {"type": "custom_tool_call", "call_id": "call_c", "name": "shell", "input": "ls"},
     "custom_tool_call_output": {"type": "custom_tool_call_output", "call_id": "call_c", "output": "ok"},
+    "agent_message": {
+        "type": "agent_message",
+        "author": "/root/worker",
+        "recipient": "/root",
+        "content": [{"type": "input_text", "text": "done"}],
+    },
     "function_call": {"type": "function_call", "call_id": "call_f", "name": "lookup", "arguments": "{}"},
     "function_call_output": {"type": "function_call_output", "call_id": "call_f", "output": "ok"},
     "input_file": {"type": "input_file", "file_url": "https://example.test/bare.txt", "filename": "bare.txt"},
@@ -8078,6 +8104,82 @@ def test_durable_rebuild_recognizes_a_restated_effort_change() -> None:
         _user_item("first"),
         {"type": "configuration_update", "reasoning": {"effort": "high"}},
     ]
+    transcript = (_transcript_turn(history, [_assistant_item("answer", item_id="msg_1")]),)
+    answer = _replayed_assistant_item("answer")
+
+    rebuilt = _rebuild(transcript, [*history, answer, _user_item("second")], reasoning={"context": "all_turns"})
+
+    assert rebuilt is not None
+    assert rebuilt["input"] == [*history, answer, _user_item("second")]
+
+
+def _codex_agent_message() -> dict[str, JsonValue]:
+    return {
+        "type": "agent_message",
+        "id": "amsg_01a2b1f0-6f60-7000-8000-000000000004",
+        "author": "/root/worker",
+        "recipient": "/root",
+        "content": [{"type": "input_text", "text": "Check completed."}],
+        "internal_chat_message_metadata_passthrough": {
+            "turn_id": "turn_agent",
+            "create_time": 1798281700.5,
+            "content_item_metadata": [{"provenance": {"type": "tool", "namespace": "collaboration"}}],
+        },
+    }
+
+
+@pytest.mark.parametrize("position", ["history", "new-input"])
+def test_codex_context_accepts_plain_text_agent_messages(position: str) -> None:
+    items, stored_count = _codex_answered_items()
+    if position == "history":
+        items.insert(stored_count, _codex_agent_message())
+        stored_count += 1
+    else:
+        items[-1] = _codex_agent_message()
+    payload: dict[str, JsonValue] = {"input": items, "reasoning": {"context": "all_turns"}}
+    original = deepcopy(payload)
+
+    assert replay_safety_module.account_neutral_fresh_replay_refusal(payload) is None
+    assert payload == original
+    projection = project_responses_input_for_account_neutral_fresh_replay(
+        items, stored_count=stored_count, preserve_developer_message_ids=True, codex_context=True
+    )
+    assert projection is not None
+    assert responses_replay_projection_retains_required_context(projection) is True
+
+
+@pytest.mark.parametrize(
+    ("change", "refusal"),
+    [
+        (
+            {
+                "content": [
+                    {"type": "input_text", "text": "Hi"},
+                    {"type": "encrypted_content", "encrypted_content": "x"},
+                ]
+            },
+            "agent_message_content",
+        ),
+        ({"content": [{"type": "input_image", "image_url": "https://example.test/a.png"}]}, "agent_message_content"),
+        ({"content": []}, "agent_message_content"),
+        ({"author": " "}, "agent_message_content"),
+        ({"recipient": None}, "agent_message_content"),
+        ({"id": "amsg_owner"}, "item_id:agent_message"),
+        ({"owner_reference": "acct_1"}, "fields:agent_message:owner_reference"),
+    ],
+)
+def test_codex_context_keeps_opaque_agent_messages_on_their_account(change: dict[str, JsonValue], refusal: str) -> None:
+    payload: dict[str, JsonValue] = {
+        "input": [_user_item("hello"), {**_codex_agent_message(), **change}],
+        "reasoning": {"context": "all_turns"},
+    }
+
+    assert replay_safety_module.account_neutral_fresh_replay_refusal(payload) == refusal
+
+
+def test_durable_rebuild_recognizes_a_restated_agent_message() -> None:
+    message = _codex_agent_message()
+    history: list[JsonValue] = [_user_item("first"), message]
     transcript = (_transcript_turn(history, [_assistant_item("answer", item_id="msg_1")]),)
     answer = _replayed_assistant_item("answer")
 

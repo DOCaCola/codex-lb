@@ -53,6 +53,7 @@ _ACCOUNT_NEUTRAL_MESSAGE_ROLES = frozenset({"assistant", "developer", "system", 
 _ACCOUNT_NEUTRAL_INPUT_ITEM_TYPES = frozenset(
     {
         "additional_tools",
+        "agent_message",
         "apply_patch_call",
         "apply_patch_call_output",
         "custom_tool_call",
@@ -88,6 +89,7 @@ _ACCOUNT_NEUTRAL_CONTENT_FIELDS = {
 _EMPTY_ANSWER_LABELS: Mapping[str, tuple[JsonValue, ...]] = {"annotations": ([],), "logprobs": (None, [])}
 _CODEX_ITEM_ID_PREFIXES = {
     "additional_tools": "at_",
+    "agent_message": "amsg_",
     "custom_tool_call": "ctc_",
     "custom_tool_call_output": "ctco_",
     "function_call": "fc_",
@@ -98,6 +100,7 @@ _CODEX_ITEM_ID_PREFIXES = {
 }
 _ACCOUNT_NEUTRAL_INPUT_ITEM_FIELDS = {
     "additional_tools": frozenset({"role", "tools", "type"}),
+    "agent_message": frozenset({"author", "content", "id", _INTERNAL_CHAT_MESSAGE_METADATA_FIELD, "recipient", "type"}),
     "apply_patch_call": frozenset(
         {
             "call_id",
@@ -364,9 +367,9 @@ def _project_account_neutral_replay_item(
         return item
     if item_type is not None and not isinstance(item_type, str):
         return item
-    if item_type == "agent_message":
-        # Only same-owner context proofs accept these opaque input items.
-        # Preserve their complete shape for validation; they are not portable.
+    if item_type == "agent_message" and not _agent_message_is_plain_text(item):
+        # Only same-owner context proofs accept an opaque agent message.
+        # Preserve its complete shape for validation; it is not portable.
         return item
     if item_type == "reasoning" or (
         item_type in _ACCOUNT_NEUTRAL_REPLAY_OMITTED_ITEM_TYPES and item.get("status") == "completed"
@@ -707,7 +710,7 @@ def responses_input_suffix_matches_pending_tool_calls(
         # New subagent input may follow the settled response, but cannot stand
         # in for a missing call/output or interrupt a parallel call batch. Only
         # the proof view omits these items; dispatch retains the original body
-        # on its proven owner. Account-neutral checks still reject them.
+        # on its proven owner. Account-neutral checks still reject opaque ones.
         while suffix and _is_same_owner_agent_message(suffix[-1]):
             suffix.pop()
     if (
@@ -1144,6 +1147,24 @@ def responses_untrimmed_suffix_has_same_owner_full_history_context(
     return seen_manifest_calls == expected and settled_manifest_calls == expected
 
 
+def _agent_message_is_plain_text(item: Mapping[str, JsonValue]) -> bool:
+    """Whether Codex passed this text between its agents without encrypting any of it."""
+
+    content = item.get("content")
+    return (
+        _is_nonblank_string(item.get("author"))
+        and _is_nonblank_string(item.get("recipient"))
+        and isinstance(content, list)
+        and bool(content)
+        and all(
+            isinstance(part, dict)
+            and part.get("type") == "input_text"
+            and _input_content_part_is_self_contained(part, allow_output=False)
+            for part in content
+        )
+    )
+
+
 def _is_same_owner_agent_message(item: JsonValue) -> bool:
     """Recognize opaque Codex subagent input without claiming account portability."""
     if not isinstance(item, dict) or item.get("type") != "agent_message":
@@ -1451,6 +1472,8 @@ def _is_fresh_followup_input(item: Mapping[str, JsonValue]) -> bool:
         return False
     if _is_one_of(item_type, _ACCOUNT_NEUTRAL_BARE_INPUT_PART_TYPES):
         return _input_content_part_is_self_contained(item, allow_output=False)
+    if item_type == "agent_message":
+        return _agent_message_is_plain_text(item)
     return (
         item_type in (None, "message")
         and item.get("role") == "user"
@@ -2072,6 +2095,10 @@ def _account_neutral_shape_refusal(input_items: list[JsonValue]) -> str | None:
             if (refusal := _tools_refusal(item.get("tools"), prefix="additional_tools")) is not None:
                 return refusal
             continue
+        if item_type == "agent_message":
+            if not _agent_message_is_plain_text(item):
+                return "agent_message_content"
+            continue
         if item_type not in (None, "message"):
             continue
         if not _message_has_valid_account_neutral_content(item):
@@ -2454,6 +2481,13 @@ def _relocation_comparison_key(item: JsonValue) -> object:
         return ("message", "user", (_relocation_content_part_identity(item),))
     if item_type == "additional_tools":
         return (item_type, item.get("role"), _relocation_declared_tools_identity(item.get("tools")))
+    if item_type == "agent_message":
+        return (
+            item_type,
+            item.get("author"),
+            item.get("recipient"),
+            _relocation_content_identity(item.get("content")),
+        )
     if item_type == "configuration_update":
         return (item_type, _relocation_reasoning_identity(item.get("reasoning")))
     if item_type == "tool_search_call":

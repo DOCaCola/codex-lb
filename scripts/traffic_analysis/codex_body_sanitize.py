@@ -948,6 +948,17 @@ _INPUT_ITEM = _Switch(
                 "tools": _Arr(_TOOL),
             }
         ),
+        # Agent paths carry task names the user or the model chose.
+        "agent_message": _Obj(
+            {
+                "type": _Enum(frozenset({"agent_message"})),
+                "id": _Ident("amsg", strippable=True),
+                "author": _Text(),
+                "recipient": _Text(),
+                "content": _Arr(_TEXT_PART),
+                "internal_chat_message_metadata_passthrough": _INTERNAL_CHAT_METADATA,
+            }
+        ),
         "function_call": _tool_call("function_call", {"name": _KnownLabel(CODEX_TOOL_NAMES), "arguments": _Text()}),
         "function_call_output": _tool_call("function_call_output", {"output": _OUTPUT}),
         "custom_tool_call": _tool_call("custom_tool_call", {"name": _KnownLabel(CODEX_TOOL_NAMES), "input": _Text()}),

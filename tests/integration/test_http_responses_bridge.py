@@ -11965,7 +11965,14 @@ async def test_http_bridge_rate_limited_owner_preserves_reset_and_recovers_full_
             *encrypted_tool_items,
             *history[1:],
         ]
-        history = [*first_input, *tool_items, *history[1:]]
+        agent_message = {
+            "type": "agent_message",
+            "author": "/root/worker",
+            "recipient": "/root",
+            "content": [{"type": "input_text", "text": "worker result"}],
+        }
+        resend_body["input"].append({**agent_message, "id": "amsg_01a2b1f0-6f60-7000-8000-000000000004"})
+        history = [*first_input, *tool_items, *history[1:], agent_message]
         if client_anchor:
             resend_body["previous_response_id"] = "resp_reset_owner_1"
 
@@ -12000,7 +12007,7 @@ async def test_http_bridge_rate_limited_owner_preserves_reset_and_recovers_full_
                     "type": "agent_message",
                     "author": "worker",
                     "recipient": "parent",
-                    "content": [{"type": "input_text", "text": "result"}],
+                    "content": [{"type": "encrypted_content", "encrypted_content": "opaque-result"}],
                 },
             ],
         }

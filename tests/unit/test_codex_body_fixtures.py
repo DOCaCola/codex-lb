@@ -561,6 +561,27 @@ def test_the_item_and_content_key_allowlists_cover_what_production_validates() -
     assert codex_body_sanitize.ITEM_FIELDS["message"] >= _PRODUCTION_MESSAGE_FIELDS
 
 
+def test_sanitizing_an_agent_message_redacts_its_text_and_agent_paths() -> None:
+    body: dict[str, JsonValue] = {
+        "model": "gpt-5.6",
+        "input": [
+            {
+                "type": "agent_message",
+                "author": "/root/acme_ledger_audit",
+                "recipient": "/root/acme_ledger",
+                "content": [{"type": "input_text", "text": "acme ledger is done"}],
+            }
+        ],
+    }
+
+    sanitized, _ = codex_body_sanitize.sanitize_body(body)
+
+    item = cast(dict[str, JsonValue], cast(list[JsonValue], sanitized["input"])[0])
+    assert set(item) == {"type", "author", "recipient", "content"}
+    assert item["type"] == "agent_message"
+    assert "acme" not in json.dumps(sanitized)
+
+
 def test_sanitizing_tool_search_results_preserves_boolean_defer_loading() -> None:
     body: dict[str, JsonValue] = {
         "model": "gpt-5.6",

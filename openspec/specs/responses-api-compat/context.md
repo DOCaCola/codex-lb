@@ -269,10 +269,13 @@ The same-owner context proof recognizes a well-formed agent message after
 retained assistant output or an exactly settled durable tool-call manifest.
 For example, `[stored user input, custom call, matching output, agent message]`
 can start on a replacement socket using the original input and encrypted
-content. A missing output cannot be filled in by the agent message. The proof
-does not make the payload portable: unavailable-owner fallback and retirement
-cannot move that original body to another account. Account-neutral recovery
-retains its separate eligibility and projection rules.
+content. A missing output cannot be filled in by the agent message.
+
+Codex writes agent messages locally. When every part is plain text, the message
+holds nothing an account owns, so account-neutral recovery treats it like a user
+message and the conversation can continue on another account. One encrypted part
+makes the message opaque: unavailable-owner fallback and retirement cannot move
+that body.
 
 ## Previous-response replay owner fencing
 
