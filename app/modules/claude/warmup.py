@@ -17,7 +17,11 @@ from app.modules.claude.repository import ClaudeRepository
 from app.modules.claude.schemas import ClaudeAccountResponse
 from app.modules.claude.service import ClaudeService
 from app.modules.claude.transport import forward_native
-from app.modules.limit_warmup.service import LIMIT_WARMUP_REQUEST_KIND, LIMIT_WARMUP_SOURCE
+from app.modules.limit_warmup.service import (
+    LIMIT_WARMUP_REQUEST_KIND,
+    LIMIT_WARMUP_SOURCE,
+    _select_warmup_prompt,
+)
 from app.modules.model_sources.forwarding import ModelSourceForwardingError, SourceTimings, SourceUsage
 from app.modules.proxy.source_dispatch import (
     error_code_from_payload,
@@ -63,7 +67,7 @@ async def start_five_hour_window(service: ClaudeService, source_id: str) -> Clau
         body: dict[str, JsonValue] = {
             "model": model,
             "max_tokens": _MAX_OUTPUT_TOKENS,
-            "messages": [{"role": "user", "content": settings.limit_warmup_prompt}],
+            "messages": [{"role": "user", "content": _select_warmup_prompt(settings.limit_warmup_prompt)}],
         }
         prepared = await ClaudeDispatchPreparer(ClaudeRepository(session)).prepare(
             body,

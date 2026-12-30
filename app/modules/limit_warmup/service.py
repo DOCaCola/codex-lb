@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import time
 import uuid
 from collections.abc import Mapping
@@ -38,6 +39,8 @@ logger = logging.getLogger(__name__)
 LIMIT_WARMUP_SOURCE = "limit_warmup"
 LIMIT_WARMUP_REQUEST_KIND = "warmup"
 _DEFAULT_WARMUP_INSTRUCTIONS = "Reply with OK only."
+_DEFAULT_WARMUP_PROMPT = "Say OK."
+_WARMUP_PROMPT_CHOICES_PREFIX = "choices:"
 _TERMINAL_ERROR_EVENTS = {"response.failed", "response.incomplete", "error"}
 _QUOTA_ERROR_CODES = {"insufficient_quota", "quota_exceeded", "rate_limit_exceeded", *UPSTREAM_USAGE_LIMIT_CODES}
 _MAX_CONCURRENT_WARMUP_SENDS = 4
@@ -609,7 +612,7 @@ class LimitWarmupService:
                         attempt,
                         account=account,
                         model=model,
-                        prompt=settings.limit_warmup_prompt,
+                        prompt=_select_warmup_prompt(settings.limit_warmup_prompt),
                         sender=sender,
                         semaphore=send_semaphore,
                     ),
@@ -697,7 +700,7 @@ class LimitWarmupService:
             attempt,
             account=account,
             model=model,
-            prompt=settings.limit_warmup_prompt,
+            prompt=_select_warmup_prompt(settings.limit_warmup_prompt),
             sender=self._sender,
             semaphore=asyncio.Semaphore(1),
         )
@@ -1290,6 +1293,24 @@ def _event_error(*errors: OpenAIError | None) -> OpenAIError:
 
 def _elapsed_ms(started: float) -> int:
     return max(0, int((time.monotonic() - started) * 1000))
+
+
+def _select_warmup_prompt(configured: str) -> str:
+    if not configured.startswith(_WARMUP_PROMPT_CHOICES_PREFIX):
+        # Prompt values stored before choice lists existed remain a single verbatim prompt,
+        # even when they contain pipes, line breaks, or leading whitespace.
+        return configured
+    choices = [
+        prompt.strip()
+        for line in configured[len(_WARMUP_PROMPT_CHOICES_PREFIX) :].splitlines()
+        for prompt in line.split("|")
+    ]
+    choices = [prompt for prompt in choices if prompt]
+    if not choices:
+        return _DEFAULT_WARMUP_PROMPT
+    if len(choices) == 1:
+        return choices[0]
+    return random.choice(choices)
 
 
 def _truncate(value: str | None, limit: int = 1000) -> str | None:

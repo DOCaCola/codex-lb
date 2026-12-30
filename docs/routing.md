@@ -78,6 +78,8 @@ Limit warm-up sends **one small real request** (using the configured warm-up mod
 
 To start a 5h window yourself, open a Codex or Claude account on **Providers** and choose **Start 5h window**. The button only appears while that countdown is not running, and it works with automatic warm-up off. It sends the configured prompt; Claude accounts use their cheapest enabled model because the configured model is a Codex one.
 
+The prompt field also accepts a random choice list prefixed with `choices:` (for example `choices:Say OK.|Reply OK.|Respond OK.`). Dashboard users separate choices with `|`; the settings API also accepts newline-separated choices. When multiple choices are configured, each warm-up attempt picks one at random; surrounding whitespace and empty choices are ignored, a single choice is used after trimming, and an empty `choices:` list falls back to `Say OK.`. Values that do not begin with the `choices:` prefix (including values with leading whitespace before it) are sent verbatim as one prompt, preserving existing configurations that contain pipes or line breaks. The dashboard preserves leading whitespace when saving warm-up settings, but its single-line prompt field cannot represent line breaks; edit newline-separated choices through the settings API. Warm-up requests carry no codex-lb-specific upstream headers and use the same canonical Codex client fingerprint as other upstream requests; local request logs still classify them as `source = limit_warmup` and `request_kind = warmup`.
+
 ## Reserve quota on individual accounts
 
 On **Providers**, open a Codex account and its **Settings** tab. **Keep quota for

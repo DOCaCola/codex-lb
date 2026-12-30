@@ -87,7 +87,7 @@ async def test_codex_warmup_uses_the_automatic_settings_without_the_automatic_sw
             **settings,
             "limitWarmupEnabled": False,
             "limitWarmupModel": "gpt-5.1-codex-mini",
-            "limitWarmupPrompt": "Wake up.",
+            "limitWarmupPrompt": "choices: Wake up. ",
         },
     )
     assert updated.status_code == 200, updated.text
@@ -99,6 +99,7 @@ async def test_codex_warmup_uses_the_automatic_settings_without_the_automatic_sw
     assert response.json() == {"status": "started", "accountId": account_id}
     assert [payload.model for payload in sent] == ["gpt-5.1-codex-mini"]
     assert "Wake up." in sent[0].model_dump_json()
+    assert "choices:" not in sent[0].model_dump_json()
     async with SessionLocal() as session:
         attempt = (await session.scalars(select(AccountLimitWarmup))).one()
         log = (await session.scalars(select(RequestLog))).one()
@@ -200,6 +201,9 @@ async def _claude_account(async_client, monkeypatch, source_id: str, resets_at: 
 
 async def test_claude_warmup_targets_one_account_with_its_cheapest_model(async_client, pool, monkeypatch):
     sent = _install_claude_upstream(monkeypatch)
+    settings = (await async_client.get("/api/settings")).json()
+    updated = await async_client.put("/api/settings", json={**settings, "limitWarmupPrompt": "choices: Wake up. "})
+    assert updated.status_code == 200, updated.text
     assert (await _claude_account(async_client, monkeypatch, pool[1], None))["fiveHourWindowIdle"] is True
 
     response = await async_client.post(f"/api/claude-accounts/{pool[1]}/warmup")
@@ -208,7 +212,8 @@ async def test_claude_warmup_targets_one_account_with_its_cheapest_model(async_c
     assert response.json()["id"] == pool[1]
     assert response.json()["fiveHourWindowIdle"] is False
     assert [body["model"] for body in sent] == ["claude-sonnet-5"]
-    assert "Say OK." in str(sent[0]["messages"])
+    assert "Wake up." in str(sent[0]["messages"])
+    assert "choices:" not in str(sent[0]["messages"])
     async with SessionLocal() as session:
         log = (await session.scalars(select(RequestLog))).one()
     assert (log.model_source_id, log.request_kind, log.source, log.status, log.input_tokens) == (

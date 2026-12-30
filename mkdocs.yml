@@ -70,6 +70,7 @@ nav:
   - API Keys: api-keys.md
   - Routing: routing.md
   - Compaction Routing: compaction-routing.md
+  - Upstream Proxies: upstream-proxies.md
   - Database: database.md
   - Deployment:
       - Docker: deployment/docker.md

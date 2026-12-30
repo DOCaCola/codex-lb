@@ -381,6 +381,13 @@ class Settings(BaseSettings):
     # The negotiated upload limit applies to the complete serialized request.
     # Larger portable requests use HTTP before dispatch.
     http_responses_session_bridge_inline_images_enabled: bool = True
+    # T4 kill switch for the gated transcript-core capture writer (the
+    # follow-up to the add-http-bridge-transcript-core schema release). When
+    # enabled, a completed HTTP bridge operation persists its canonical
+    # terminal output items into the transcript-core columns. Opt-in because
+    # transcripts contain sensitive prompt/output content; the default keeps
+    # the schema-only release's request path untouched.
+    http_responses_session_bridge_complete_transcript_capture_enabled: bool = False
     # T3 → dashboard (deprecated env alias, remove next minor)
     http_responses_session_bridge_request_budget_seconds: float = Field(default=7200.0, gt=0)
     # T3 → dashboard (deprecated env alias, remove next minor): the same-name

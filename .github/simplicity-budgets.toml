@@ -72,7 +72,11 @@ max_items = 6
 # it off, see openspec/specs/responses-api-compat).
 # account_bundle_max_bytes (bounds upload/decrypt memory amplification while
 # still permitting large portable account bundles) fills the last free slot.
-max = 96
+# 96 -> 97 http_responses_session_bridge_complete_transcript_capture_enabled
+# (T4 kill switch for the gated transcript-core capture writer. Transcripts
+# retain sensitive prompt/output content, so persisting them cannot be a
+# default; see the wire-http-bridge-transcript-capture openspec change).
+max = 97
 
 [root_files]
 # Complete allowlist of tracked repository-root entries (files and

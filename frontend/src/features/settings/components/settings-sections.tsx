@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
 import { AlertMessage } from "@/components/alert-message";
@@ -171,6 +172,7 @@ export function ModelsSettingsSection() {
 
 export function UpstreamSettingsSection() {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const { settings, controlsDisabled, onSave } = useSettingsSection();
   const canWrite = useAuthStore((state) => state.canWrite);
   const canWriteSecurity = usePermission("security:write");
@@ -210,6 +212,9 @@ export function UpstreamSettingsSection() {
           onTestEndpoint={(endpointId) => testEndpointMutation.mutateAsync(endpointId)}
           onCreatePool={(payload) => createPoolMutation.mutateAsync(payload)}
           onAddPoolMember={(poolId, payload) => addPoolMemberMutation.mutateAsync({ poolId, payload })}
+          onNordVpnImported={() => {
+            void queryClient.invalidateQueries({ queryKey: ["settings", "upstream-proxy"] });
+          }}
         />
       ) : null}
       <ResilienceSettings settings={settings} busy={busy} onSave={onSave} />
