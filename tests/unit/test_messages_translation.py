@@ -124,6 +124,55 @@ def _forged_signature() -> str:
     return "clb1:" + base64.urlsafe_b64encode(json.dumps(body).encode()).decode()
 
 
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        ({"content": "exit code 1", "is_error": True}, "[tool error] exit code 1"),
+        ({"is_error": True}, "[tool error]"),
+        ({"content": "", "is_error": True}, "[tool error]"),
+        ({"content": [], "is_error": True}, "[tool error]"),
+        (
+            {"content": [{"type": "text", "text": "denied"}], "is_error": True},
+            [{"type": "input_text", "text": "[tool error]\n"}, {"type": "input_text", "text": "denied"}],
+        ),
+        ({"content": "done", "is_error": False}, "done"),
+        ({"content": "done"}, "done"),
+    ],
+)
+def test_failed_tool_results_are_marked(result, expected):
+    payload = _translate(
+        {
+            "messages": [
+                {"role": "user", "content": "Run it"},
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}}]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", **result}]},
+            ]
+        }
+    ).payload
+    assert payload["input"][-1] == {"type": "function_call_output", "call_id": "toolu_1", "output": expected}
+
+
+@pytest.mark.parametrize(
+    ("domains", "expected"),
+    [
+        ({"blocked_domains": ["spam.test"]}, {"filters": {"blocked_domains": ["spam.test"]}}),
+        (
+            {"allowed_domains": ["example.test"], "blocked_domains": []},
+            {"filters": {"allowed_domains": ["example.test"]}},
+        ),
+        ({"allowed_domains": [], "blocked_domains": []}, {}),
+    ],
+)
+def test_web_search_domain_filters(domains, expected):
+    payload = _translate(
+        {
+            "messages": [{"role": "user", "content": "Hi"}],
+            "tools": [{"type": "web_search_20250305", "name": "web_search", **domains}],
+        }
+    ).payload
+    assert payload["tools"] == [{"type": "web_search", **expected}]
+
+
 def test_system_tools_and_history_translation():
     translated = _translate(
         {

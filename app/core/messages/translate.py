@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 _NAME_LIMIT = 64
 _BILLING_ATTRIBUTION_PREFIX = "x-anthropic-billing-header:"
+_TOOL_ERROR_MARKER = "[tool error]"
 _WEB_SEARCH_TOOL_TYPES = frozenset({"web_search_20250305", "web_search_20260209"})
 _FUNCTION_TOOL_TYPES = frozenset({"custom"})
 _TOOL_CHANGE_TYPES = frozenset({"tool_addition", "tool_removal"})
@@ -286,9 +287,13 @@ def _translate_tools(tools: list[JsonValue], model: str) -> tuple[list[JsonValue
             assert isinstance(name, str)
             web_search_names.add(name)
             web_search: dict[str, JsonValue] = {"type": "web_search"}
-            allowed_domains = tool.get("allowed_domains")
-            if isinstance(allowed_domains, list):
-                web_search["filters"] = {"allowed_domains": allowed_domains}
+            filters: dict[str, JsonValue] = {
+                key: domains
+                for key in ("allowed_domains", "blocked_domains")
+                if isinstance(domains := tool.get(key), list) and domains
+            }
+            if filters:
+                web_search["filters"] = filters
             user_location = tool.get("user_location")
             if isinstance(user_location, dict):
                 web_search["user_location"] = user_location
@@ -609,6 +614,8 @@ class _MessagesInput:
             output = _tool_result_parts(content)
         else:
             raise MessagesRequestError("tool_result content must be text or an array of content blocks")
+        if block.get("is_error") is True:
+            output = _failed_tool_output(output)
         return {"type": "function_call_output", "call_id": tool_alias(call_id), "output": output}
 
     def _flush_parts(self) -> None:
@@ -624,6 +631,18 @@ class _MessagesInput:
         if self._deferred_developer and not self._pending_tool_calls:
             self._items.extend(self._deferred_developer)
             self._deferred_developer = []
+
+
+def _failed_tool_output(output: str | list[JsonValue]) -> JsonValue:
+    """Mark a failed tool's output in its text, because Responses tool outputs have no error flag.
+
+    The marker part carries its own line break, because some adapters join text parts unseparated.
+    """
+    if not output:
+        return _TOOL_ERROR_MARKER
+    if isinstance(output, str):
+        return f"{_TOOL_ERROR_MARKER} {output}"
+    return [{"type": "input_text", "text": f"{_TOOL_ERROR_MARKER}\n"}, *output]
 
 
 def _tool_result_parts(content: list[JsonValue]) -> list[JsonValue]:

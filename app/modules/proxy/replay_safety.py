@@ -45,7 +45,7 @@ _ACCOUNT_NEUTRAL_TOOL_DECLARATION_FIELDS = {
 }
 _ACCOUNT_NEUTRAL_TOOL_CHOICE_STRINGS = frozenset({"auto", "none", "required"})
 _ACCOUNT_NEUTRAL_WEB_SEARCH_CONTEXT_SIZES = frozenset({"high", "low", "medium"})
-_ACCOUNT_NEUTRAL_WEB_SEARCH_FILTER_FIELDS = frozenset({"allowed_domains"})
+_ACCOUNT_NEUTRAL_WEB_SEARCH_FILTER_FIELDS = frozenset({"allowed_domains", "blocked_domains"})
 _ACCOUNT_NEUTRAL_WEB_SEARCH_LOCATION_FIELDS = frozenset({"city", "country", "region", "timezone", "type"})
 _ACCOUNT_NEUTRAL_TOOL_SEARCH_LOADABLE_TOOL_TYPES = frozenset({"custom", "function"})
 _ACCOUNT_NEUTRAL_TOOL_SEARCH_NAMESPACE_FIELDS = frozenset({"description", "name", "tools", "type"})
@@ -1804,9 +1804,9 @@ def _web_search_tool_options_are_account_neutral(
     if filters is not None:
         if not isinstance(filters, dict) or not set(filters) <= _ACCOUNT_NEUTRAL_WEB_SEARCH_FILTER_FIELDS:
             return False
-        allowed_domains = filters.get("allowed_domains")
-        if allowed_domains is not None and not (
-            isinstance(allowed_domains, list) and all(_is_nonblank_string(domain) for domain in allowed_domains)
+        if not all(
+            domains is None or (isinstance(domains, list) and all(_is_nonblank_string(domain) for domain in domains))
+            for domains in filters.values()
         ):
             return False
 

@@ -283,6 +283,10 @@ def test_agent_followup_cannot_replace_missing_tool_context(case: str) -> None:
                 }
             ],
         },
+        {
+            "input": [],
+            "tools": [{"type": "web_search", "filters": {"blocked_domains": ["spam.test"]}}],
+        },
     ],
 )
 def test_account_neutral_fresh_replay_accepts_self_contained_payloads(
@@ -3795,6 +3799,10 @@ def test_full_resend_tool_loop_manifest_rejects_call_id_reused_from_unsupported_
         },
         {
             "input": [],
+            "tools": [{"type": "web_search", "filters": {"blocked_domains": "spam.test"}}],
+        },
+        {
+            "input": [],
             "tools": [{"type": "web_search", "search_context_size": "unbounded"}],
         },
         {
@@ -5162,6 +5170,7 @@ _POSITIONS: tuple[_Position, ...] = (
 _LEGAL_VALUES: dict[str, tuple[JsonValue, JsonValue]] = {
     "allowed_domains": (["a.test"], ["b.test"]),
     "arguments": ('{"q":1}', '{"q":2}'),
+    "blocked_domains": (["a.test"], ["b.test"]),
     "call_id": ("call_one", "call_two"),
     "caller": ({"type": "direct"}, {"type": "direct"}),
     "city": ("Seoul", "Tokyo"),
