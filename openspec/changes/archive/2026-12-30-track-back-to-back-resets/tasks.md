@@ -12,4 +12,4 @@
 ## 3. Verification
 
 - [x] 3.1 Tests for each case, full test suite, ruff, ty and OpenSpec validation
-- [ ] 3.2 Archive after deployment
+- [x] 3.2 Archive after deployment

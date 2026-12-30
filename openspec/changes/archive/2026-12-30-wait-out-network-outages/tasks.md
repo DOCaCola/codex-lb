@@ -14,4 +14,4 @@
 
 - [x] 3.1 Connector, recovery, WebSocket and model source tests
 - [x] 3.2 Full test suite, ruff, ty and OpenSpec validation
-- [ ] 3.3 Archive after deployment
+- [x] 3.3 Archive after deployment

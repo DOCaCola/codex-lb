@@ -139,7 +139,7 @@ The service MUST classify local DNS resolver and host-route failures separately 
 
 ### Requirement: Process-wide network failures are account neutral
 
-The proxy MUST NOT record a transient, permanent, quota, rate-limit, or circuit-breaker health failure against an account when an attempt fails because the local process cannot resolve or route to the upstream host. Routed proxy transport failures MUST retain a credential-safe machine-readable classification after the original exception message is sanitized. A permanent missing proxy hostname MUST remain an endpoint-scoped proxy failure rather than entering process-wide recovery.
+The proxy MUST NOT record a transient, permanent, quota, rate-limit, or circuit-breaker health failure against an account when an attempt fails because the local process cannot resolve or route to the upstream host. This includes an attempt made by the native connector: when a direct connection fails in name resolution, for lack of a route, or by reaching the connect timeout, the connector MUST report that stage as a typed field, and the proxy MUST classify the attempt from that field and never from message text. Connection failures through a configured upstream proxy, refused connections and TLS failures MUST NOT be reported as a network outage. Routed proxy transport failures MUST retain a credential-safe machine-readable classification after the original exception message is sanitized. A permanent missing proxy hostname MUST remain an endpoint-scoped proxy failure rather than entering process-wide recovery.
 
 #### Scenario: Wi-Fi transition does not poison account health
 
@@ -159,6 +159,13 @@ The proxy MUST NOT record a transient, permanent, quota, rate-limit, or circuit-
 - **WHEN** resolving a configured upstream proxy hostname fails with a permanent name-not-found result
 - **THEN** the failure remains `upstream_unavailable`
 - **AND** the proxy does not classify the host process as disconnected
+
+#### Scenario: Native connector reports the failed network stage
+
+- **WHEN** a direct HTTP or WebSocket connection by the native connector fails in name resolution, for lack of a route, or by reaching the connect timeout
+- **THEN** the failure carries the process-network classification
+- **AND** no account is penalized, excluded or replaced
+- **AND** the WebSocket transport is not marked as failed
 
 ### Requirement: Outbound HTTP and WebSocket sessions transparently tunnel through a SOCKS proxy
 

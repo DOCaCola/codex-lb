@@ -3028,7 +3028,7 @@ When an HTTP bridge request is still pending before upstream `response.completed
 
 ### Requirement: Pre-dispatch Responses requests recover from local network transitions
 
-When a Responses request encounters a classified local DNS or host-route failure and the transport proves that request dispatch did not occur, the proxy MUST retry on the same account with bounded backoff until the attempt succeeds or the existing request budget expires. A classified token-refresh network failure MUST receive the same bounded same-account recovery only when typed transport provenance proves the refresh POST was not dispatched. Recovery MUST NOT move account-owned continuation or file state to another account. Recovery client rotation, client construction, cleanup, and sleep MUST remain inside the original monotonic deadline, and existing keepalive behavior MUST remain active while an HTTP/SSE client waits. Post-connect send or receive failures, response/body-read failures, and serialized terminal response events with uncertain upstream delivery MUST retain the account-neutral network classification but MUST NOT be transparently replayed.
+When a Responses request encounters a classified local DNS, host-route or direct connect-timeout failure and the transport proves that request dispatch did not occur, the proxy MUST retry on the same account with bounded backoff until the attempt succeeds, the existing request budget expires, or the outage has lasted 10 minutes for that request. When the 10 minutes run out first, the proxy MUST report the network failure to the client with a retry time of 30 seconds and MUST NOT wait for the same outage again. A classified token-refresh network failure MUST receive the same bounded same-account recovery only when typed transport provenance proves the refresh POST was not dispatched. Recovery MUST NOT move account-owned continuation or file state to another account. Recovery client rotation, client construction, cleanup, and sleep MUST remain inside the original monotonic deadline, and existing keepalive behavior MUST remain active while an HTTP/SSE client waits. A WebSocket client MUST receive keepalives while its upstream connection is still being opened, and a client that left during that time MUST NOT have its request sent. Post-connect send or receive failures, response/body-read failures, and serialized terminal response events with uncertain upstream delivery MUST retain the account-neutral network classification but MUST NOT be transparently replayed.
 
 #### Scenario: HTTP stream survives a temporary DNS outage
 
@@ -3047,6 +3047,7 @@ When a Responses request encounters a classified local DNS or host-route failure
 #### Scenario: Recovery remains bounded
 
 - **WHEN** the local network does not recover before the configured request budget expires
+- **AND** that budget is shorter than the 10-minute outage limit
 - **THEN** the proxy terminates the request with `error.code = "upstream_request_timeout"` and message `"Proxy request budget exhausted"`
 - **AND** does not extend the deadline or replay downstream-visible output
 
@@ -3084,6 +3085,24 @@ When a Responses request encounters a classified local DNS or host-route failure
 - **AND** the proxy cannot prove that `response.create` was not delivered
 - **THEN** the pending request fails with the account-neutral process-network code
 - **AND** the proxy does not transparently replay the request
+
+#### Scenario: Outage outlasts the wait
+
+- **WHEN** the local network stays unavailable for 10 minutes while a never-sent request waits
+- **THEN** the request fails with the account-neutral process-network code and a retry time of 30 seconds
+- **AND** no other account is tried
+- **AND** a WebSocket client receives the retry time in the error event's `headers`
+
+#### Scenario: WebSocket client waits through an outage
+
+- **WHEN** the upstream WebSocket for a client's request cannot be opened because the network is unavailable
+- **THEN** the client receives keepalives at the configured interval until the connection opens or the wait ends
+
+#### Scenario: WebSocket client leaves during an outage
+
+- **WHEN** a keepalive cannot be delivered while the upstream connection is still being opened
+- **THEN** the proxy stops connecting and settles the request as a client disconnect
+- **AND** the request is not sent upstream
 
 ### Requirement: File-pinned compact refresh/connect failures fail closed
 
