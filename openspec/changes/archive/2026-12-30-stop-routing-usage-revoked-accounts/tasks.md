@@ -7,4 +7,4 @@
 ## 2. Verification
 
 - [x] 2.1 Usage updater tests, full backend suite, ruff, ty and strict OpenSpec validation
-- [ ] 2.2 Archive after deployment
+- [x] 2.2 Archive after deployment

@@ -1126,15 +1126,15 @@ pending requests, except when the close carries a classified process-wide
 network failure or upstream WebSocket liveness timeout, is a received
 server-lifecycle close frame (`close_code` 1000, 1001 or 1012, before or after
 response events), carries the classified per-socket
-`upstream_keepalive_timeout` transport error, or is a terminal HTTP bridge
-close/error for which the adapter positively reports that no upstream-authored
+`upstream_keepalive_timeout` transport error, or is a terminal HTTP bridge or
+direct Responses WebSocket close/error for which the adapter positively reports that no upstream-authored
 close frame was observed (`close_code` is absent, the adapter-synthesized RFC
 6455 code `1006`, or an adapter-synthesized normal closure code on EOF).
 Server-lifecycle closes,
 keepalive timeouts, process-wide network failures, and liveness timeouts MUST
 remain account-neutral and use their classified error and bounded retry or
-retry-circuit handling. A frame-less terminal HTTP bridge ending MUST remain
-account-neutral regardless of response-event count or buffered model-output
+retry-circuit handling. A frame-less terminal HTTP bridge or direct Responses WebSocket
+ending MUST remain account-neutral regardless of response-event count or buffered model-output
 progress. Unless the zero-event transport recovery succeeds, it MUST still fail
 the interrupted request as `stream_incomplete`. For an error-kind
 message, the proxy MUST require positive adapter provenance that the transport
@@ -1166,7 +1166,7 @@ replay succeeds.
 - **WHEN** the websocket closes before a terminal response event is observed
 - **AND** the close does not carry a classified process-wide network failure or upstream WebSocket liveness timeout
 - **AND** the close is not a received server-lifecycle close frame
-- **AND** the close is not a frame-less terminal HTTP bridge ending
+- **AND** the ending is not a frame-less terminal HTTP bridge or direct WebSocket ending
 - **THEN** the pending request fails with `stream_incomplete`
 - **AND** the account receives a transient upstream failure signal for routing
 
@@ -1179,6 +1179,14 @@ replay succeeds.
 - **AND** the upstream request is not transparently redispatched
 - **AND** the account receives no error-health write or eventless account signal
 
+#### Scenario: frame-less direct WebSocket drop after output remains account-neutral
+
+- **GIVEN** a direct `/v1/responses` or `/backend-api/codex/responses` WebSocket request has received output
+- **WHEN** its adapter reports a transport ending with no upstream-authored close frame
+- **THEN** the request fails once with `stream_incomplete`
+- **AND** the upstream request is not transparently redispatched
+- **AND** the account receives no error-health write
+
 #### Scenario: sequenced direct websocket closes before completion
 - **GIVEN** a direct Responses WebSocket request has successfully emitted a finite integer `sequence_number`
 - **AND** the request does not satisfy the verified no-generation prewarm recovery contract
@@ -1187,7 +1195,7 @@ replay succeeds.
 - **THEN** the request is recorded as failed with `stream_incomplete`
 - **AND** no synthetic terminal frame is emitted under the active response id
 - **AND** the downstream WebSocket closes with code 1011
-- **AND** the account receives a transient upstream failure signal for routing unless the close is a received server-lifecycle close frame
+- **AND** the account receives a transient upstream failure signal for routing unless the close is a received server-lifecycle close frame or the ending is frame-less
 
 #### Scenario: server-lifecycle close remains account neutral
 - **GIVEN** a streamed response request is pending on an upstream websocket, on the direct Responses WebSocket or the HTTP bridge
@@ -4295,7 +4303,7 @@ The service MUST track tool-call items completed by a streamed response that may
 #### Scenario: injected bridge outputs stay subject to the request size guard
 - **GIVEN** an HTTP bridge follow-up whose serialized `response.create` is close to the upstream byte limit
 - **WHEN** synthetic interrupted outputs are injected
-- **THEN** the service prepares the upstream request from the injected payload so the `response.create` slim/size guard runs against the bytes actually sent upstream
+- **THEN** the service prepares the upstream request from the injected payload so the `response.create` size guard runs against the bytes actually sent upstream
 - **AND** an injected frame above the WebSocket limit uses upstream HTTP, subject to the Responses HTTP body budget
 
 #### Scenario: stored input context reflects the injected upstream input
@@ -8213,12 +8221,27 @@ The account-neutral fresh-replay validator SHALL recognize `reasoning.context=al
 - **WHEN** the replay validator encounters labels on history items
 - **THEN** It SHALL accept canonical UUID labels with `msg_`, `at_`, `fc_`, `fco_`, `ctc_` and `ctco_` prefixes on the corresponding message, additional-tools, function and custom-tool items.
 - **AND** It SHALL also recognize exactly 50 lowercase hexadecimal characters after `msg_` on assistant messages and after `fc_` or `ctc_` on tool calls.
+- **AND** An item carrying a label that Codex did not write SHALL be judged with all its labels by the ordinary replay checks.
 - **AND** Classification MAY omit these labels and validated transcript metadata from a temporary projection, but MUST NOT rewrite the dispatched body.
 
 #### Scenario: Validating replay metadata
 - **WHEN** the client supplies transcript or client metadata
-- **THEN** Transcript metadata SHALL contain only an optional nonblank `turn_id`, an optional finite nonnegative numeric `create_time`, and an optional nonempty list of nonblank `content_item_kinds`.
-- **AND** The newly accepted client metadata keys SHALL be limited to nonblank string values for `session_id`, `thread_id`, `turn_id`, and `root_turn_id`, in addition to existing permitted keys.
+- **THEN** Transcript metadata SHALL contain only an optional nonblank `turn_id`, an optional finite nonnegative numeric `create_time`, an optional nonempty list of nonblank `content_item_kinds`, and an optional nonempty `content_item_metadata` list.
+- **AND** Each `content_item_metadata` entry SHALL contain only a nonempty `provenance` object whose values are nonblank strings or booleans without account-scoped state.
+- **AND** The newly accepted client metadata keys SHALL be limited to nonblank string values for `session_id`, `thread_id`, `turn_id`, `parent_turn_id`, and `root_turn_id`, in addition to existing permitted keys.
+
+#### Scenario: Reading a Codex history
+
+- **WHEN** a context request contains a `configuration_update` item with only account-neutral `reasoning` settings, or assistant text with empty `annotations` or `logprobs`
+- **THEN** classification SHALL ignore that item or those labels, and the dispatched body SHALL keep them
+- **AND** developer messages SHALL NOT prevent proof of prior output while no tool call is waiting for its result
+- **AND** non-empty annotations or log probabilities, unknown configuration fields, and developer messages inside an open tool batch MUST continue to prevent cross-account replay
+
+#### Scenario: A tool returned an empty text part
+
+- **WHEN** a tool output list contains a text part whose text is empty
+- **THEN** that part SHALL NOT prevent cross-account replay
+- **AND** an empty text part in a message MUST continue to prevent it
 
 #### Scenario: Checking a namespace declaration
 - **WHEN** the client declares a tool namespace
@@ -10012,75 +10035,6 @@ evidence.
 - **GIVEN** a bridged Responses request holds an unsettled API-key usage reservation
 - **WHEN** bridge session creation fails with a transient `upstream_unavailable` error
 - **THEN** the failure propagates and reservation settlement proceeds through its existing owner
-
-### Requirement: Namespaced agent-control tool-call outputs survive historical slimming
-
-Every live upstream path MUST preserve a historical `function_call_output` or
-`custom_tool_call_output`
-unchanged before forwarding an oversized Responses `response.create` when
-its non-empty `call_id` matches a historical `function_call` or
-`custom_tool_call` whose namespace is exactly `collaboration` or
-`multi_agent_v1`. The service MUST determine this from the historical prefix of
-the original request input before outbound payload normalization removes replay
-namespaces, and use namespace and call ID rather than the tool name alone. A
-recent namespaced call MUST NOT protect a historical output that reuses its
-call ID. When historical calls of the same protocol reuse one call ID, the
-service MUST pair each output with its nearest preceding unmatched call of
-the same protocol and call ID, preserving the output only when that paired
-call is namespaced; a historical output with no such preceding call MUST
-remain eligible for the normal omission policy. Historical outputs
-without such a matching call, including an unnamespaced user tool named
-`wait_agent` or `send_input`, MUST remain eligible for the normal omission
-policy.
-
-#### Scenario: Agent wait output is retained while unrelated outputs are slimmed
-- **WHEN** a historical `multi_agent_v1` `function_call` for `wait_agent` has
-  a large matching `function_call_output` and the request also has a large
-  shell output before the latest user turn
-- **THEN** both the bridge/service and direct WebSocket paths preserve the
-  agent wait output unchanged
-- **AND** both paths replace the shell output with the historical tool-output
-  omission notice
-
-#### Scenario: A bare-name user tool is not exempt
-- **WHEN** a historical unnamespaced `function_call` is named `wait_agent` or
-  `send_input` and has a large matching `function_call_output`
-- **THEN** each live slimming path leaves that output eligible for the normal
-  historical tool-output omission policy
-
-#### Scenario: Namespaced custom tool output is retained after wire normalization
-- **WHEN** a historical `collaboration` `custom_tool_call` has a large
-  matching `custom_tool_call_output`, and another custom call uses a namespace
-  outside the agent-control allowlist
-- **THEN** HTTP bridge and WebSocket bridge forwarding preserve the
-  agent-control custom output even though both outbound payloads omit replay
-  namespaces
-- **AND** the unrelated custom output remains eligible for the historical
-  tool-output omission policy
-
-#### Scenario: Recent calls do not protect reused historical IDs
-- **WHEN** a historical unrelated output reuses the call ID of an
-  agent-control call that appears only after the latest user item
-- **THEN** every live slimming path leaves the historical output eligible for
-  the normal omission policy
-
-#### Scenario: Same-protocol reused call IDs pair by occurrence
-- **WHEN** a historical namespaced `function_call` and an ordinary
-  `function_call` reuse one call ID, each followed by a large matching
-  `function_call_output`
-- **THEN** both the bridge/service and direct WebSocket paths preserve the
-  namespaced pair's output unchanged
-- **AND** both paths replace the ordinary pair's output with the historical
-  tool-output omission notice
-
-#### Scenario: Orphan outputs do not consume namespaced pairings
-- **WHEN** a historical `function_call_output` precedes every matching call
-  because its own call was trimmed from replay, and a later namespaced
-  `function_call` reusing the same call ID is followed by its own large
-  matching output
-- **THEN** every live slimming path replaces the orphan output with the
-  historical tool-output omission notice
-- **AND** preserves the namespaced pair's output unchanged
 
 ### Requirement: Stale bridge retirement rechecks liveness after suspension
 
@@ -14306,3 +14260,72 @@ When the HTTP bridge refuses a turn at submit entry because the retry circuit of
 - **WHEN** a native Codex client submits a turn that is not replayed on another transport
 - **THEN** the client receives the 503 `upstream_request_timeout` error with `Retry-After`
 - **AND** no upstream frame is sent for the turn
+
+### Requirement: Terminal output capture is gated and fail-closed
+
+With the capture flag disabled (default), HTTP bridge request handling MUST
+leave the transcript-core columns untouched and MUST NOT collect terminal
+output items. When the flag is enabled, the relay MUST capture the canonical
+terminal output for a completed operation only from valid
+`response.output_item.added`/`done` frames keyed by `output_index` together
+with the terminal `response.completed` output, using the deterministic
+identity and echo rules of the transcript helpers.
+
+#### Scenario: Default release keeps the request path untouched
+
+- **GIVEN** the capture flag is unset
+- **WHEN** a bridge operation completes
+- **THEN** no output item is collected and the transcript columns keep their
+  conservative defaults
+- **AND** the relay hot path performs no capture work
+
+#### Scenario: Enabled capture persists only a complete, bounded transcript
+
+- **GIVEN** the capture flag is enabled
+- **WHEN** a completed operation's terminal spool append committed and its
+  collected output is complete and within the capture budget
+- **THEN** the operation row records the serialized output items with
+  `transcript_version = 1` and the completeness marker
+
+#### Scenario: Corrupt lifecycle evidence is never persisted
+
+- **GIVEN** the capture flag is enabled
+- **WHEN** any lifecycle frame is malformed, an output index duplicates, an
+  added identity mismatches, an added item never completes, or the
+  serialized capture exceeds the budget
+- **THEN** the operation row keeps no complete transcript for that operation
+
+### Requirement: Capture persistence is fenced on spool completeness
+
+The gated capture writer MUST persist terminal output items only after the
+terminal spool append committed and the durable operation reports
+`event_spool_complete`. A live collector MUST NOT be persisted as a complete
+transcript while any durable event write failed.
+
+#### Scenario: Empty terminal output is materialized from the spool
+
+- **GIVEN** the capture flag is enabled
+- **WHEN** a completed operation carries its canonical items only on
+  `response.output_item.done` events with an empty terminal output
+- **THEN** the writer persists the materialized items as the complete
+  transcript
+
+#### Scenario: An incomplete or unmaterializable spool persists nothing
+
+- **GIVEN** the capture flag is enabled
+- **WHEN** the durable spool is incomplete or cannot be materialized
+- **THEN** no complete transcript is persisted
+
+### Requirement: Recovery reader remains unwired
+
+This change MUST NOT write the replay-input snapshot columns, MUST NOT read
+the transcript columns for replay, and MUST NOT change any replay dispatch
+behavior. Those paths belong to the later recovery release.
+
+#### Scenario: Replay-input columns stay untouched
+
+- **WHEN** a completed operation is captured with the flag enabled
+- **THEN** `response_replay_input_json`,
+  `response_replay_input_complete`, and
+  `response_replay_input_turn_count` keep their conservative defaults
+- **AND** no replay decision reads the captured transcript

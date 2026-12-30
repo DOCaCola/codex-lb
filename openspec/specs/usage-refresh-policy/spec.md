@@ -2532,3 +2532,100 @@ followed by a usage refresh.
 #### Scenario: Upstream rejects the warm-up
 - **WHEN** upstream does not complete the warm-up request
 - **THEN** the operator receives the upstream error and the failed attempt is logged
+
+### Requirement: Limit warm-up requests avoid identifying markers
+
+Limit warm-up outbound requests MUST NOT attach a dedicated codex-lb identification header, a warm-up-specific User-Agent override, or a warm-up-specific request-ID prefix. They SHALL use the same canonical upstream client fingerprint normalization as other upstream requests and an ordinary generated request ID. Local request logs MUST still classify warm-up traffic with source `limit_warmup` and request kind `warmup`.
+
+#### Scenario: Warm-up request carries no codex-lb marker
+
+- **GIVEN** an eligible limit warm-up attempt
+- **WHEN** the sender builds the upstream headers
+- **THEN** the request carries no `x-codex-lb-limit-warmup` header and no `codex-lb-limit-warmup` User-Agent override
+- **AND** the outbound request uses a standard generated request ID without a `limit-warmup-` prefix
+- **AND** the canonical upstream header normalization supplies the Codex client fingerprint
+- **AND** the local request log records source `limit_warmup` and request kind `warmup`
+
+### Requirement: Limit warm-up prompt choices rotate within the existing setting
+
+Existing `limit_warmup_prompt` SHALL accept a choice list beginning with `choices:`, separated by `|` or newlines. The service MUST trim entries and ignore blanks. With multiple choices, each attempt MUST select one at random; a single choice SHALL be used after trimming, and an empty list MUST fall back to `Say OK.`. Values not beginning with `choices:` MUST be sent verbatim as one prompt. No new setting, API field, migration, or dashboard control is required.
+
+#### Scenario: Prefixed prompt choices rotate per attempt
+
+- **GIVEN** `limit_warmup_prompt` is `choices:Say OK.|Reply OK.| Respond OK. `
+- **WHEN** warm-up attempts are planned
+- **THEN** each attempt sends one of `Say OK.`, `Reply OK.`, or `Respond OK.` chosen at random
+- **AND** surrounding whitespace and empty choices are ignored
+
+#### Scenario: Newline-separated prompt choices are supported
+
+- **GIVEN** `limit_warmup_prompt` is `choices:` followed by multiple prompts separated by newlines, including blank lines
+- **WHEN** a warm-up attempt is planned
+- **THEN** only non-empty trimmed prompts are eligible for random selection
+
+#### Scenario: Operator-started 5h windows use the same choices
+
+- **GIVEN** `limit_warmup_prompt` is a `choices:` list
+- **WHEN** an operator starts a Codex or Claude account's idle 5h window
+- **THEN** the warm-up sends one selected prompt and never the `choices:` list itself
+
+#### Scenario: Legacy literal prompts remain verbatim
+
+- **GIVEN** `limit_warmup_prompt` was saved before choice lists existed and contains pipes or line breaks without the `choices:` prefix
+- **WHEN** a warm-up attempt is planned
+- **THEN** the configured value is sent verbatim as one prompt
+
+#### Scenario: Leading whitespace keeps a literal prompt verbatim
+
+- **GIVEN** `limit_warmup_prompt` is `  choices:Say OK.|Reply OK.`
+- **WHEN** a warm-up attempt is planned
+- **THEN** the value is sent verbatim as one prompt without choice parsing
+
+#### Scenario: Dashboard preserves leading spaces but not line breaks
+
+- **GIVEN** dashboard settings contain a single-line prompt with leading spaces, such as `  choices:Say OK.|Reply OK.`
+- **WHEN** the operator saves another warm-up field from the dashboard
+- **THEN** the saved prompt retains its leading spaces and is not trimmed into a `choices:` list
+- **AND** newline-separated choices are edited through the settings API because the dashboard prompt field is single-line
+
+#### Scenario: Single or empty prefixed choice configuration remains compatible
+
+- **GIVEN** `limit_warmup_prompt` is `choices:  Say OK.  `
+- **WHEN** a warm-up attempt is planned
+- **THEN** the prompt is `Say OK.` after trimming
+- **AND** when the prefixed value contains only separators or whitespace the prompt falls back to `Say OK.`
+
+### Requirement: Usage refresh records canonical permanent-failure reasons
+
+When usage refresh changes an account's status because of a recognized permanent-failure code, it MUST persist the
+canonical reason defined for that code, so that routing evaluates the account as it does for the same code from a
+proxied request. A status change without a recognized code MUST keep a reason describing the usage error.
+
+#### Scenario: Recognized code
+
+- **WHEN** usage refresh receives HTTP `402` with error code `deactivated_workspace`
+- **THEN** the account is marked `deactivated` with the canonical `deactivated_workspace` reason
+
+#### Scenario: Deactivation message without a code
+
+- **WHEN** usage refresh receives an explicit account-deactivation message without a recognized code
+- **THEN** the account is marked `deactivated` with a reason describing the usage error
+
+### Requirement: Usage refresh stops routing on unusable access tokens
+
+When the canonical reason recorded by usage refresh proves the stored access token unusable, the account MUST be
+marked routing-unavailable immediately. A `reauth_required` account whose reason does not prove that MUST remain
+subject to the ordinary request-routability rules.
+
+#### Scenario: Usage check reports a revoked token
+
+- **GIVEN** an active account with an unexpired access token
+- **WHEN** usage refresh receives HTTP `401` with error code `token_revoked`
+- **THEN** the account is marked `reauth_required` with the canonical `token_revoked` reason
+- **AND** the account is marked routing-unavailable
+
+#### Scenario: Usage check reports a terminated session
+
+- **WHEN** usage refresh receives HTTP `401` with error code `app_session_terminated`
+- **THEN** the account is marked `reauth_required` with the canonical reason
+- **AND** the status change does not mark the account routing-unavailable

@@ -319,3 +319,47 @@ tools remain ordinary functions.
 #### Scenario: Reference without a name
 - **WHEN** a `tool_reference` block has no tool name
 - **THEN** the request fails with `invalid_request_error`
+
+### Requirement: Failed tool results stay recognizable
+
+When a `tool_result` carries `is_error: true`, the translated function call output SHALL start with the marker
+`[tool error]`, because Responses tool outputs have no error field. Text output SHALL follow the marker after a
+space. A multi-part output SHALL gain a leading text part holding the marker and a line break, with the original
+parts unchanged after it. An empty output SHALL become the marker alone. Results without `is_error: true` SHALL
+NOT be marked.
+
+#### Scenario: Failed command
+- **WHEN** Claude Code replays a `tool_result` with `is_error: true` and the text `exit code 1`
+- **THEN** the upstream function call output is `[tool error] exit code 1`
+
+#### Scenario: Failed tool with several parts
+- **WHEN** a failed `tool_result` carries an array of text and image blocks
+- **THEN** the upstream output starts with a text part holding the marker, followed by the translated blocks in order
+
+#### Scenario: Failed tool without output
+- **WHEN** a failed `tool_result` has no content
+- **THEN** the upstream function call output is `[tool error]`
+
+#### Scenario: Successful tool
+- **WHEN** a `tool_result` omits `is_error` or sets it to `false`
+- **THEN** its output is translated without a marker
+
+### Requirement: Web search domain filters are forwarded
+
+Translated Anthropic web search SHALL carry the client's nonempty `allowed_domains` and `blocked_domains` lists in
+the hosted web search tool's `filters` under the same names. Empty lists SHALL be omitted, and a tool without any
+nonempty list SHALL carry no `filters`. A `blocked_domains` filter made of nonblank strings SHALL NOT by itself tie a
+request to one account.
+
+#### Scenario: Block list
+- **WHEN** Claude Code declares web search with `blocked_domains: ["spam.test"]`
+- **THEN** the upstream web search tool carries `filters: {"blocked_domains": ["spam.test"]}`
+
+#### Scenario: Empty lists
+- **WHEN** both domain lists are empty
+- **THEN** the upstream web search tool carries no `filters`
+
+#### Scenario: Moving to another account
+- **GIVEN** a self-contained request whose only domain filter is a valid `blocked_domains` list
+- **WHEN** the proxy checks whether the request can move to another account
+- **THEN** the filter does not prevent the move
