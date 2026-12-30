@@ -7958,6 +7958,121 @@ def test_codex_context_accepts_a_scheduled_task_heartbeat() -> None:
     assert responses_payload_is_account_neutral_fresh_replay(payload) is True
 
 
+_CODEX_TOOL_EXCHANGES: dict[str, list[dict[str, JsonValue]]] = {
+    "function": [
+        {"type": "function_call", "call_id": "call_1", "name": "lookup", "arguments": "{}"},
+        {
+            "type": "function_call_output",
+            "id": "fco_01a2b1f0-6f60-7000-8000-000000000003",
+            "call_id": "call_1",
+            "output": "ok",
+        },
+    ],
+    "custom": [
+        {"type": "custom_tool_call", "call_id": "call_1", "name": "exec", "input": "ls"},
+        {
+            "type": "custom_tool_call_output",
+            "id": "ctco_01a2b1f0-6f60-7000-8000-000000000003",
+            "call_id": "call_1",
+            "output": "ok",
+        },
+    ],
+    "tool_search": [
+        {
+            "type": "tool_search_call",
+            "id": f"tsc_{'0123456789' * 5}",
+            "call_id": "call_1",
+            "execution": "client",
+            "arguments": {"query": "lookup"},
+        },
+        {
+            "type": "tool_search_output",
+            "id": "tso_01a2b1f0-6f60-7000-8000-000000000003",
+            "call_id": "call_1",
+            "execution": "client",
+            "status": "completed",
+            "tools": [{"type": "function", "name": "lookup", "parameters": {"type": "object"}}],
+        },
+    ],
+}
+
+
+def _codex_tool_record_payload(exchange: str, record: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    call, output = _CODEX_TOOL_EXCHANGES[exchange]
+    metadata: dict[str, JsonValue] = {"turn_id": "turn_1", "create_time": 1798281700.5, **record}
+    return {
+        "input": [
+            _user_item("hello"),
+            call,
+            {**output, "internal_chat_message_metadata_passthrough": metadata},
+        ],
+        "reasoning": {"context": "all_turns"},
+    }
+
+
+@pytest.mark.parametrize("exchange", sorted(_CODEX_TOOL_EXCHANGES))
+@pytest.mark.parametrize(
+    "record",
+    [
+        {},
+        {"executed_tool_calls": [{"name": "lookup", "arguments": {"id": 1}}], "tool_calls_complete": True},
+        {"cell_id": "cell-1", "executed_tool_calls": [{"name": "exec", "arguments": None}]},
+        {"cell_id": "cell-1", "executed_tool_calls": [], "tool_calls_complete": True},
+        {
+            "executed_tool_calls": [
+                {
+                    "name": "exec",
+                    "arguments": {"_codex_executed_tool_call_truncated": {"original_bytes": 9000, "max_bytes": 4096}},
+                }
+            ],
+            "tool_calls_complete": False,
+        },
+    ],
+)
+def test_codex_context_accepts_the_record_of_executed_tool_calls(exchange: str, record: dict[str, JsonValue]) -> None:
+    payload = _codex_tool_record_payload(exchange, record)
+    original = deepcopy(payload)
+
+    assert replay_safety_module.account_neutral_fresh_replay_refusal(payload) is None
+    assert payload == original
+    assert responses_payload_is_account_neutral_fresh_replay({"input": payload["input"]}) is False
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"cell_id": ""},
+        {"cell_id": 1},
+        {"tool_calls_complete": "true"},
+        {"tool_calls_complete": None},
+        {"executed_tool_calls": None},
+        {"executed_tool_calls": {"name": "lookup", "arguments": {}}},
+        {"executed_tool_calls": ["lookup"]},
+        {"executed_tool_calls": [{"name": "lookup"}]},
+        {"executed_tool_calls": [{"name": " ", "arguments": {}}]},
+        {"executed_tool_calls": [{"name": "lookup", "arguments": {}, "tool_result_sources": []}]},
+        {"executed_tool_calls": [{"name": "lookup", "arguments": {}, "tool_result_metadata": {"url": "doc"}}]},
+        {"tool_result": {"content": []}},
+    ],
+)
+def test_codex_context_refuses_a_malformed_or_result_bearing_tool_record(record: dict[str, JsonValue]) -> None:
+    refusal = replay_safety_module.account_neutral_fresh_replay_refusal(_codex_tool_record_payload("function", record))
+
+    assert refusal == "item_id:function_call_output"
+
+
+@pytest.mark.parametrize(
+    ("index", "identifier"),
+    [(1, "tsc_owner"), (2, f"tso_{'0123456789' * 5}"), (2, "fco_01a2b1f0-6f60-7000-8000-000000000003")],
+)
+def test_codex_context_refuses_a_tool_search_id_codex_did_not_write(index: int, identifier: str) -> None:
+    payload = _codex_tool_record_payload("tool_search", {})
+    item = cast(Any, payload)["input"][index]
+    cast(Any, payload)["input"][index] = {**item, "id": identifier}
+
+    assert replay_safety_module.account_neutral_fresh_replay_refusal(payload) == f"item_id:{item['type']}"
+
+
 def test_durable_rebuild_recognizes_a_restated_effort_change() -> None:
     history: list[JsonValue] = [
         _user_item("first"),

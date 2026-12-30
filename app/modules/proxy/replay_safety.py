@@ -93,6 +93,8 @@ _CODEX_ITEM_ID_PREFIXES = {
     "function_call": "fc_",
     "function_call_output": "fco_",
     "message": "msg_",
+    "tool_search_call": "tsc_",
+    "tool_search_output": "tso_",
 }
 _ACCOUNT_NEUTRAL_INPUT_ITEM_FIELDS = {
     "additional_tools": frozenset({"role", "tools", "type"}),
@@ -1743,7 +1745,7 @@ def _is_codex_history_item_id(identifier: JsonValue, item: Mapping[str, JsonValu
         return True
     return (
         (
-            _is_one_of(item_type, {"function_call", "custom_tool_call"})
+            _is_one_of(item_type, {"function_call", "custom_tool_call", "tool_search_call"})
             or (item_type == "message" and item.get("role") == "assistant")
         )
         and isinstance(identifier, str)
@@ -1765,14 +1767,26 @@ def _is_codex_local_item_id(value: JsonValue, prefix: str) -> bool:
 
 def _codex_transcript_metadata_is_account_neutral(value: JsonValue) -> bool:
     if not isinstance(value, dict) or not set(value) <= {
+        "cell_id",
         "content_item_kinds",
         "content_item_metadata",
         "create_time",
+        "executed_tool_calls",
+        "tool_calls_complete",
         "turn_id",
     }:
         return False
     if "turn_id" in value and not _is_nonblank_string(value["turn_id"]):
         return False
+    if "cell_id" in value and not _is_nonblank_string(value["cell_id"]):
+        return False
+    if "tool_calls_complete" in value and not isinstance(value["tool_calls_complete"], bool):
+        return False
+    if "executed_tool_calls" in value:
+        # Empty when a finished code cell made no further calls.
+        calls = value["executed_tool_calls"]
+        if not isinstance(calls, list) or not all(map(_is_codex_executed_tool_call, calls)):
+            return False
     if "create_time" in value:
         timestamp = value["create_time"]
         if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)):
@@ -1788,6 +1802,12 @@ def _codex_transcript_metadata_is_account_neutral(value: JsonValue) -> bool:
         if not isinstance(entries, list) or not entries or not all(map(_is_codex_content_provenance, entries)):
             return False
     return True
+
+
+def _is_codex_executed_tool_call(entry: JsonValue) -> bool:
+    """Whether an entry only repeats a call Codex ran, without the connector's result."""
+
+    return isinstance(entry, dict) and set(entry) == {"arguments", "name"} and _is_nonblank_string(entry["name"])
 
 
 def _is_codex_content_provenance(entry: JsonValue) -> bool:
