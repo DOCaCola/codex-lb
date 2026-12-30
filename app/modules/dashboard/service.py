@@ -116,6 +116,7 @@ class DashboardService:
         timeframe_key: DashboardOverviewTimeframeKey = "7d",
         *,
         recent_lookbacks: RecentLookbacks,
+        day_start: datetime | None = None,
         redact_identity: bool = False,
     ) -> DashboardOverviewResponse:
         now = utcnow()
@@ -137,6 +138,11 @@ class DashboardService:
                 for lookback in dict.fromkeys((recent_lookbacks.short, recent_lookbacks.long))
             },
         )
+        credits_spent_today = (
+            await self._repo.credits_spent_by_account(day_start, baseline_age=timedelta(days=1))
+            if day_start is not None
+            else None
+        )
 
         account_summaries = sorted(
             build_account_summaries(
@@ -149,6 +155,7 @@ class DashboardService:
                 include_auth=False,
                 redact_identity=redact_identity,
                 recent_baselines=recent_baselines,
+                credits_spent_today=credits_spent_today,
                 automatic_redemption=automatic_reset_redemption_effective(dashboard_settings),
             ),
             key=lambda a: a.capacity_credits_primary or 0,
@@ -253,6 +260,7 @@ class DashboardService:
             smoothing_window_minutes=dashboard_settings.weekly_pace_smoothing_minutes,
             announced_reset=await self._repo.pending_announced_reset(now),
             automatic_resets=_automatic_resets(accounts, dashboard_settings, now),
+            purchased_credits_spent=await _purchased_credits_spent(self._repo, now),
         )
         claude_weekly_pace = await _claude_weekly_pace(self._repo, now, dashboard_settings)
         antigravity_weekly_pace = await _antigravity_weekly_pace(self._repo, now, dashboard_settings)
@@ -316,6 +324,7 @@ class DashboardService:
             smoothing_window_minutes=dashboard_settings.weekly_pace_smoothing_minutes,
             announced_reset=await self._repo.pending_announced_reset(now),
             automatic_resets=_automatic_resets(accounts, dashboard_settings, now),
+            purchased_credits_spent=await _purchased_credits_spent(self._repo, now),
         )
         return DashboardProjectionsResponse(
             depletion_primary=pri_depletion,
@@ -373,12 +382,18 @@ class DashboardService:
             smoothing_window_minutes=dashboard_settings.weekly_pace_smoothing_minutes,
             announced_reset=await self._repo.pending_announced_reset(now),
             automatic_resets=_automatic_resets(accounts, dashboard_settings, now),
+            purchased_credits_spent=await _purchased_credits_spent(self._repo, now),
         )
         return WeeklyPaces(
             codex=codex,
             claude=await _claude_weekly_pace(self._repo, now, dashboard_settings, source_ids=source_ids),
             antigravity=await _antigravity_weekly_pace(self._repo, now, dashboard_settings, source_ids=source_ids),
         )
+
+
+async def _purchased_credits_spent(repo: DashboardRepository, now: datetime) -> dict[str, float]:
+    """Purchased credits each Codex account spent between the readings of the pace's burn window."""
+    return await repo.credits_spent_by_account(now - FLEET_BURN_WINDOW, baseline_age=timedelta(0))
 
 
 def _automatic_resets(

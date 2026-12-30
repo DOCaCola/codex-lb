@@ -69,6 +69,7 @@ def build_account_summaries(
     routing_runtime: dict[str, RuntimeState] | None = None,
     redact_identity: bool = False,
     recent_baselines: RecentUsageBaselines | None = None,
+    credits_spent_today: Mapping[str, float] | None = None,
     automatic_redemption: bool = False,
 ) -> list[AccountSummary]:
     """``automatic_redemption`` says whether expiring reset credits are redeemed automatically."""
@@ -90,6 +91,7 @@ def build_account_summaries(
             routing_runtime=(routing_runtime or {}).get(account.id),
             redact_identity=redact_identity,
             recent_baselines=recent_baselines,
+            credits_spent_today=credits_spent_today.get(account.id) if credits_spent_today else None,
             automatic_redemption=automatic_redemption,
         )
         for account in accounts
@@ -141,6 +143,7 @@ def _account_to_summary(
     routing_runtime: RuntimeState | None = None,
     redact_identity: bool = False,
     recent_baselines: RecentUsageBaselines | None = None,
+    credits_spent_today: float | None = None,
     automatic_redemption: bool = False,
 ) -> AccountSummary:
     plan_type = coerce_account_plan_type(account.plan_type, DEFAULT_PLAN)
@@ -405,6 +408,7 @@ def _account_to_summary(
         credits_has=credits_has,
         credits_unlimited=credits_unlimited,
         credits_balance=credits_balance,
+        credits_spent_today=credits_spent_today,
         request_usage=request_usage,
         additional_quotas=additional_quotas or [],
         deactivation_reason=account.deactivation_reason,

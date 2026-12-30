@@ -10,7 +10,7 @@ from typing import Literal, Protocol
 from app.core.usage import PLAN_CAPACITY_CREDITS_SECONDARY
 from app.core.usage.depletion import EWMAState, ewma_update
 from app.core.utils.time import naive_utc_to_epoch
-from app.db.models import Account, AccountStatus, UsageHistory
+from app.db.models import Account, AccountCreditPolicy, AccountStatus, UsageHistory
 from app.modules.accounts.schemas import AccountSummary
 from app.modules.dashboard.schemas import (
     WeeklyCreditAnnouncedReset,
@@ -25,6 +25,7 @@ from app.modules.dashboard.schemas import (
 PRO_WEEKLY_CAPACITY_CREDITS = PLAN_CAPACITY_CREDITS_SECONDARY["pro"]
 RECENT_BURN_WINDOW = timedelta(hours=6)
 FLEET_BURN_WINDOW = timedelta(hours=3)
+FLEET_BURN_WINDOW_HOURS = FLEET_BURN_WINDOW.total_seconds() / 3600.0
 DEMAND_WINDOW = timedelta(days=7)
 RELIEF_COHORT_USED_PERCENT = 95.0
 RELIEF_CLUSTER_WINDOW = timedelta(hours=1)
@@ -80,6 +81,11 @@ class PaceAccountInput:
     ``automatic_resets_ms`` are the times, all in the future and in order, by
     which automatic redemption spends the account's expiring banked resets: each
     resets the account like an announced reset.
+
+    ``purchased_units`` is what an account running on purchased credits can still
+    spend, infinite when unlimited; it is None while the account runs on its quota.
+    ``purchased_spent_units`` is what the account spent of its purchased credits over
+    the last ``FLEET_BURN_WINDOW``, which its usage readings do not show.
     """
 
     account_id: str
@@ -92,6 +98,8 @@ class PaceAccountInput:
     ends_at_ms: float | None
     announced_reset_at_ms: float | None = None
     automatic_resets_ms: Sequence[float] = ()
+    purchased_units: float | None = None
+    purchased_spent_units: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -117,6 +125,8 @@ class _PaceAccount:
     automatic_resets_ms: Sequence[float]
     forecast_burn_rate_credits_per_hour: float | None
     history: Sequence[PaceSample]
+    purchased_credits: float | None
+    purchased_spent_credits: float
 
     @property
     def resets_before_end(self) -> bool:
@@ -131,6 +141,11 @@ class _PaceAccount:
         """The next reset spends a banked reset ahead of the account's own and any announced one."""
         return self.reset_at_ms < self.own_reset_at_ms and not self.resets_at_announcement
 
+    @property
+    def is_saturated(self) -> bool:
+        """Nothing shows the account's further demand: neither its usage nor a purchased balance can move."""
+        return _used_percent(self) >= SATURATED_USED_PERCENT and self.purchased_credits in (None, inf)
+
     def simulation(self) -> _SimulationAccount:
         announced = () if self.announced_reset_at_ms is None else (self.announced_reset_at_ms,)
         return _SimulationAccount(
@@ -140,6 +155,7 @@ class _PaceAccount:
             window_ms=self.window_ms,
             ends_at_ms=self.ends_at_ms,
             early_resets_ms=(*announced, *self.automatic_resets_ms),
+            purchased_credits=self.purchased_credits or 0.0,
         )
 
 
@@ -159,6 +175,8 @@ class _SimulationAccount:
     ends_at_ms: float | None
     # Announced and automatic resets, which cut a window short.
     early_resets_ms: Sequence[float] = ()
+    # Spent after every quota balance, and kept across resets.
+    purchased_credits: float = 0.0
 
     @property
     def expires_at_ms(self) -> float:
@@ -205,13 +223,15 @@ def build_weekly_credit_pace(
     smoothing_window_minutes: int = 30,
     announced_reset: PendingAnnouncedReset | None = None,
     automatic_resets: Mapping[str, Sequence[datetime]] = MappingProxyType({}),
+    purchased_credits_spent: Mapping[str, float] = MappingProxyType({}),
 ) -> WeeklyCreditPaceResponse | None:
     """Codex weekly credit pace from active, fresh weekly usage rows.
 
     Status and freshness filters stay aligned with the routing pool; the shared
     pace core turns the eligible windows into runway, relief and forecasts.
     ``automatic_resets`` holds, by account, when automatic redemption spends its
-    expiring reset credits.
+    expiring reset credits. ``purchased_credits_spent`` holds, by account, the
+    purchased credits spent over the last ``FLEET_BURN_WINDOW``.
     """
 
     now_ms = naive_utc_to_epoch(now) * 1000.0
@@ -258,6 +278,8 @@ def build_weekly_credit_pace(
                     else None
                 ),
                 automatic_resets_ms=[at.timestamp() * 1000.0 for at in automatic_resets.get(summary.account_id, ())],
+                purchased_units=_purchased_credits_in_use(summary),
+                purchased_spent_units=purchased_credits_spent.get(summary.account_id, 0.0),
             )
         )
 
@@ -303,6 +325,9 @@ def build_weekly_pace(
     An announced reset, or a banked one redeemed automatically before it expires,
     ends the current window early: the account's schedule and balance end at that
     time and its next window starts there.
+
+    Purchased credits count toward burn, depletion and the verdict once an account
+    runs on them. Headroom, schedule and lapse describe the weekly quota alone.
     """
 
     now_ms = naive_utc_to_epoch(now) * 1000.0
@@ -365,7 +390,9 @@ def build_weekly_pace(
         )
         if account_rate is not None:
             rate_sample_count += 1
-            forecast_burn_rate_credits_per_hour += account_rate
+            forecast_burn_rate_credits_per_hour += (
+                account_rate + account_input.purchased_spent_units / FLEET_BURN_WINDOW_HOURS
+            )
 
         pace_accounts.append(
             _PaceAccount(
@@ -381,6 +408,8 @@ def build_weekly_pace(
                 automatic_resets_ms=account_input.automatic_resets_ms,
                 forecast_burn_rate_credits_per_hour=account_rate,
                 history=rows,
+                purchased_credits=account_input.purchased_units,
+                purchased_spent_credits=account_input.purchased_spent_units,
             )
         )
 
@@ -422,6 +451,10 @@ def build_weekly_pace(
 
     headroom_credits = total_actual_remaining_credits
     headroom_percent = 100.0 * headroom_credits / total_full_credits
+    purchased_balances = [
+        account.purchased_credits for account in pace_accounts if account.purchased_credits is not None
+    ]
+    purchased_credits = sum(purchased_balances)
     recent_burn_rate = _fleet_recent_burn_rate_credits_per_hour(pace_accounts, now)
     depletion_eta_hours = _depletion_eta_hours(pace_accounts, now_ms, recent_burn_rate)
     next_relief_in_hours, next_relief_credits = _next_relief(pace_accounts, now_ms)
@@ -429,10 +462,10 @@ def build_weekly_pace(
     runway_status = _runway_status(
         depletion_eta_hours=depletion_eta_hours,
         next_relief_in_hours=next_relief_in_hours,
-        headroom_percent=headroom_percent,
+        available_percent=100.0 * (headroom_credits + purchased_credits) / total_full_credits,
         lapse_percent=100.0 * lapse.credits / total_full_credits if lapse is not None else None,
     )
-    saturated_account_count = sum(_used_percent(account) >= SATURATED_USED_PERCENT for account in pace_accounts)
+    saturated_account_count = sum(account.is_saturated for account in pace_accounts)
     add_pro_accounts = None
     if trailing_demand_used_percent_by_account is not None:
         trailing_demand_credits = sum(
@@ -476,6 +509,8 @@ def build_weekly_pace(
         scheduled_burn_rate_credits_per_hour=scheduled_burn_rate_credits_per_hour,
         headroom_percent=headroom_percent,
         headroom_credits=headroom_credits,
+        purchased_credits=purchased_credits if purchased_balances and isfinite(purchased_credits) else None,
+        purchased_credits_unlimited=not isfinite(purchased_credits),
         burn_rate_recent_credits_per_hour=recent_burn_rate,
         depletion_eta_hours=depletion_eta_hours,
         next_relief_in_hours=next_relief_in_hours,
@@ -515,6 +550,7 @@ def _fleet_recent_burn_rate_credits_per_hour(
             delta_percent = current.used_percent - previous.used_percent
             if delta_percent > 0:
                 total_burn_credits += account.provider_full_credits * delta_percent / 100.0
+        total_burn_credits += account.purchased_spent_credits
 
     if not considered_recorded_at:
         return None
@@ -534,6 +570,7 @@ def _depletion_eta_hours(
     ending in its current window lapses at its end; without end dates this is
     headroom over burn. A pool whose capacity all ends unspent never runs dry:
     the unspent quota lapses instead (see ``_subscription_lapse``).
+    Purchased credits in use extend the runway, without limit when unlimited.
     """
     if burn_rate_credits_per_hour is None or burn_rate_credits_per_hour <= 0:
         return None
@@ -547,6 +584,7 @@ def _depletion_eta_hours(
                 window_ms=account.window_ms,
                 # An account that resets before its end brings relief first.
                 ends_at_ms=None if account.resets_before_end else account.ends_at_ms,
+                purchased_credits=account.purchased_credits or 0.0,
             )
             for account in accounts
         ),
@@ -560,7 +598,7 @@ def _depletion_eta_hours(
         _consume_balance(balances, spend_credits)
         cursor_ms = ends_at_ms
         balances.pop(0)
-    if not balances:
+    if not balances or not isfinite(_total_balance(balances)):
         return None
     return (cursor_ms - now_ms + _total_balance(balances) / burn_rate_credits_per_ms) / 3_600_000.0
 
@@ -738,7 +776,7 @@ def _runway_status(
     *,
     depletion_eta_hours: float | None,
     next_relief_in_hours: float | None,
-    headroom_percent: float,
+    available_percent: float,
     lapse_percent: float | None,
 ) -> WeeklyCreditRunwayStatus:
     if depletion_eta_hours is not None and (next_relief_in_hours is None or depletion_eta_hours < next_relief_in_hours):
@@ -752,13 +790,26 @@ def _runway_status(
     # Quota that will lapse is spare, not scarce: it outranks low headroom.
     if lapse_percent is not None and lapse_percent >= LAPSE_NOTICE_PERCENT:
         return "lapses"
-    if headroom_percent < TIGHT_HEADROOM_PERCENT:
+    if available_percent < TIGHT_HEADROOM_PERCENT:
         return "tight"
     return "safe"
 
 
 def _used_percent(account: _PaceAccount) -> float:
     return 100.0 * (account.full_credits - account.remaining_credits) / account.full_credits
+
+
+def _purchased_credits_in_use(summary: AccountSummary) -> float | None:
+    """The purchased balance an account runs on, or None while its quota or its credit policy keeps it off credits.
+
+    OpenAI charges credits once either quota window is used up.
+    """
+    quota_used_up = summary.remaining_credits_primary == 0 or summary.remaining_credits_secondary == 0
+    if not quota_used_up or summary.credit_policy != AccountCreditPolicy.SPEND:
+        return None
+    if summary.credits_unlimited:
+        return inf
+    return summary.credits_balance or None
 
 
 def _weekly_timing(summary: AccountSummary) -> tuple[float, float, float, float, float] | None:
@@ -896,7 +947,7 @@ def _project_weekly_pool(
             )
 
         _consume_balance(simulation_accounts, interval_burn)
-        minimum_remaining = min(minimum_remaining, _total_balance(simulation_accounts))
+        minimum_remaining = min(minimum_remaining, _quota_balance(simulation_accounts))
         cursor_ms = next_event_at_ms
         if cursor_ms >= horizon_ms:
             break
@@ -906,7 +957,7 @@ def _project_weekly_pool(
             simulation_accounts.remove(next_event)
         else:
             next_event.refill()
-        minimum_remaining = min(minimum_remaining, _total_balance(simulation_accounts))
+        minimum_remaining = min(minimum_remaining, _quota_balance(simulation_accounts))
 
     return _Projection(
         projected_shortfall_credits=0.0,
@@ -916,17 +967,26 @@ def _project_weekly_pool(
 
 
 def _consume_balance(accounts: list[_SimulationAccount], amount_credits: float) -> None:
-    """Spend the balance that expires first, by reset or subscription end."""
+    """Spend the balance that expires first, by reset or subscription end, and purchased credits last."""
     remaining_to_consume = amount_credits
-    for account in sorted(accounts, key=lambda item: item.expires_at_ms):
+    by_expiry = sorted(accounts, key=lambda item: item.expires_at_ms)
+    for account in by_expiry:
         if remaining_to_consume <= 0:
             return
         consumed = min(account.balance_credits, remaining_to_consume)
         account.balance_credits -= consumed
         remaining_to_consume -= consumed
+    for account in by_expiry:
+        consumed = min(account.purchased_credits, remaining_to_consume)
+        account.purchased_credits -= consumed
+        remaining_to_consume -= consumed
 
 
 def _total_balance(accounts: list[_SimulationAccount]) -> float:
+    return sum(account.balance_credits + account.purchased_credits for account in accounts)
+
+
+def _quota_balance(accounts: list[_SimulationAccount]) -> float:
     return sum(account.balance_credits for account in accounts)
 
 

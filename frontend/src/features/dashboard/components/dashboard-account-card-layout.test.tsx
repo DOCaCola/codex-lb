@@ -56,6 +56,20 @@ describe("dashboard account card layout", () => {
     expect(within(empty).getByTestId("account-card-footer")).toHaveTextContent("≈0 + 0 credits");
   });
 
+  it("adds the purchased credits spent today only when there are any", () => {
+    const drained = { creditsBalance: 53_041.09, remainingCreditsPrimary: null, remainingCreditsSecondary: 0 };
+    renderDashboardAccounts({
+      accounts: [
+        createAccountSummary({ ...drained, accountId: "acc_spending", creditsSpentToday: 3_569.85 }),
+        createAccountSummary({ ...drained, accountId: "acc_idle", creditsSpentToday: 0 }),
+      ],
+    });
+    const [spending, idle] = screen.getAllByTestId("dashboard-account-card");
+    expect(within(spending).getByTestId("account-card-footer")).toHaveTextContent("≈0 + 53,041 credits · 3,570 today");
+    expect(within(idle).getByTestId("account-card-footer")).toHaveTextContent("≈0 + 53,041 credits");
+    expect(within(idle).getByTestId("account-card-footer")).not.toHaveTextContent("· 0 today");
+  });
+
   it("hatches the share a usage limit keeps back on the bar it applies to", () => {
     renderDashboardAccounts({
       accounts: [

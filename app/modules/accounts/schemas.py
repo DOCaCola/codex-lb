@@ -139,6 +139,8 @@ class AccountSummary(DashboardModel):
     credits_has: bool | None = None
     credits_unlimited: bool | None = None
     credits_balance: float | None = None
+    # Purchased credits spent since the client's midnight; null when not requested or not observed.
+    credits_spent_today: float | None = None
     deactivation_reason: str | None = None
     auth: AccountAuthStatus | None = None
     limit_warmup_enabled: bool = False

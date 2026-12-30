@@ -382,20 +382,25 @@ function CardFooter({ children, action }: { children?: ReactNode; action: ReactN
 
 /**
  * The credits line every Codex card shows, with the reset-credit button. OpenAI reports the purchased balance; the
- * included amount is estimated from the plan size, so it is marked and rounded as an estimate.
+ * included amount is estimated from the plan size, so it is marked and rounded as an estimate. Purchased credits spent
+ * today follow only on days that spent any. The tooltip repeats the line because a narrow card cuts it off.
  */
 function CodexFooter({ account, actions }: { account: AccountSummary; actions: DashboardAccountActions }) {
   const { t } = useTranslation();
   const subscription = Math.max(0, Math.round(accountSubscriptionCredits(account) ?? 0));
   const purchased = Math.max(0, Math.round(account.creditsBalance ?? 0));
+  const spentToday = Math.round(account.creditsSpentToday ?? 0);
   const showReset = (account.availableResetCredits ?? 0) > 0;
+  const credits = t("dashboard.accounts.credits", {
+    subscription: formatEstimatedCredits(subscription),
+    purchased: account.creditsUnlimited ? t("common.states.unlimited") : formatNumber(purchased),
+  });
+  const line =
+    spentToday > 0 ? `${credits} · ${t("dashboard.accounts.creditsToday", { value: formatNumber(spentToday) })}` : credits;
   return (
     <CardFooter action={showReset ? <CodexResetButton account={account} actions={actions} /> : null}>
-      <span className="min-w-0 truncate whitespace-nowrap" title={t("dashboard.accounts.creditsTitle")}>
-        {t("dashboard.accounts.credits", {
-          subscription: formatEstimatedCredits(subscription),
-          purchased: account.creditsUnlimited ? t("common.states.unlimited") : formatNumber(purchased),
-        })}
+      <span className="min-w-0 truncate whitespace-nowrap" title={`${line}\n${t("dashboard.accounts.creditsTitle")}`}>
+        {line}
       </span>
     </CardFooter>
   );

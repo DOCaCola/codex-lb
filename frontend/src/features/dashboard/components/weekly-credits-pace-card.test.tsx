@@ -358,6 +358,25 @@ describe("WeeklyCreditsPaceCard runway layout", () => {
     expect(screen.getByText("8.0%")).toBeInTheDocument();
   });
 
+  it("adds the purchased credits accounts are running on to the weekly quota left", () => {
+    const pace = { ...RUNWAY_PACE, headroomCredits: 2_800 };
+    const { rerender } = render(
+      <WeeklyCreditsPaceCard subtitle="Codex · credits" pace={{ ...pace, purchasedCredits: 91_200 }} />,
+    );
+    expect(screen.getByText("2.8K + 91.2K credits left")).toBeInTheDocument();
+
+    rerender(
+      <WeeklyCreditsPaceCard
+        subtitle="Codex · credits"
+        pace={{ ...pace, purchasedCredits: null, purchasedCreditsUnlimited: true }}
+      />,
+    );
+    expect(screen.getByText("2.8K + Unlimited credits left")).toBeInTheDocument();
+
+    rerender(<WeeklyCreditsPaceCard subtitle="Codex · credits" pace={{ ...pace, purchasedCredits: null }} />);
+    expect(screen.getByText("2.8K credits left")).toBeInTheDocument();
+  });
+
   it("recommends no remedies even when the pool runs dry", () => {
     render(
       <WeeklyCreditsPaceCard

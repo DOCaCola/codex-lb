@@ -4,7 +4,7 @@ import sqlite3
 from collections.abc import Collection, Mapping
 from contextlib import closing
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import partial
 from hashlib import sha256
 from threading import RLock
@@ -1182,6 +1182,63 @@ class UsageRepository:
         ).group_by(samples.c.account_id)
         rows = (await self._session.execute(statement)).all()
         return {str(row.account_id): float(row.positive_delta) for row in rows}
+
+    async def credits_spent_by_account(self, since: datetime, *, baseline_age: timedelta) -> dict[str, float]:
+        """Purchased credits each account spent since a moment, summed from the drops between balance readings.
+
+        The first reading after ``since`` is compared with the newest one up to ``baseline_age`` before it. Top-ups
+        never offset spending. OpenAI charges credits only once a quota window is used up, so a drop between two
+        readings with quota left is an expiry. Accounts without a balance reading are left out.
+        """
+        previous_reading = (
+            select(func.max(UsageHistory.recorded_at))
+            .where(
+                UsageHistory.account_id == Account.id,
+                UsageHistory.credits_balance.is_not(None),
+                UsageHistory.recorded_at >= since - baseline_age,
+                UsageHistory.recorded_at < since,
+            )
+            .correlate(Account)
+            .scalar_subquery()
+        )
+        starts = select(
+            Account.id.label("account_id"),
+            func.coalesce(previous_reading, since).label("start_at"),
+        ).subquery("credit_starts")
+        # One reading stores a row per quota window; only one of them carries the balance.
+        readings = (
+            select(
+                UsageHistory.account_id,
+                UsageHistory.recorded_at,
+                func.max(UsageHistory.used_percent).label("used_percent"),
+                func.max(UsageHistory.credits_balance).label("balance"),
+            )
+            .join(starts, starts.c.account_id == UsageHistory.account_id)
+            .where(UsageHistory.recorded_at >= starts.c.start_at)
+            .group_by(UsageHistory.account_id, UsageHistory.recorded_at)
+            .having(func.max(UsageHistory.credits_balance).is_not(None))
+            .subquery("credit_readings")
+        )
+        by_account = readings.c.account_id
+        in_order = readings.c.recorded_at
+        previous_balance = func.lag(readings.c.balance).over(partition_by=by_account, order_by=in_order)
+        previous_used_percent = func.lag(readings.c.used_percent).over(partition_by=by_account, order_by=in_order)
+        steps = select(
+            readings.c.account_id,
+            (previous_balance - readings.c.balance).label("drop"),
+            readings.c.used_percent,
+            previous_used_percent.label("previous_used_percent"),
+        ).subquery("credit_steps")
+        spent = and_(
+            steps.c.drop > 0,
+            or_(steps.c.used_percent >= 100.0, steps.c.previous_used_percent >= 100.0),
+        )
+        statement = select(
+            steps.c.account_id,
+            func.sum(case((spent, steps.c.drop), else_=0.0)).label("credits_spent"),
+        ).group_by(steps.c.account_id)
+        rows = (await self._session.execute(statement)).all()
+        return {str(row.account_id): float(row.credits_spent) for row in rows}
 
     async def latest_by_account(
         self,

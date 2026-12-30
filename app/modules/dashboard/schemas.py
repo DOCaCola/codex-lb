@@ -147,6 +147,10 @@ class WeeklyCreditPaceResponse(DashboardModel):
     scheduled_burn_rate_credits_per_hour: float
     headroom_percent: float
     headroom_credits: float
+    # What accounts running on purchased credits can still spend, on top of the
+    # weekly headroom. None while no account runs on them, or when unlimited.
+    purchased_credits: float | None = None
+    purchased_credits_unlimited: bool = False
     burn_rate_recent_credits_per_hour: float | None = None
     depletion_eta_hours: float | None = None
     # None when every pooled account's subscription ends before its next reset.

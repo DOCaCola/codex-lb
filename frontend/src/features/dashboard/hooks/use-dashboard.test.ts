@@ -91,6 +91,7 @@ describe("useDashboard", () => {
     expect(params?.get("recentShortMinutes")).toBe("30");
     expect(params?.get("recentLongMinutes")).toBe("720");
     expect(params?.has("recentLongSince")).toBe(false);
+    expect(params?.get("dayStart")).toBe(new Date(new Date().setHours(0, 0, 0, 0)).toISOString());
   });
 
   it("applies the selected cadence to projection polling", () => {

@@ -15,7 +15,7 @@ from app.core.utils.time import to_utc_naive, utcnow
 
 _SHORT_WINDOW_MAX = timedelta(days=1)
 # A calendar day is at most 25 hours long, on the day daylight saving time ends.
-_LONG_SINCE_MAX_AGE = timedelta(hours=25)
+_DAY_MAX_LENGTH = timedelta(hours=25)
 
 
 class ShortLookbackMinutes(IntEnum):
@@ -71,10 +71,19 @@ def recent_lookbacks_query(
         return RecentLookbacks(short, timedelta(minutes=long_minutes))
     if recent_long_minutes is not None:
         raise DashboardValidationError("Send either recentLongMinutes or recentLongSince, not both")
-    long = utcnow() - to_utc_naive(recent_long_since)
-    if not timedelta(0) < long <= _LONG_SINCE_MAX_AGE:
-        raise DashboardValidationError("recentLongSince must lie within the last 25 hours")
-    return RecentLookbacks(short, long)
+    return RecentLookbacks(short, utcnow() - _client_day_start(recent_long_since, "recentLongSince"))
+
+
+def day_start_query(day_start: AwareDatetime | None = Query(None, alias="dayStart")) -> datetime | None:
+    """The start of the client's day; the server does not know the client's time zone."""
+    return None if day_start is None else _client_day_start(day_start, "dayStart")
+
+
+def _client_day_start(value: datetime, parameter: str) -> datetime:
+    start = to_utc_naive(value)
+    if not timedelta(0) < utcnow() - start <= _DAY_MAX_LENGTH:
+        raise DashboardValidationError(f"{parameter} must lie within the last 25 hours")
+    return start
 
 
 @dataclass(frozen=True, slots=True)

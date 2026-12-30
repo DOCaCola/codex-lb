@@ -4,7 +4,7 @@ import math
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal, cast
 
 from sqlalchemy import case, func, or_, select, union_all
@@ -168,6 +168,9 @@ class DashboardRepository:
         self, window: str, *, at_or_before: datetime | None = None
     ) -> dict[str, UsageHistory]:
         return await self._usage_repo.latest_by_account(window=window, at_or_before=at_or_before)
+
+    async def credits_spent_by_account(self, since: datetime, *, baseline_age: timedelta) -> dict[str, float]:
+        return await self._usage_repo.credits_spent_by_account(since, baseline_age=baseline_age)
 
     async def bulk_usage_history_since(
         self,

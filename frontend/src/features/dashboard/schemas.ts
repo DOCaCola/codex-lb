@@ -182,6 +182,9 @@ const WeeklyCreditPaceSchema = z.object({
   // Runway fields (additive; optional so older backends still parse).
   headroomPercent: z.number().optional(),
   headroomCredits: z.number().optional(),
+  // What accounts running on purchased credits can still spend; null while none does, or when unlimited.
+  purchasedCredits: z.number().nullable().optional(),
+  purchasedCreditsUnlimited: z.boolean().optional(),
   burnRateRecentCreditsPerHour: z.number().nullable().optional(),
   depletionEtaHours: z.number().nullable().optional(),
   nextReliefInHours: z.number().nullable().optional(),

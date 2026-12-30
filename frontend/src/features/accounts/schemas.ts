@@ -123,6 +123,8 @@ export const AccountSummarySchema = z.object({
   creditsHas: z.boolean().nullable().optional(),
   creditsUnlimited: z.boolean().nullable().optional(),
   creditsBalance: z.number().nullable().optional(),
+  /** Purchased credits spent since the browser's midnight; only the dashboard overview reports it. */
+  creditsSpentToday: z.number().nullable().optional(),
   requestUsage: AccountRequestUsageSchema.nullable().optional(),
   auth: AccountAuthSchema.nullable().optional(),
   additionalQuotas: z.array(AccountAdditionalQuotaSchema).default([]),

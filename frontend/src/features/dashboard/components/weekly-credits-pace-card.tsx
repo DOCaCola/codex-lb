@@ -428,6 +428,18 @@ function RunwayWeeklyCreditsPaceCard({
       : null;
   const announcedUnused = pace.announcedReset?.unusedCredits ?? null;
 
+  // Accounts running on purchased credits add their balance, as on the account cards: "2.8K + 91.2K credits".
+  const purchased = pace.purchasedCreditsUnlimited
+    ? t("common.states.unlimited")
+    : pace.purchasedCredits != null
+      ? formatUnitValue(pace.purchasedCredits, unit)
+      : null;
+  const headroom = Math.max(0, headroomCredits);
+  const leftAmount =
+    purchased !== null
+      ? t(`dashboard.weeklyPace.amount.${unit}`, { value: `${formatUnitValue(headroom, unit)} + ${purchased}` })
+      : formatUnitAmount(headroom, unit);
+
   const burnRateLine =
     burnRate != null && burnRate > 0
       ? t(saturated ? "dashboard.weeklyPace.atBurnRateFloor" : "dashboard.weeklyPace.atBurnRate", {
@@ -463,7 +475,7 @@ function RunwayWeeklyCreditsPaceCard({
               {formatHeadroomPercent(headroomPercent)}
             </p>
             <p className="text-xs tabular-nums text-muted-foreground">
-              {t("dashboard.weeklyPace.heroLeft", { amount: formatUnitAmount(Math.max(0, headroomCredits), unit) })}
+              {t("dashboard.weeklyPace.heroLeft", { amount: leftAmount })}
             </p>
           </div>
           <p className="mt-1 text-xs tabular-nums text-muted-foreground">

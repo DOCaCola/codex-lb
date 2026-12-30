@@ -234,16 +234,20 @@ export function useRecentLookbacks(): RecentLookbacks {
   );
 }
 
+/** Midnight of the browser's current day. Requests compute it anew, so a refetch after midnight starts the new day. */
+export function startOfToday(): Date {
+  const dayStart = new Date();
+  dayStart.setHours(0, 0, 0, 0);
+  return dayStart;
+}
+
 /**
- * Query parameters for the recent-usage periods. "Today" is sent as the start of the browser's local day, computed
- * per request so a refetch after midnight starts the new day.
+ * Query parameters for the recent-usage periods. "Today" is sent as the start of the browser's local day.
  */
 export function appendRecentLookbacks(query: URLSearchParams, lookbacks: RecentLookbacks): URLSearchParams {
   query.set("recentShortMinutes", String(lookbacks.recentShortMinutes));
   if (lookbacks.recentLongPeriod === "today") {
-    const dayStart = new Date();
-    dayStart.setHours(0, 0, 0, 0);
-    query.set("recentLongSince", dayStart.toISOString());
+    query.set("recentLongSince", startOfToday().toISOString());
   } else {
     query.set("recentLongMinutes", String(lookbacks.recentLongPeriod));
   }
