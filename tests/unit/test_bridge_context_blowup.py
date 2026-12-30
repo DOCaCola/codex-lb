@@ -49,6 +49,12 @@ def _usage_policy_available(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(LoadBalancer, "authorize_account_fresh", authorize_account_fresh)
 
 
+@pytest.fixture(autouse=True)
+def _dashboard_settings_without_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings_cache = SimpleNamespace(get=AsyncMock(side_effect=lambda: proxy_service.get_settings()))
+    monkeypatch.setattr(proxy_service, "get_settings_cache", lambda: settings_cache)
+
+
 def _without_installation_metadata(text: str) -> dict[str, Any]:
     payload = json.loads(text)
     client_metadata = payload.get("client_metadata")
