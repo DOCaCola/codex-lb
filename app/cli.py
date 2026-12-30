@@ -156,7 +156,7 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "Codex clients resend the full conversation history (inline screenshots "
             "included) as one response.create message after a reconnect; messages above "
             "this budget are closed at the protocol layer with 1009 before the "
-            "application-level slimming guard can run."
+            "application can route them over upstream HTTP."
         ),
     )
 

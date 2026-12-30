@@ -553,10 +553,12 @@ class _VerifiedDurableFullResend:
         input_items = cast(list[JsonValue], payload.input)
         replay_input_items = cast(list[JsonValue], payload.replay_safety_input())
         pending_tool_calls = durable_lookup.latest_pending_tool_calls
+        codex_context = payload.reasoning is not None and payload.reasoning.is_codex_context
         raw_prefix_settling_rejected = responses_input_suffix_has_response_owned_prefix_settling_output_ids(
             replay_input_items,
             stored_count=stored_count,
             pending_tool_calls=pending_tool_calls,
+            codex_context=codex_context,
         )
         safe_fresh_context = False
         if not raw_prefix_settling_rejected:
@@ -568,6 +570,7 @@ class _VerifiedDurableFullResend:
                 # inline Responses-Lite developer IDs must remain visible until
                 # the exact-manifest check rejects response-owned messages.
                 preserve_developer_message_ids=True,
+                codex_context=codex_context,
             )
             if replay_projection is not None:
                 safe_fresh_context = _durable_full_resend_suffix_has_safe_context(
@@ -579,6 +582,7 @@ class _VerifiedDurableFullResend:
                 replay_input_items,
                 stored_count=stored_count,
                 pending_tool_calls=pending_tool_calls,
+                codex_context=codex_context,
             )
             or not retains_owner_bound_tool_context(
                 input_items, stored_count=stored_count, pending_tool_calls=pending_tool_calls
@@ -924,7 +928,7 @@ def _http_bridge_interrupted_tool_outputs_input(
     request anchors on that response id without supplying those outputs,
     upstream rejects it with ``No tool output found for ... call_``. Mirror
     the direct WebSocket route by injecting synthetic outputs of the matching
-    item type into the payload *before* it is prepared, so the slim/size
+    item type into the payload *before* it is prepared, so the size
     guard, the stored input context, and the usage budget all observe the
     upstream-shaped input. Returns ``None`` when no injection is needed.
     """
@@ -1988,6 +1992,7 @@ class _HTTPBridgeStreamingMixin:
         # dispatch genuinely goes unanchored instead of rebuilding the same
         # wedged reattach through the session-state side door.
         fresh_reattach_anchor_suppressed_quarantined = False
+        codex_context = payload.reasoning is not None and payload.reasoning.is_codex_context
 
         def replay_projection_retains_required_context(
             replay_projection: AccountNeutralReplayProjection,
@@ -2016,6 +2021,7 @@ class _HTTPBridgeStreamingMixin:
                 replay_input_items,
                 stored_count=stored_count,
                 pending_tool_calls=lookup.latest_pending_tool_calls,
+                codex_context=codex_context,
             ):
                 durable_full_resend_raw_response_owned_rejection = True
             if durable_full_resend_raw_response_owned_rejection:
@@ -2029,6 +2035,7 @@ class _HTTPBridgeStreamingMixin:
                 # response-owned messages. Cross-account replay uses the
                 # default ID-stripping projection below.
                 preserve_developer_message_ids=True,
+                codex_context=codex_context,
             )
             safe_fresh_context = False
             if replay_projection is not None:
@@ -2670,6 +2677,7 @@ class _HTTPBridgeStreamingMixin:
                     stored_count=durable_full_resend_anchor_count,
                     strip_encrypted_client_tool_calls=True,
                     preserve_developer_message_ids=True,
+                    codex_context=codex_context,
                 )
                 if eligibility_projection is None or durable_lookup is None:
                     # A body the projection cannot rebuild carries state that
@@ -4226,7 +4234,7 @@ class _HTTPBridgeStreamingMixin:
         store_context_trimmed_prefix_count = stored_count if store_context_trim_applied else 0
         if store_context_trim_applied or injected_input_items is not None:
             # Re-prepare from the final upstream-shaped payload (post-trim,
-            # post-injection) so the serialized request text, the slim/size
+            # post-injection) so the serialized request text, the size
             # guard, the stored input context, and the usage budget all
             # observe the input actually sent upstream.
             previous_request_state = request_state

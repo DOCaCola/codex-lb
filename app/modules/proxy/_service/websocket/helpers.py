@@ -372,6 +372,7 @@ from app.modules.proxy.owner_quota_loss import (
     owner_quota_loss_message,
 )
 from app.modules.proxy.replay_safety import (
+    is_codex_context_request,
     owner_loss_failure_detail,
     project_responses_input_for_account_neutral_fresh_replay,
     responses_input_suffix_retains_prior_output,
@@ -849,8 +850,8 @@ def _prepare_websocket_request_state_for_account_switch(
         payload = json.loads(request_state.fresh_upstream_request_text)
     except json.JSONDecodeError:
         return None
-    # The size guard never slims a fresh body (an oversized one is not kept), so
-    # this text is the client's complete history after egress normalization.
+    # An oversized fresh body is not kept, so this text is the client's complete
+    # history after egress normalization.
     if not isinstance(payload, dict) or not isinstance(payload.get("input"), list):
         return None
     projected = _project_websocket_full_resend_for_replay(payload, stored_count=stored_count)
@@ -975,12 +976,16 @@ def _project_websocket_full_resend_for_replay(
         return None
     input_items = cast(list[JsonValue], payload["input"])
     evidence = project_responses_input_for_account_neutral_fresh_replay(
-        input_items, stored_count=stored_count, preserve_developer_message_ids=True
+        input_items,
+        stored_count=stored_count,
+        preserve_developer_message_ids=True,
+        codex_context=is_codex_context_request(payload),
     )
     if evidence is None or not responses_input_suffix_retains_prior_output(
         evidence.input_items,
         stored_count=evidence.stored_prefix_count,
         canonical_lite_developer_index=evidence.canonical_lite_developer_index,
+        codex_context=evidence.codex_context,
     ):
         return None
     projection = project_responses_input_for_account_neutral_fresh_replay(input_items, stored_count=stored_count)

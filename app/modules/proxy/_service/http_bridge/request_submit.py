@@ -24,7 +24,6 @@ from app.core.clients.proxy import (  # noqa: F401
     UpstreamProxyRouteTrace,
     _as_image_fetch_session,
     _finalize_responses_lite_reasoning_context,
-    _historical_agent_control_output_occurrences,
     _inline_content_images,
     _inline_input_image_urls,
     _payload_has_responses_lite_websocket_marker,

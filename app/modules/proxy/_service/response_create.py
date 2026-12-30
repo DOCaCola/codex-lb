@@ -6,7 +6,6 @@ import logging
 import re
 import sys
 from collections.abc import Mapping, Sequence
-from copy import deepcopy
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
@@ -14,23 +13,15 @@ from typing import Any, TypeVar, cast
 from uuid import uuid4
 
 from app.core.clients.proxy import (
-    _AGENT_CONTROL_OUTPUT_ITEM_TYPES,
-    _RESPONSE_CREATE_TOOL_OUTPUT_OMISSION_NOTICE,
     CODEX_INSTALLATION_ID_HEADER,
     UPSTREAM_RESPONSE_CREATE_MAX_BYTES,
     ImageFetchSession,
     ProxyResponseError,
-    _agent_control_tool_output_occurrences,
     _finalize_responses_lite_reasoning_context,
     _inline_content_images,
-    _is_inline_image_reference,
     _normalize_responses_lite_websocket_client_metadata,
     _payload_has_responses_lite_websocket_marker,
     _payload_uses_responses_lite,
-    _response_create_inline_image_notice_item,
-    _response_create_recent_suffix_start,
-    _should_slim_historical_tool_output,
-    _slim_historical_response_content,
     _ws_transport_payload_budget_bytes,
     apply_codex_installation_metadata,
 )
@@ -63,9 +54,6 @@ T = TypeVar("T")
 
 _UPSTREAM_RESPONSE_CREATE_MAX_BYTES = UPSTREAM_RESPONSE_CREATE_MAX_BYTES
 _OVERSIZED_RESPONSE_CREATE_LARGEST_ITEMS = 10
-_RESPONSE_CREATE_HISTORY_OMISSION_NOTICE = (
-    "[codex-lb omitted {count} historical input items to fit upstream websocket budget]"
-)
 _OVERSIZED_RESPONSE_CREATE_DUMP_DIR: Path | None = None
 _RESPONSE_CREATE_DUMP_SUFFIX = ".response-create.json.gz"
 _RESPONSE_CREATE_META_SUFFIX = ".meta.json"
@@ -376,54 +364,6 @@ def _response_create_text_with_account_installation_id(
     return json.dumps(upstream_payload, ensure_ascii=True, separators=(",", ":"))
 
 
-def _slim_response_create_payload_for_upstream(
-    payload: dict[str, JsonValue],
-    *,
-    max_bytes: int,
-    protected_agent_control_output_occurrences: Mapping[tuple[str, str], tuple[bool, ...]] | None = None,
-) -> tuple[dict[str, JsonValue], dict[str, int] | None]:
-    input_value = payload.get("input")
-    if not isinstance(input_value, list) or not input_value:
-        return payload, None
-
-    input_items = cast(list[JsonValue], deepcopy(input_value))
-    preserve_from = _response_create_recent_suffix_start(input_items)
-    historical = input_items[:preserve_from]
-    recent = input_items[preserve_from:]
-
-    tool_outputs_slimmed = 0
-    images_slimmed = 0
-    if protected_agent_control_output_occurrences is None:
-        protected_agent_control_output_occurrences = _agent_control_tool_output_occurrences(historical)
-    agent_control_output_counts: dict[tuple[str, str], int] = {}
-
-    slimmed_historical: list[JsonValue] = []
-    for item in historical:
-        (
-            slimmed_item,
-            item_tool_outputs_slimmed,
-            item_images_slimmed,
-        ) = _slim_historical_response_input_item(
-            item,
-            protected_agent_control_output_occurrences=protected_agent_control_output_occurrences,
-            agent_control_output_counts=agent_control_output_counts,
-        )
-        tool_outputs_slimmed += item_tool_outputs_slimmed
-        images_slimmed += item_images_slimmed
-        slimmed_historical.append(slimmed_item)
-
-    candidate_payload = dict(payload)
-    candidate_payload["input"] = slimmed_historical + recent
-
-    if tool_outputs_slimmed == 0 and images_slimmed == 0:
-        return payload, None
-
-    return candidate_payload, {
-        "historical_tool_outputs_slimmed": tool_outputs_slimmed,
-        "historical_images_slimmed": images_slimmed,
-    }
-
-
 def _function_call_output_call_ids(input_items: list[JsonValue]) -> set[str]:
     call_ids: set[str] = set()
     for item in input_items:
@@ -504,67 +444,6 @@ def _response_output_item_done_tool_call(payload: dict[str, JsonValue] | None) -
     if not isinstance(call_id, str) or not call_id:
         return None
     return call_id, item_type
-
-
-def _slim_historical_response_input_item(
-    item: JsonValue,
-    *,
-    protected_agent_control_output_occurrences: Mapping[tuple[str, str], tuple[bool, ...]],
-    agent_control_output_counts: dict[tuple[str, str], int],
-) -> tuple[JsonValue, int, int]:
-    if not is_json_mapping(item):
-        return item, 0, 0
-
-    item_mapping = dict(cast(dict[str, JsonValue], deepcopy(item)))
-    tool_outputs_slimmed = 0
-    images_slimmed = 0
-
-    item_type = item_mapping.get("type")
-    if isinstance(item_type, str) and item_type in _AGENT_CONTROL_OUTPUT_ITEM_TYPES:
-        call_id = item_mapping.get("call_id")
-        if isinstance(call_id, str) and call_id:
-            key = (item_type, call_id)
-            occurrence = agent_control_output_counts.get(key, 0)
-            agent_control_output_counts[key] = occurrence + 1
-            namespaced_flags = protected_agent_control_output_occurrences.get(key, ())
-            if occurrence < len(namespaced_flags) and namespaced_flags[occurrence]:
-                return item_mapping, tool_outputs_slimmed, images_slimmed
-    if isinstance(item_type, str) and item_type in _PENDING_TOOL_CALL_OUTPUT_ITEM_TYPES:
-        output = item_mapping.get("output")
-        if isinstance(output, str):
-            if _should_slim_historical_tool_output(output):
-                item_mapping["output"] = _RESPONSE_CREATE_TOOL_OUTPUT_OMISSION_NOTICE.format(
-                    bytes=len(output.encode("utf-8"))
-                )
-                tool_outputs_slimmed += 1
-        else:
-            slimmed_output, output_images_slimmed = _slim_historical_response_content(output)
-            if output_images_slimmed > 0:
-                item_mapping["output"] = slimmed_output
-                images_slimmed += output_images_slimmed
-
-    content = item_mapping.get("content")
-    slimmed_content, content_images_slimmed = _slim_historical_response_content(content)
-    if content_images_slimmed > 0:
-        item_mapping["content"] = slimmed_content
-        images_slimmed += content_images_slimmed
-
-    if item_type == "input_image" and _is_inline_image_reference(item_mapping.get("image_url")):
-        return _response_create_inline_image_notice_item(), tool_outputs_slimmed, images_slimmed + 1
-
-    return item_mapping, tool_outputs_slimmed, images_slimmed
-
-
-def _response_create_history_omission_notice_item(count: int) -> dict[str, JsonValue]:
-    return {
-        "role": "assistant",
-        "content": [
-            {
-                "type": "output_text",
-                "text": _RESPONSE_CREATE_HISTORY_OMISSION_NOTICE.format(count=count),
-            }
-        ],
-    }
 
 
 async def _inline_top_level_input_image_urls(
@@ -663,7 +542,7 @@ def _enforce_response_create_size_limit(request_state: _WebSocketRequestState) -
 
 
 def _request_text_hosted_screenshot_count(request_text: str) -> int:
-    """Count the hosted screenshots in a rejected request, which slimming cannot replace (#1950).
+    """Count the hosted screenshots in a rejected request, which only the client can remove (#1950).
 
     Runs only on the rejection path, and parses only a request that names a hosted screenshot.
     """

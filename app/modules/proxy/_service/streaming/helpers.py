@@ -4,9 +4,8 @@ import inspect
 import json
 import sys
 from collections.abc import Callable
-from copy import deepcopy
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Literal, Mapping, TypedDict, cast
+from typing import Any, AsyncIterator, Literal, Mapping, TypedDict
 
 from app.core.balancer import (
     PERMANENT_FAILURE_CODES,
@@ -24,7 +23,6 @@ from app.core.clients.proxy import (  # noqa: F401  # noqa: F401
     ImageFetchSession,
     ProxyResponseError,
     UpstreamProxyRouteTrace,
-    _agent_control_tool_output_occurrences,
     _as_image_fetch_session,
     _inline_content_images,
     _inline_input_image_urls,
@@ -1055,54 +1053,6 @@ def _build_stream_incomplete_terminal_event_for_request(
         separators=(",", ":"),
     )
     return downstream_text, event_block, event, payload, event_type
-
-
-def _slim_response_create_payload_for_upstream(
-    payload: dict[str, JsonValue],
-    *,
-    max_bytes: int,
-    protected_agent_control_output_occurrences: Mapping[tuple[str, str], tuple[bool, ...]] | None = None,
-) -> tuple[dict[str, JsonValue], dict[str, int] | None]:
-    input_value = payload.get("input")
-    if not isinstance(input_value, list) or not input_value:
-        return payload, None
-
-    input_items = cast(list[JsonValue], deepcopy(input_value))
-    preserve_from = _facade()._response_create_recent_suffix_start(input_items)
-    historical = input_items[:preserve_from]
-    recent = input_items[preserve_from:]
-
-    tool_outputs_slimmed = 0
-    images_slimmed = 0
-    if protected_agent_control_output_occurrences is None:
-        protected_agent_control_output_occurrences = _agent_control_tool_output_occurrences(historical)
-    agent_control_output_counts: dict[tuple[str, str], int] = {}
-
-    slimmed_historical: list[JsonValue] = []
-    for item in historical:
-        (
-            slimmed_item,
-            item_tool_outputs_slimmed,
-            item_images_slimmed,
-        ) = _facade()._slim_historical_response_input_item(
-            item,
-            protected_agent_control_output_occurrences=protected_agent_control_output_occurrences,
-            agent_control_output_counts=agent_control_output_counts,
-        )
-        tool_outputs_slimmed += item_tool_outputs_slimmed
-        images_slimmed += item_images_slimmed
-        slimmed_historical.append(slimmed_item)
-
-    candidate_payload = dict(payload)
-    candidate_payload["input"] = slimmed_historical + recent
-
-    if tool_outputs_slimmed == 0 and images_slimmed == 0:
-        return payload, None
-
-    return candidate_payload, {
-        "historical_tool_outputs_slimmed": tool_outputs_slimmed,
-        "historical_images_slimmed": images_slimmed,
-    }
 
 
 def _call_stream_with_supported_optional_kwargs(

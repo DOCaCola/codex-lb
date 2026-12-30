@@ -330,10 +330,6 @@ def _inline_top_level_input_image_urls(*args: Any, **kwargs: Any) -> Any:
     return _service_global("_inline_top_level_input_image_urls")(*args, **kwargs)
 
 
-def _slim_response_create_payload_for_upstream(*args: Any, **kwargs: Any) -> Any:
-    return _service_global("_slim_response_create_payload_for_upstream")(*args, **kwargs)
-
-
 def _enforce_response_create_size_limit(*args: Any, **kwargs: Any) -> Any:
     return _service_global("_enforce_response_create_size_limit")(*args, **kwargs)
 

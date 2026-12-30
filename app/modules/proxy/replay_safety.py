@@ -85,7 +85,15 @@ _ACCOUNT_NEUTRAL_CONTENT_FIELDS = {
     "refusal": frozenset({"refusal", "type"}),
     "text": frozenset({"text", "type"}),
 }
-_ANNOTATIONS_FIELD = "annotations"
+_EMPTY_ANSWER_LABELS: Mapping[str, tuple[JsonValue, ...]] = {"annotations": ([],), "logprobs": (None, [])}
+_CODEX_ITEM_ID_PREFIXES = {
+    "additional_tools": "at_",
+    "custom_tool_call": "ctc_",
+    "custom_tool_call_output": "ctco_",
+    "function_call": "fc_",
+    "function_call_output": "fco_",
+    "message": "msg_",
+}
 _ACCOUNT_NEUTRAL_INPUT_ITEM_FIELDS = {
     "additional_tools": frozenset({"role", "tools", "type"}),
     "apply_patch_call": frozenset(
@@ -136,6 +144,7 @@ _ACCOUNT_NEUTRAL_CLIENT_METADATA_FIELDS = frozenset(
         "session_id",
         "thread_id",
         "turn_id",
+        "parent_turn_id",
         "root_turn_id",
         "ws_request_header_x_openai_internal_codex_responses_lite",
         "x-codex-installation-id",
@@ -225,6 +234,8 @@ class AccountNeutralReplayProjection:
     omitted_tool_after_followup: bool = False
     omitted_tool_in_suffix: bool = False
     omitted_tool_after_retained_output: bool = False
+    codex_context: bool = False
+    """The items are the classification view of a Codex context request."""
 
 
 def project_responses_input_for_account_neutral_fresh_replay(
@@ -234,6 +245,7 @@ def project_responses_input_for_account_neutral_fresh_replay(
     preserve_developer_message_ids: bool = False,
     strip_encrypted_client_tool_calls: bool = False,
     hoisted_instruction_positions: Sequence[int] = (),
+    codex_context: bool = False,
 ) -> AccountNeutralReplayProjection | None:
     """Remove known response-owned bookkeeping after durable prefix proof.
 
@@ -242,10 +254,14 @@ def project_responses_input_for_account_neutral_fresh_replay(
     not be serialized as an account-neutral replay payload.
     ``strip_encrypted_client_tool_calls`` is for the verified HTTP bridge resend.
     Its caller still has to validate the projected history and output pairs.
+    ``codex_context`` is classification-only as well: it reads the history through
+    ``_codex_context_view``, which drops labels the replay itself still carries.
     """
 
     if stored_count <= 0 or stored_count > len(input_items):
         return None
+    if codex_context:
+        input_items, stored_count = _codex_context_view(input_items, stored_count=stored_count)
 
     projected_items: list[JsonValue] = []
     projected_stored_count = 0
@@ -292,6 +308,7 @@ def project_responses_input_for_account_neutral_fresh_replay(
         omitted_tool_after_followup=omitted_tool_after_followup,
         omitted_tool_in_suffix=omitted_tool_in_suffix,
         omitted_tool_after_retained_output=omitted_tool_after_retained_output,
+        codex_context=codex_context,
     )
 
 
@@ -454,14 +471,21 @@ def responses_input_suffix_retains_prior_output(
     stored_count: int,
     canonical_lite_developer_index: int | None = None,
     allow_same_owner_agent_messages: bool = False,
+    codex_context: bool = False,
 ) -> bool:
-    """Prove that a stored input prefix is followed by prior output and new input."""
+    """Prove that a stored input prefix is followed by prior output and new input.
+
+    ``codex_context`` says the items are a Codex context view. Codex adds its own
+    developer messages between settled steps there; they are neither prior output
+    nor new input.
+    """
 
     if stored_count <= 0 or len(input_items) <= stored_count:
         return False
     prefix_state = _direct_tool_call_prefix_state(
         input_items[:stored_count],
         canonical_lite_developer_index=canonical_lite_developer_index,
+        codex_context=codex_context,
     )
     if prefix_state is None:
         return False
@@ -529,6 +553,12 @@ def responses_input_suffix_retains_prior_output(
             fresh_followup_seen = True
             fresh_followup_count += 1
             fresh_followup_is_user_message = item_type in (None, "message") and item.get("role") == "user"
+            continue
+        if (
+            codex_context
+            and not pending_suffix_calls
+            and _historical_pending_developer_message_is_transparent(item, item_type=item_type)
+        ):
             continue
         if _fresh_developer_message_is_transparent(item):
             if (
@@ -609,6 +639,8 @@ def _pending_prefix_matches_manifest(
 
 def project_responses_input_retaining_prior_output(
     input_items: list[JsonValue],
+    *,
+    codex_context: bool = False,
 ) -> AccountNeutralReplayProjection | None:
     """Project a full resend whose final assistant turn precedes fresh input."""
 
@@ -620,17 +652,21 @@ def project_responses_input_retaining_prior_output(
             break
     if last_assistant_index is None or last_assistant_index == 0:
         return None
-    projection = project_responses_input_for_account_neutral_fresh_replay(
+    evidence = project_responses_input_for_account_neutral_fresh_replay(
         input_items,
         stored_count=last_assistant_index,
+        codex_context=codex_context,
     )
-    if projection is None or not responses_input_suffix_retains_prior_output(
-        projection.input_items,
-        stored_count=projection.stored_prefix_count,
-        canonical_lite_developer_index=projection.canonical_lite_developer_index,
+    if evidence is None or not responses_input_suffix_retains_prior_output(
+        evidence.input_items,
+        stored_count=evidence.stored_prefix_count,
+        canonical_lite_developer_index=evidence.canonical_lite_developer_index,
+        codex_context=codex_context,
     ):
         return None
-    return projection
+    if not codex_context:
+        return evidence
+    return project_responses_input_for_account_neutral_fresh_replay(input_items, stored_count=last_assistant_index)
 
 
 def responses_input_suffix_matches_pending_tool_calls(
@@ -640,6 +676,7 @@ def responses_input_suffix_matches_pending_tool_calls(
     pending_tool_calls: Mapping[str, str],
     canonical_lite_developer_index: int | None = None,
     allow_same_owner_agent_messages: bool = False,
+    codex_context: bool = False,
 ) -> bool:
     """Prove the suffix exactly settles the durable prior-response call manifest."""
 
@@ -649,6 +686,7 @@ def responses_input_suffix_matches_pending_tool_calls(
         input_items[:stored_count],
         allow_historical_developer_interleave=True,
         canonical_lite_developer_index=canonical_lite_developer_index,
+        codex_context=codex_context,
     )
     if prefix_state is None:
         return False
@@ -661,6 +699,8 @@ def responses_input_suffix_matches_pending_tool_calls(
     elif prefix_seen_call_ids & pending_tool_calls.keys():
         return False
     suffix = input_items[stored_count:]
+    if codex_context:
+        suffix = _without_settled_developer_messages(suffix, pending_calls=prefix_pending_calls)
     if allow_same_owner_agent_messages:
         # New subagent input may follow the settled response, but cannot stand
         # in for a missing call/output or interrupt a parallel call batch. Only
@@ -757,6 +797,7 @@ def responses_replay_projection_retains_required_context(
             pending_tool_calls=pending_tool_calls,
             canonical_lite_developer_index=replay_projection.canonical_lite_developer_index,
             allow_same_owner_agent_messages=allow_same_owner_agent_messages,
+            codex_context=replay_projection.codex_context,
         ):
             return True
         return responses_input_suffix_retains_prior_output(
@@ -764,17 +805,20 @@ def responses_replay_projection_retains_required_context(
             stored_count=replay_projection.stored_prefix_count,
             canonical_lite_developer_index=replay_projection.canonical_lite_developer_index,
             allow_same_owner_agent_messages=allow_same_owner_agent_messages,
+            codex_context=replay_projection.codex_context,
         ) and _suffix_settles_pending_tool_manifest(
             replay_projection.input_items,
             stored_count=replay_projection.stored_prefix_count,
             pending_tool_calls=pending_tool_calls,
             canonical_lite_developer_index=replay_projection.canonical_lite_developer_index,
+            codex_context=replay_projection.codex_context,
         )
     return responses_input_suffix_retains_prior_output(
         replay_projection.input_items,
         stored_count=replay_projection.stored_prefix_count,
         canonical_lite_developer_index=replay_projection.canonical_lite_developer_index,
         allow_same_owner_agent_messages=allow_same_owner_agent_messages,
+        codex_context=replay_projection.codex_context,
     )
 
 
@@ -784,6 +828,7 @@ def _suffix_settles_pending_tool_manifest(
     stored_count: int,
     pending_tool_calls: Mapping[str, str],
     canonical_lite_developer_index: int | None = None,
+    codex_context: bool = False,
 ) -> bool:
     """Return whether the suffix before the first assistant boundary exactly settles the manifest."""
 
@@ -795,6 +840,7 @@ def _suffix_settles_pending_tool_manifest(
         input_items[:stored_count],
         allow_historical_developer_interleave=True,
         canonical_lite_developer_index=canonical_lite_developer_index,
+        codex_context=codex_context,
     )
     if prefix_state is None:
         return False
@@ -883,11 +929,14 @@ def responses_suffix_has_response_owned_prefix_settling_output_ids(
     *,
     stored_count: int,
     pending_tool_calls: Mapping[str, str] | None,
+    codex_context: bool = False,
 ) -> bool:
     """Return whether raw suffix outputs settling pending manifest calls carry response-owned IDs."""
 
     if stored_count <= 0 or len(input_items) <= stored_count or not pending_tool_calls:
         return False
+    if codex_context:
+        input_items, stored_count = _codex_context_view(input_items, stored_count=stored_count)
     return _suffix_has_response_owned_prefix_settling_output_ids(
         input_items[stored_count:],
         prefix_pending={},
@@ -900,6 +949,7 @@ def responses_input_suffix_has_response_owned_prefix_settling_output_ids(
     *,
     stored_count: int,
     pending_tool_calls: Mapping[str, str] | None,
+    codex_context: bool = False,
 ) -> bool:
     """Return whether raw prefix-settling outputs carry response-owned IDs.
 
@@ -907,15 +957,19 @@ def responses_input_suffix_has_response_owned_prefix_settling_output_ids(
     Responses-Lite developer position is recomputed against the raw items. An
     unparseable prefix or a conflicting recorded manifest fails closed. Pending calls count even
     without a manifest. A recorded call can be supplied freshly in the suffix
-    only when the raw prefix has no pending calls.
+    only when the raw prefix has no pending calls. ``codex_context`` sets aside
+    the item IDs Codex generated itself, which name no upstream object.
     """
 
     if stored_count <= 0 or len(input_items) <= stored_count:
         return False
+    if codex_context:
+        input_items, stored_count = _codex_context_view(input_items, stored_count=stored_count)
     prefix_state = _direct_tool_call_prefix_state(
         input_items[:stored_count],
         allow_historical_developer_interleave=True,
         canonical_lite_developer_index=_canonical_lite_developer_index(input_items, stored_count=stored_count),
+        codex_context=codex_context,
     )
     if prefix_state is None:
         return True
@@ -1161,6 +1215,7 @@ def _direct_tool_call_prefix_state(
     *,
     allow_historical_developer_interleave: bool = False,
     canonical_lite_developer_index: int | None = None,
+    codex_context: bool = False,
 ) -> tuple[deque[tuple[str, str]], set[str]] | None:
     pending_calls: deque[tuple[str, str]] = deque()
     seen_call_ids: set[str] = set()
@@ -1191,6 +1246,8 @@ def _direct_tool_call_prefix_state(
                 canonical_lite_developer_index is not None and index == canonical_lite_developer_index
             )
             if developer_message_is_transparent and occupies_canonical_lite_position:
+                continue
+            if developer_message_is_transparent and codex_context and not pending_calls:
                 continue
             historical_interleave_is_bounded = (
                 allow_historical_developer_interleave
@@ -1264,6 +1321,32 @@ def _historical_pending_developer_message_is_transparent(
         and _input_item_has_only_known_fields(item, item_type)
         and _message_has_valid_account_neutral_content(item)
     )
+
+
+def _without_settled_developer_messages(
+    suffix: list[JsonValue],
+    *,
+    pending_calls: Sequence[tuple[str, str]],
+) -> list[JsonValue]:
+    """Drop the developer messages Codex added while no tool call was waiting for its result."""
+
+    open_call_ids = {call_id for _call_type, call_id in pending_calls}
+    retained: list[JsonValue] = []
+    for item in suffix:
+        if isinstance(item, dict):
+            item_type = item.get("type")
+            call_id = item.get("call_id")
+            if not open_call_ids and _historical_pending_developer_message_is_transparent(
+                item, item_type=item_type if isinstance(item_type, str) else None
+            ):
+                continue
+            if isinstance(call_id, str):
+                if _is_one_of(item_type, _TOOL_CALL_TYPES):
+                    open_call_ids.add(call_id)
+                elif _is_one_of(item_type, _TOOL_CALL_TYPE_BY_OUTPUT_TYPE):
+                    open_call_ids.discard(call_id)
+        retained.append(item)
+    return retained
 
 
 def _fresh_developer_interleave_is_bounded(
@@ -1463,7 +1546,8 @@ def _tool_output_is_self_contained(item_type: str, item: Mapping[str, JsonValue]
         isinstance(output, list)
         and bool(output)
         and all(
-            isinstance(part, dict) and _input_content_part_is_self_contained(part, allow_output=False)
+            isinstance(part, dict)
+            and _input_content_part_is_self_contained(part, allow_output=False, allow_empty_text=True)
             for part in output
         )
     )
@@ -1500,12 +1584,10 @@ def account_neutral_fresh_replay_refusal(payload: Mapping[str, JsonValue]) -> st
     roles only; it never contains request content.
     """
 
-    reasoning = payload.get("reasoning")
-    if isinstance(reasoning, dict) and reasoning.get("context") == "all_turns":
-        projected = _codex_context_replay_projection(payload)
-        if projected is None:
-            return "codex_context"
-        payload = projected
+    raw_input = payload.get("input")
+    if is_codex_context_request(payload) and isinstance(raw_input, list):
+        view, _stored_count = _codex_context_view(raw_input, stored_count=len(raw_input))
+        payload = {**payload, "input": view}
 
     for handle in ("conversation", "previous_response_id", "prompt"):
         if payload.get(handle) not in (None, ""):
@@ -1581,55 +1663,94 @@ def _stream_options_are_account_neutral(stream_options: JsonValue | None) -> boo
     )
 
 
-def _codex_context_replay_projection(payload: Mapping[str, JsonValue]) -> dict[str, JsonValue] | None:
-    """Classify inline client labels without removing anything from the wire body."""
+def is_codex_context_request(payload: Mapping[str, JsonValue]) -> bool:
+    """Whether the request resends the history Codex keeps, with Codex's own labels on it."""
 
-    projected = dict(payload)
-    input_value = payload.get("input")
-    if not isinstance(input_value, list):
-        return projected
-    items: list[JsonValue] = []
-    for item in input_value:
+    reasoning = payload.get("reasoning")
+    return isinstance(reasoning, dict) and reasoning.get("context") == "all_turns"
+
+
+def _codex_context_view(input_items: list[JsonValue], *, stored_count: int) -> tuple[list[JsonValue], int]:
+    """Read a Codex history without the labels Codex writes itself.
+
+    The view is for classification only; the labels stay on the wire. An effort
+    change is client configuration rather than history, so the view leaves it out
+    and the returned count is the stored prefix's length within the view.
+    """
+
+    view: list[JsonValue] = []
+    view_stored_count = 0
+    for index, item in enumerate(input_items):
         if not isinstance(item, dict):
-            return None
-        candidate = dict(item)
-        item_type = item.get("type")
-        if item_type is not None and not isinstance(item_type, str):
-            return None
-        prefixes = {
-            "function_call": "fc_",
-            "function_call_output": "fco_",
-            "custom_tool_call": "ctc_",
-            "custom_tool_call_output": "ctco_",
-        }
-        if item_type in (None, "message", "additional_tools") or item_type in prefixes:
-            identifier = item.get("id")
-            if identifier not in (None, ""):
-                prefix = prefixes.get(item_type, "at_" if item_type == "additional_tools" else "msg_")
-                server_label = item_type in {"function_call", "custom_tool_call"} or (
-                    item_type == "message" and item.get("role") == "assistant"
-                )
-                if not _is_codex_local_item_id(identifier, prefix) and not (
-                    server_label
-                    and isinstance(identifier, str)
-                    and identifier.startswith(prefix)
-                    and len(identifier[len(prefix) :]) == 50
-                    and all(character in "0123456789abcdef" for character in identifier[len(prefix) :])
-                ):
-                    return None
-                candidate.pop("id")
-            metadata = item.get(_INTERNAL_CHAT_MESSAGE_METADATA_FIELD)
-            if metadata is not None:
-                if item_type == "additional_tools" or not _codex_transcript_metadata_is_account_neutral(metadata):
-                    return None
-                candidate.pop(_INTERNAL_CHAT_MESSAGE_METADATA_FIELD)
-            if item_type in {"function_call", "custom_tool_call"} and "namespace" in item:
-                if not _is_nonblank_string(item["namespace"]):
-                    return None
-                candidate.pop("namespace")
-        items.append(candidate)
-    projected["input"] = items
-    return projected
+            view.append(item)
+        elif not _is_codex_effort_change(item):
+            view.append(_without_codex_context_labels(item))
+        if index + 1 == stored_count:
+            view_stored_count = len(view)
+    return view, view_stored_count
+
+
+def _is_codex_effort_change(item: Mapping[str, JsonValue]) -> bool:
+    return (
+        set(item) == {"reasoning", "type"}
+        and item["type"] == "configuration_update"
+        and isinstance(item["reasoning"], dict)
+        and _reasoning_config_is_account_neutral(item["reasoning"])
+    )
+
+
+def _without_codex_context_labels(item: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """Remove Codex's own labels from an item, or return it untouched.
+
+    A label Codex did not write leaves the whole item as it is, so the strict
+    checks refuse it by name.
+    """
+
+    item_type = item.get("type", "message")
+    if item_type is None:
+        item_type = "message"
+    if not _is_one_of(item_type, _CODEX_ITEM_ID_PREFIXES) or _is_host_automation_heartbeat_input(item):
+        return item
+    unlabelled = dict(item)
+    identifier = item.get("id")
+    if identifier not in (None, ""):
+        if not _is_codex_history_item_id(identifier, item):
+            return item
+        del unlabelled["id"]
+    metadata = item.get(_INTERNAL_CHAT_MESSAGE_METADATA_FIELD)
+    if metadata is not None:
+        if item_type == "additional_tools" or not _codex_transcript_metadata_is_account_neutral(metadata):
+            return item
+        del unlabelled[_INTERNAL_CHAT_MESSAGE_METADATA_FIELD]
+        turn_id = cast(dict[str, JsonValue], metadata).get("turn_id")
+        if turn_id is not None:
+            unlabelled[_INTERNAL_CHAT_MESSAGE_METADATA_FIELD] = {"turn_id": turn_id}
+    if _is_one_of(item_type, {"function_call", "custom_tool_call"}) and "namespace" in item:
+        if not _is_nonblank_string(item["namespace"]):
+            return item
+        del unlabelled["namespace"]
+    if item_type == "message" and item.get("role") == "assistant":
+        return _without_empty_answer_labels(unlabelled) or item
+    return unlabelled
+
+
+def _is_codex_history_item_id(identifier: JsonValue, item: Mapping[str, JsonValue]) -> bool:
+    """Whether Codex generated this ID, or kept it from an answer it received."""
+
+    item_type = item.get("type")
+    prefix = _CODEX_ITEM_ID_PREFIXES[item_type if isinstance(item_type, str) else "message"]
+    if _is_codex_local_item_id(identifier, prefix):
+        return True
+    return (
+        (
+            _is_one_of(item_type, {"function_call", "custom_tool_call"})
+            or (item_type == "message" and item.get("role") == "assistant")
+        )
+        and isinstance(identifier, str)
+        and identifier.startswith(prefix)
+        and len(identifier[len(prefix) :]) == 50
+        and all(character in "0123456789abcdef" for character in identifier[len(prefix) :])
+    )
 
 
 def _is_codex_local_item_id(value: JsonValue, prefix: str) -> bool:
@@ -1643,7 +1764,12 @@ def _is_codex_local_item_id(value: JsonValue, prefix: str) -> bool:
 
 
 def _codex_transcript_metadata_is_account_neutral(value: JsonValue) -> bool:
-    if not isinstance(value, dict) or not set(value) <= {"turn_id", "create_time", "content_item_kinds"}:
+    if not isinstance(value, dict) or not set(value) <= {
+        "content_item_kinds",
+        "content_item_metadata",
+        "create_time",
+        "turn_id",
+    }:
         return False
     if "turn_id" in value and not _is_nonblank_string(value["turn_id"]):
         return False
@@ -1657,7 +1783,25 @@ def _codex_transcript_metadata_is_account_neutral(value: JsonValue) -> bool:
         kinds = value["content_item_kinds"]
         if not isinstance(kinds, list) or not kinds or not all(_is_nonblank_string(kind) for kind in kinds):
             return False
+    if "content_item_metadata" in value:
+        entries = value["content_item_metadata"]
+        if not isinstance(entries, list) or not entries or not all(map(_is_codex_content_provenance, entries)):
+            return False
     return True
+
+
+def _is_codex_content_provenance(entry: JsonValue) -> bool:
+    """Whether an entry only says which part of Codex wrote the content."""
+
+    if not isinstance(entry, dict) or set(entry) != {"provenance"}:
+        return False
+    provenance = entry["provenance"]
+    return (
+        isinstance(provenance, dict)
+        and bool(provenance)
+        and all(isinstance(value, bool) or _is_nonblank_string(value) for value in provenance.values())
+        and not _contains_account_scoped_input_state(provenance)
+    )
 
 
 def _text_controls_are_account_neutral(text: JsonValue | None) -> bool:
@@ -1944,6 +2088,7 @@ def _input_content_part_is_self_contained(
     part: Mapping[str, JsonValue],
     *,
     allow_output: bool,
+    allow_empty_text: bool = False,
 ) -> bool:
     part_type = part.get("type")
     if not _is_one_of(part_type, _ACCOUNT_NEUTRAL_MESSAGE_CONTENT_TYPES):
@@ -1951,7 +2096,7 @@ def _input_content_part_is_self_contained(
     if any(key not in _ACCOUNT_NEUTRAL_CONTENT_FIELDS[cast(str, part_type)] for key in part):
         return False
     if part_type in {"input_text", "text"} or (allow_output and part_type == "output_text"):
-        return _is_nonblank_string(part.get("text"))
+        return _is_nonblank_string(part.get("text")) or (allow_empty_text and part.get("text") == "")
     if allow_output and part_type == "refusal":
         return _is_nonblank_string(part.get("refusal"))
     if part_type == "input_image":
@@ -2247,7 +2392,8 @@ def _relocation_comparison_key(item: JsonValue) -> object:
 
     A message is its role and what was said in it; a tool call is which call it
     is and what it was asked; a tool output is which call it answers and what it
-    answered; a tool bundle is which tools it declares. Nothing else is read, so
+    answered; a tool bundle is which tools it declares; an effort change is the
+    reasoning settings it switches to. Nothing else is read, so
     how an item was recorded cannot decide whether one input restates another --
     the owner's item id, the ``status`` it was spooled under, the ``phase`` it
     was tagged with, the ``annotations`` on every part the Responses API produces
@@ -2288,6 +2434,8 @@ def _relocation_comparison_key(item: JsonValue) -> object:
         return ("message", "user", (_relocation_content_part_identity(item),))
     if item_type == "additional_tools":
         return (item_type, item.get("role"), _relocation_declared_tools_identity(item.get("tools")))
+    if item_type == "configuration_update":
+        return (item_type, _relocation_reasoning_identity(item.get("reasoning")))
     if item_type == "tool_search_call":
         return (
             item_type,
@@ -2309,6 +2457,14 @@ def _relocation_comparison_key(item: JsonValue) -> object:
         outcome = item.get("status") if item_type == "apply_patch_call_output" and output is None else None
         return (item_type, item.get("call_id"), _relocation_tool_result_identity(output), outcome)
     return object()
+
+
+def _relocation_reasoning_identity(reasoning: JsonValue | None) -> object:
+    if not isinstance(reasoning, Mapping):
+        return object()
+    return tuple(
+        _relocation_opaque_identity(reasoning.get(field)) for field in sorted(_ACCOUNT_NEUTRAL_REASONING_CONFIG_FIELDS)
+    )
 
 
 def _relocation_tool_search_arguments_identity(value: JsonValue | None) -> object:
@@ -2501,11 +2657,12 @@ def _durable_turn_byte_size(operation: object, events: object) -> int:
 def _account_neutral_replay_items(input_items: list[JsonValue]) -> list[JsonValue] | None:
     """``input_items`` with their former owner's response-owned bookkeeping removed.
 
-    Beyond the shared projection this drops ``annotations``, which the Responses
-    API attaches to every assistant ``output_text`` part it produces. The strict
-    predicate does not admit the field, and widening it there would also widen
-    what the already-shipped fresh-replay admission accepts, so the rebuild edits
-    the items it owns instead. A populated list names file, container-file and
+    Beyond the shared projection this drops the empty ``annotations`` and
+    ``logprobs`` the Responses API attaches to the assistant ``output_text`` parts
+    it produces. The strict predicate does not admit the fields, and widening it
+    there would also widen what the already-shipped fresh-replay admission
+    accepts, so the rebuild edits the items it owns instead. A populated list
+    names file, container-file and
     URL citations minted against the account that produced the turn, and nothing
     resolves those elsewhere, so it keeps the turn owner-bound.
     """
@@ -2515,24 +2672,29 @@ def _account_neutral_replay_items(input_items: list[JsonValue]) -> list[JsonValu
         projected_item = _project_account_neutral_replay_item(item, preserve_developer_message_ids=False)
         if projected_item is None:
             continue
-        without_annotations = _content_without_portable_annotations(projected_item)
-        if without_annotations is None:
+        if not isinstance(projected_item, dict):
+            projected_items.append(projected_item)
+            continue
+        without_answer_labels = _without_empty_answer_labels(projected_item)
+        if without_answer_labels is None:
             return None
-        projected_items.append(without_annotations)
+        projected_items.append(without_answer_labels)
     return projected_items
 
 
-def _content_without_portable_annotations(item: JsonValue) -> JsonValue | None:
-    if not isinstance(item, dict) or not isinstance(item.get("content"), list):
+def _without_empty_answer_labels(item: dict[str, JsonValue]) -> dict[str, JsonValue] | None:
+    """Drop the empty labels the API puts on answer text, or ``None`` when one of them holds something."""
+
+    if not isinstance(item.get("content"), list):
         return item
     parts: list[JsonValue] = []
     for part in cast(list[JsonValue], item["content"]):
-        if not isinstance(part, dict) or _ANNOTATIONS_FIELD not in part:
+        if not isinstance(part, dict):
             parts.append(part)
             continue
-        if part[_ANNOTATIONS_FIELD] != []:
+        if any(field in part and part[field] not in empty for field, empty in _EMPTY_ANSWER_LABELS.items()):
             return None
-        parts.append({key: value for key, value in part.items() if key != _ANNOTATIONS_FIELD})
+        parts.append({key: value for key, value in part.items() if key not in _EMPTY_ANSWER_LABELS})
     return {**item, "content": cast(JsonValue, parts)}
 
 

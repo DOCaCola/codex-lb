@@ -606,6 +606,11 @@ class ResponsesReasoning(BaseModel):
     effort: str | None = None
     summary: str | None = None
 
+    @property
+    def is_codex_context(self) -> bool:
+        """Whether the client resends the history Codex keeps (``context: "all_turns"``)."""
+        return (self.model_extra or {}).get("context") == "all_turns"
+
 
 class ResponsesTextFormat(BaseModel):
     model_config = ConfigDict(extra="allow", populate_by_name=True, serialize_by_alias=True)
@@ -1591,8 +1596,8 @@ def _compact_elide_inline_images(value: JsonValue) -> tuple[JsonValue, bool]:
 def hosted_computer_screenshot_count(items: Iterable[JsonValue]) -> int:
     """Count hosted ``computer_call_output`` screenshots that carry inline image bytes.
 
-    Neither compact preparation nor ``response.create`` slimming can replace one: a
-    ``computer_screenshot`` output has no schema-valid text placeholder yet (#1950).
+    Compact preparation cannot replace one: a ``computer_screenshot`` output has no
+    schema-valid text placeholder yet (#1950).
     """
 
     count = 0

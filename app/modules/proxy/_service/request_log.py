@@ -137,7 +137,7 @@ class _RequestLogMixin:
         # wait. Not persisted; it only keeps the row out of the latency cohort samples.
         upstream_retried: bool = False,
         # Start-to-upstream-send latency: how much of ``latency_first_token_ms``
-        # is local pre-send work (bridge session lookup / reconnect / slimming,
+        # is local pre-send work (bridge session lookup / reconnect,
         # WebSocket owner binding). Not persisted; the TTFT cohort sample is
         # ``latency_first_token_ms - latency_upstream_send_ms``, so the account
         # is only charged from its ``response.create`` send. ``None`` means the

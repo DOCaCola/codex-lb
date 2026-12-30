@@ -1533,6 +1533,13 @@ async def _process_upstream_websocket_transport_end(
     # already-sent response.create was accepted. Keep it account-neutral and
     # terminal: replay here could duplicate work, billing, or tool side effects.
     account_neutral = is_account_neutral_websocket_error_code(message_error_code)
+    # A connection that ended without an upstream close frame is evidence about
+    # the transport, not the account. It only skips the health write; replay
+    # rules are unchanged.
+    frameless_drop = getattr(message, "transport_ended", False) and _facade()._is_account_neutral_transport_drop(
+        message.close_code,
+        close_frame_received=getattr(message, "close_frame_received", False),
+    )
     if account_neutral or payload_too_large_close:
         replay_refusal_reasons.append("message_too_big_close" if payload_too_large_close else "account_neutral_close")
         if any(state.last_downstream_sequence_number is not None for state in reader_owned):
@@ -1601,7 +1608,8 @@ async def _process_upstream_websocket_transport_end(
         downstream_activity=downstream_activity,
         penalize_account=not account_neutral
         and not is_upstream_lifecycle_close(message)
-        and not payload_too_large_close,
+        and not payload_too_large_close
+        and not frameless_drop,
         suppress_sequenced_downstream_errors=sequenced_downstream_replay_refused,
     )
     # A terminal receive can race the outer session cleanup, especially when
@@ -8184,7 +8192,7 @@ class _WebSocketMixin:
             upstream_terminal_at = clock_for(proxy).monotonic()
         # First-token clock start: the TTFT cohort sample is measured from the
         # ``response.create`` send, so bridge pre-send work (session lookup,
-        # reconnect, prewarm, image inlining, slimming) that ``started_at``
+        # reconnect, prewarm, image inlining) that ``started_at``
         # precedes is never attributed to the account. A turn without a send
         # stamp cannot anchor a sample and the funnel drops it.
         upstream_sent_at = request_state.response_create_sent_at

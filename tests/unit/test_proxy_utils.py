@@ -27,8 +27,6 @@ import zstandard
 from aiohttp.client_exceptions import ClientConnectorCertificateError
 from aiohttp.client_reqrep import ConnectionKey, RequestInfo
 from fastapi import WebSocket
-from hypothesis import given, settings
-from hypothesis import strategies as st
 from multidict import CIMultiDict
 from starlette.requests import Request
 from starlette.responses import StreamingResponse
@@ -134,7 +132,6 @@ from app.modules.usage.repository import AccountUsageLimitSnapshot, AdditionalUs
 from app.modules.usage.updater import UsageUpdater
 from tests.simulation.virtual_time import VirtualClock, VirtualScheduler
 from tests.unit._proxy_test_helpers import WindowsOSError, runtime_basic_auth_url
-from tests.unit.hypothesis_strategies import json_objects, json_values
 
 pytestmark = pytest.mark.unit
 
@@ -35008,398 +35005,6 @@ async def test_websocket_full_resend_allows_explicit_previous_response_id() -> N
     )
 
 
-def test_slim_response_create_payload_rewrites_top_level_historical_input_image():
-    payload: dict[str, JsonValue] = {
-        "type": "response.create",
-        "model": "gpt-5.1",
-        "input": [
-            {"type": "input_image", "image_url": "data:image/png;base64," + ("A" * 1500)},
-            {"role": "user", "content": [{"type": "input_text", "text": "ping"}]},
-        ],
-    }
-
-    slimmed_payload, summary = proxy_service._slim_response_create_payload_for_upstream(payload, max_bytes=256)
-    slimmed_input = cast(list[JsonValue], slimmed_payload["input"])
-
-    assert summary is not None
-    assert summary["historical_images_slimmed"] == 1
-    assert slimmed_input[0] == {
-        "role": "user",
-        "content": [{"type": "input_text", "text": proxy_service._RESPONSE_CREATE_IMAGE_OMISSION_NOTICE}],
-    }
-    assert slimmed_input[-1] == {"role": "user", "content": [{"type": "input_text", "text": "ping"}]}
-
-
-def test_slim_response_create_preserves_all_items_when_no_user_message():
-    payload: dict[str, JsonValue] = {
-        "type": "response.create",
-        "model": "gpt-5.1",
-        "input": [
-            {"type": "function_call_output", "call_id": "call_1", "output": "A" * 2000},
-            {"type": "function_call_output", "call_id": "call_2", "output": "B" * 2000},
-        ],
-    }
-
-    slimmed_payload, summary = proxy_service._slim_response_create_payload_for_upstream(payload, max_bytes=256)
-
-    slimmed_input = cast(list[JsonValue], slimmed_payload["input"])
-    assert len(slimmed_input) == 2
-    first = slimmed_input[0]
-    second = slimmed_input[1]
-    assert isinstance(first, dict) and first["call_id"] == "call_1"
-    assert isinstance(second, dict) and second["call_id"] == "call_2"
-    assert summary is None
-
-
-def test_slim_response_create_handles_object_valued_content_image():
-    payload: dict[str, JsonValue] = {
-        "type": "response.create",
-        "model": "gpt-5.1",
-        "input": [
-            {
-                "role": "user",
-                "content": {"type": "input_image", "image_url": "data:image/png;base64," + ("A" * 1500)},
-            },
-            {"role": "user", "content": [{"type": "input_text", "text": "describe this"}]},
-        ],
-    }
-
-    slimmed_payload, summary = proxy_service._slim_response_create_payload_for_upstream(payload, max_bytes=4096)
-    slimmed_input = cast(list[JsonValue], slimmed_payload["input"])
-
-    assert isinstance(summary, dict)
-    assert summary["historical_images_slimmed"] == 1
-    assert len(slimmed_input) == 2
-    first_item = slimmed_input[0]
-    assert isinstance(first_item, dict)
-    first_content = first_item["content"]
-    assert isinstance(first_content, dict)
-    assert first_content["type"] == "input_text"
-
-
-def test_slim_response_create_rewrites_images_nested_in_tool_output_parts():
-    image_part = {"type": "input_image", "image_url": "data:image/png;base64," + ("A" * 1500)}
-    payload: dict[str, JsonValue] = {
-        "type": "response.create",
-        "model": "gpt-5.1",
-        "input": [
-            {
-                "type": "custom_tool_call_output",
-                "call_id": "call_1",
-                "output": [{"type": "input_text", "text": "screenshot taken"}, dict(image_part)],
-            },
-            {
-                "type": "function_call_output",
-                "call_id": "call_2",
-                "output": [dict(image_part)],
-            },
-            {"role": "user", "content": [{"type": "input_text", "text": "latest turn"}]},
-        ],
-    }
-
-    slimmed_payload, summary = proxy_service._slim_response_create_payload_for_upstream(payload, max_bytes=256)
-    slimmed_input = cast(list[JsonValue], slimmed_payload["input"])
-
-    assert summary is not None
-    assert summary["historical_images_slimmed"] == 2
-    first_item = slimmed_input[0]
-    assert isinstance(first_item, dict)
-    assert first_item["output"] == [
-        {"type": "input_text", "text": "screenshot taken"},
-        {"type": "input_text", "text": proxy_service._RESPONSE_CREATE_IMAGE_OMISSION_NOTICE},
-    ]
-    second_item = slimmed_input[1]
-    assert isinstance(second_item, dict)
-    assert second_item["output"] == [
-        {"type": "input_text", "text": proxy_service._RESPONSE_CREATE_IMAGE_OMISSION_NOTICE}
-    ]
-    assert slimmed_input[-1] == {"role": "user", "content": [{"type": "input_text", "text": "latest turn"}]}
-
-
-def test_slim_response_create_slims_oversized_custom_and_apply_patch_string_outputs():
-    payload: dict[str, JsonValue] = {
-        "type": "response.create",
-        "model": "gpt-5.1",
-        "input": [
-            {"type": "custom_tool_call_output", "call_id": "call_1", "output": "A" * (33 * 1024)},
-            {
-                "type": "apply_patch_call_output",
-                "call_id": "call_2",
-                "status": "completed",
-                "output": "B" * (33 * 1024),
-            },
-            {"role": "user", "content": [{"type": "input_text", "text": "latest turn"}]},
-        ],
-    }
-
-    slimmed_payload, summary = proxy_service._slim_response_create_payload_for_upstream(payload, max_bytes=256)
-    slimmed_input = cast(list[JsonValue], slimmed_payload["input"])
-
-    assert summary is not None
-    assert summary["historical_tool_outputs_slimmed"] == 2
-    for index in (0, 1):
-        item = slimmed_input[index]
-        assert isinstance(item, dict)
-        assert item["output"] == proxy_service._RESPONSE_CREATE_TOOL_OUTPUT_OMISSION_NOTICE.format(bytes=33 * 1024)
-    second_item = slimmed_input[1]
-    assert isinstance(second_item, dict)
-    assert second_item["status"] == "completed"
-
-
-@pytest.mark.parametrize(
-    "slimmer",
-    [
-        pytest.param(streaming_helpers_module._slim_response_create_payload_for_upstream, id="service-bridge"),
-        pytest.param(proxy_module._slim_response_create_payload_for_upstream, id="core-websocket"),
-    ],
-)
-def test_slim_response_create_preserves_only_namespaced_agent_control_outputs(slimmer):
-    agent_wait_output = "agent-wait-result:" + ("a" * (33 * 1024))
-    bare_name_user_tool_output = "user-wait-result:" + ("b" * (33 * 1024))
-    shell_output = "shell-result:" + ("c" * (33 * 1024))
-    payload: dict[str, JsonValue] = {
-        "type": "response.create",
-        "model": "gpt-5.1",
-        "input": [
-            {
-                "type": "function_call",
-                "namespace": "multi_agent_v1",
-                "name": "wait_agent",
-                "call_id": "call_agent_wait",
-                "arguments": '{"timeout_ms":120000}',
-            },
-            {"type": "function_call_output", "call_id": "call_agent_wait", "output": agent_wait_output},
-            {
-                "type": "function_call",
-                "name": "wait_agent",
-                "call_id": "call_user_wait",
-                "arguments": "{}",
-            },
-            {"type": "function_call_output", "call_id": "call_user_wait", "output": bare_name_user_tool_output},
-            {
-                "type": "function_call",
-                "name": "exec_command",
-                "call_id": "call_shell",
-                "arguments": '{"cmd":"cat large-log"}',
-            },
-            {"type": "function_call_output", "call_id": "call_shell", "output": shell_output},
-            {"role": "user", "content": [{"type": "input_text", "text": "continue"}]},
-        ],
-    }
-
-    slimmed_payload, summary = slimmer(payload, max_bytes=256)
-    slimmed_input = cast(list[JsonValue], slimmed_payload["input"])
-
-    assert summary is not None
-    assert summary["historical_tool_outputs_slimmed"] == 2
-    assert cast(dict[str, JsonValue], slimmed_input[1])["output"] == agent_wait_output
-    omission_notice = proxy_service._RESPONSE_CREATE_TOOL_OUTPUT_OMISSION_NOTICE
-    assert cast(dict[str, JsonValue], slimmed_input[3])["output"] == omission_notice.format(
-        bytes=len(bare_name_user_tool_output.encode("utf-8"))
-    )
-    assert cast(dict[str, JsonValue], slimmed_input[5])["output"] == omission_notice.format(
-        bytes=len(shell_output.encode("utf-8"))
-    )
-
-
-@pytest.mark.parametrize(
-    "slimmer",
-    [
-        pytest.param(streaming_helpers_module._slim_response_create_payload_for_upstream, id="service-bridge"),
-        pytest.param(proxy_module._slim_response_create_payload_for_upstream, id="core-websocket"),
-    ],
-)
-def test_slim_response_create_preserves_only_namespaced_agent_control_custom_outputs(slimmer):
-    agent_custom_output = "agent-custom-result:" + ("c" * (33 * 1024))
-    unrelated_custom_output = "unrelated-custom-result:" + ("u" * (33 * 1024))
-    payload: dict[str, JsonValue] = {
-        "type": "response.create",
-        "model": "gpt-5.1",
-        "input": [
-            {
-                "type": "custom_tool_call",
-                "namespace": "collaboration",
-                "name": "wait_agent",
-                "call_id": "call_agent_custom",
-                "input": '{"timeout_ms":120000}',
-            },
-            {
-                "type": "custom_tool_call_output",
-                "call_id": "call_agent_custom",
-                "output": agent_custom_output,
-            },
-            {
-                "type": "custom_tool_call",
-                "namespace": "unrelated_namespace",
-                "name": "wait_agent",
-                "call_id": "call_unrelated_custom",
-                "input": "{}",
-            },
-            {
-                "type": "custom_tool_call_output",
-                "call_id": "call_unrelated_custom",
-                "output": unrelated_custom_output,
-            },
-            {"role": "user", "content": [{"type": "input_text", "text": "continue"}]},
-        ],
-    }
-
-    slimmed_payload, summary = slimmer(payload, max_bytes=256)
-    slimmed_input = cast(list[JsonValue], slimmed_payload["input"])
-
-    assert summary is not None
-    assert summary["historical_tool_outputs_slimmed"] == 1
-    assert cast(dict[str, JsonValue], slimmed_input[1])["output"] == agent_custom_output
-    assert cast(dict[str, JsonValue], slimmed_input[3])["output"] == (
-        proxy_service._RESPONSE_CREATE_TOOL_OUTPUT_OMISSION_NOTICE.format(
-            bytes=len(unrelated_custom_output.encode("utf-8"))
-        )
-    )
-
-
-@pytest.mark.parametrize(
-    "slimmer",
-    [
-        pytest.param(streaming_helpers_module._slim_response_create_payload_for_upstream, id="service-bridge"),
-        pytest.param(proxy_module._slim_response_create_payload_for_upstream, id="core-websocket"),
-    ],
-)
-def test_slim_response_create_keeps_agent_control_protocols_separate_for_reused_call_id(slimmer):
-    agent_custom_output = "agent-custom-result:" + ("c" * (33 * 1024))
-    unrelated_function_output = "unrelated-function-result:" + ("f" * (33 * 1024))
-    payload: dict[str, JsonValue] = {
-        "type": "response.create",
-        "model": "gpt-5.1",
-        "input": [
-            {
-                "type": "custom_tool_call",
-                "namespace": "collaboration",
-                "name": "wait_agent",
-                "call_id": "call_reused",
-                "input": '{"timeout_ms":120000}',
-            },
-            {
-                "type": "custom_tool_call_output",
-                "call_id": "call_reused",
-                "output": agent_custom_output,
-            },
-            {
-                "type": "function_call_output",
-                "call_id": "call_reused",
-                "output": unrelated_function_output,
-            },
-            {"role": "user", "content": [{"type": "input_text", "text": "continue"}]},
-        ],
-    }
-
-    slimmed_payload, summary = slimmer(payload, max_bytes=256)
-    slimmed_input = cast(list[JsonValue], slimmed_payload["input"])
-
-    assert summary is not None
-    assert summary["historical_tool_outputs_slimmed"] == 1
-    assert cast(dict[str, JsonValue], slimmed_input[1])["output"] == agent_custom_output
-    assert cast(dict[str, JsonValue], slimmed_input[2])["output"] == (
-        proxy_service._RESPONSE_CREATE_TOOL_OUTPUT_OMISSION_NOTICE.format(
-            bytes=len(unrelated_function_output.encode("utf-8"))
-        )
-    )
-
-
-@pytest.mark.parametrize(
-    "slimmer",
-    [
-        pytest.param(streaming_helpers_module._slim_response_create_payload_for_upstream, id="service-bridge"),
-        pytest.param(proxy_module._slim_response_create_payload_for_upstream, id="core-websocket"),
-    ],
-)
-@pytest.mark.parametrize("namespaced_occurrence", [0, 1], ids=["namespaced-first", "namespaced-second"])
-def test_slim_response_create_pairs_same_protocol_reused_call_id_by_occurrence(slimmer, namespaced_occurrence):
-    agent_wait_output = "agent-wait-result:" + ("a" * (33 * 1024))
-    shell_output = "shell-result:" + ("s" * (33 * 1024))
-    namespaced_pair: list[JsonValue] = [
-        {
-            "type": "function_call",
-            "namespace": "multi_agent_v1",
-            "name": "wait_agent",
-            "call_id": "call_reused",
-            "arguments": '{"timeout_ms":120000}',
-        },
-        {"type": "function_call_output", "call_id": "call_reused", "output": agent_wait_output},
-    ]
-    ordinary_pair: list[JsonValue] = [
-        {
-            "type": "function_call",
-            "name": "exec_command",
-            "call_id": "call_reused",
-            "arguments": '{"cmd":"cat large-log"}',
-        },
-        {"type": "function_call_output", "call_id": "call_reused", "output": shell_output},
-    ]
-    pairs = [namespaced_pair, ordinary_pair] if namespaced_occurrence == 0 else [ordinary_pair, namespaced_pair]
-    payload: dict[str, JsonValue] = {
-        "type": "response.create",
-        "model": "gpt-5.1",
-        "input": [
-            *pairs[0],
-            *pairs[1],
-            {"role": "user", "content": [{"type": "input_text", "text": "continue"}]},
-        ],
-    }
-
-    slimmed_payload, summary = slimmer(payload, max_bytes=256)
-    slimmed_input = cast(list[JsonValue], slimmed_payload["input"])
-
-    preserved_index = 1 if namespaced_occurrence == 0 else 3
-    slimmed_index = 3 if namespaced_occurrence == 0 else 1
-    assert summary is not None
-    assert summary["historical_tool_outputs_slimmed"] == 1
-    assert cast(dict[str, JsonValue], slimmed_input[preserved_index])["output"] == agent_wait_output
-    assert cast(dict[str, JsonValue], slimmed_input[slimmed_index])["output"] == (
-        proxy_service._RESPONSE_CREATE_TOOL_OUTPUT_OMISSION_NOTICE.format(bytes=len(shell_output.encode("utf-8")))
-    )
-
-
-@pytest.mark.parametrize(
-    "slimmer",
-    [
-        pytest.param(streaming_helpers_module._slim_response_create_payload_for_upstream, id="service-bridge"),
-        pytest.param(proxy_module._slim_response_create_payload_for_upstream, id="core-websocket"),
-    ],
-)
-def test_slim_response_create_orphan_output_does_not_consume_namespaced_pairing(slimmer):
-    shell_output = "shell-result:" + ("s" * (33 * 1024))
-    agent_wait_output = "agent-wait-result:" + ("a" * (33 * 1024))
-    payload: dict[str, JsonValue] = {
-        "type": "response.create",
-        "model": "gpt-5.1",
-        "input": [
-            # Orphan output: its call was trimmed from replay (e.g. session
-            # anchor trimming or a client partial resend), so it must pair
-            # with nothing rather than steal the namespaced call below.
-            {"type": "function_call_output", "call_id": "call_reused", "output": shell_output},
-            {
-                "type": "function_call",
-                "namespace": "multi_agent_v1",
-                "name": "wait_agent",
-                "call_id": "call_reused",
-                "arguments": '{"timeout_ms":120000}',
-            },
-            {"type": "function_call_output", "call_id": "call_reused", "output": agent_wait_output},
-            {"role": "user", "content": [{"type": "input_text", "text": "continue"}]},
-        ],
-    }
-
-    slimmed_payload, summary = slimmer(payload, max_bytes=256)
-    slimmed_input = cast(list[JsonValue], slimmed_payload["input"])
-
-    assert summary is not None
-    assert summary["historical_tool_outputs_slimmed"] == 1
-    assert cast(dict[str, JsonValue], slimmed_input[0])["output"] == (
-        proxy_service._RESPONSE_CREATE_TOOL_OUTPUT_OMISSION_NOTICE.format(bytes=len(shell_output.encode("utf-8")))
-    )
-    assert cast(dict[str, JsonValue], slimmed_input[2])["output"] == agent_wait_output
-
-
 @pytest.mark.parametrize(
     "transport",
     [
@@ -35623,159 +35228,6 @@ def test_prepare_response_bridge_preserves_namespaced_custom_outputs_before_wire
     assert upstream_input[3]["output"] == agent_custom_output
     assert upstream_input[5]["output"] == unrelated_custom_output
     assert upstream_input[6]["output"] == reused_historical_output
-
-
-def test_slim_response_create_ignores_malformed_unhashable_item_type():
-    malformed_type: list[JsonValue] = []
-    payload: dict[str, JsonValue] = {
-        "type": "response.create",
-        "model": "gpt-5.1",
-        "input": [
-            {
-                "type": malformed_type,
-                "call_id": "call_1",
-                "content": [{"type": "input_image", "image_url": "data:image/png;base64," + ("A" * 1500)}],
-            },
-            {"role": "user", "content": [{"type": "input_text", "text": "latest turn"}]},
-        ],
-    }
-
-    slimmed_payload, summary = proxy_service._slim_response_create_payload_for_upstream(payload, max_bytes=256)
-    slimmed_input = cast(list[JsonValue], slimmed_payload["input"])
-
-    assert summary is not None
-    assert summary["historical_images_slimmed"] == 1
-    first_item = slimmed_input[0]
-    assert isinstance(first_item, dict)
-    assert first_item["type"] == []
-    assert first_item["content"] == [
-        {"type": "input_text", "text": proxy_service._RESPONSE_CREATE_IMAGE_OMISSION_NOTICE}
-    ]
-
-
-def _non_user_item(value: JsonValue) -> JsonValue:
-    if not isinstance(value, dict):
-        return value
-    item = dict(value)
-    if item.get("role") == "user":
-        item["role"] = "assistant"
-    return item
-
-
-@given(
-    extra=json_objects,
-    historical=st.lists(json_values.map(_non_user_item), max_size=5),
-    recent=st.lists(json_values.map(_non_user_item), max_size=5),
-)
-@settings(max_examples=30, deadline=None)
-def test_slim_response_create_preserves_recent_suffix_and_top_level_fields(extra, historical, recent):
-    recent_user = {"role": "user", "content": "latest request"}
-    payload = cast(
-        dict[str, JsonValue],
-        {
-            **{key: value for key, value in extra.items() if key != "input"},
-            "input": [*historical, recent_user, *recent],
-        },
-    )
-    original = deepcopy(payload)
-    original_input = cast(list[JsonValue], original["input"])
-
-    slimmed_payload, _ = proxy_service._slim_response_create_payload_for_upstream(payload, max_bytes=256)
-
-    assert payload == original
-    assert {key: value for key, value in slimmed_payload.items() if key != "input"} == {
-        key: value for key, value in original.items() if key != "input"
-    }
-    slimmed_input = cast(list[JsonValue], slimmed_payload["input"])
-    preserve_from = len(historical)
-    assert slimmed_input[preserve_from:] == original_input[preserve_from:]
-    assert json.dumps(slimmed_input[preserve_from:], ensure_ascii=True, sort_keys=True) == json.dumps(
-        original_input[preserve_from:], ensure_ascii=True, sort_keys=True
-    )
-
-
-@given(
-    cases=st.lists(
-        st.sampled_from(["top_image", "content_image", "tool_image", "file_image", "plain"]),
-        min_size=1,
-        max_size=5,
-    )
-)
-@settings(max_examples=30, deadline=None)
-def test_slim_response_create_counts_historical_image_replacements_and_is_idempotent(cases):
-    historical: list[JsonValue] = []
-    expected_images = 0
-    inline_url = "data:image/png;base64,AAAA"
-    for index, case in enumerate(cases):
-        if case == "top_image":
-            historical.append({"type": "input_image", "image_url": inline_url, "id": f"image-{index}"})
-            expected_images += 1
-        elif case == "content_image":
-            historical.append(
-                {
-                    "role": "assistant",
-                    "content": [{"type": "input_image", "image_url": inline_url, "id": f"image-{index}"}],
-                }
-            )
-            expected_images += 1
-        elif case == "tool_image":
-            historical.append(
-                {
-                    "type": "function_call_output",
-                    "call_id": f"call-{index}",
-                    "output": [{"type": "input_image", "image_url": inline_url}],
-                }
-            )
-            expected_images += 1
-        elif case == "file_image":
-            historical.append({"type": "input_image", "image_url": "file-id", "id": f"file-{index}"})
-        else:
-            historical.append({"role": "assistant", "content": f"ordinary-{index}"})
-
-    latest = {"role": "user", "content": "latest"}
-    payload = cast(dict[str, JsonValue], {"input": [*historical, latest]})
-    original = deepcopy(payload)
-
-    slimmed_payload, summary = proxy_service._slim_response_create_payload_for_upstream(payload, max_bytes=256)
-
-    assert payload == original
-    if expected_images:
-        assert summary is not None
-        assert summary["historical_images_slimmed"] == expected_images
-    else:
-        assert summary is None
-    assert cast(list[JsonValue], slimmed_payload["input"])[-1] == latest
-
-    second_payload, second_summary = proxy_service._slim_response_create_payload_for_upstream(
-        slimmed_payload, max_bytes=256
-    )
-    assert second_payload == slimmed_payload
-    assert second_summary is None
-
-
-@given(sizes=st.lists(st.integers(min_value=0, max_value=34 * 1024), min_size=1, max_size=5))
-@settings(max_examples=30, deadline=None)
-def test_slim_response_create_counts_oversized_historical_tool_outputs(sizes):
-    historical = [
-        {
-            "type": "custom_tool_call_output",
-            "call_id": f"call-{index}",
-            "output": "x" * size,
-        }
-        for index, size in enumerate(sizes)
-    ]
-    latest = {"role": "user", "content": "latest"}
-    payload = cast(dict[str, JsonValue], {"input": [*historical, latest]})
-
-    slimmed_payload, summary = proxy_service._slim_response_create_payload_for_upstream(payload, max_bytes=256)
-
-    expected_count = sum(size > 32 * 1024 for size in sizes)
-    if expected_count:
-        assert summary is not None
-        assert summary["historical_tool_outputs_slimmed"] == expected_count
-    else:
-        assert summary is None
-    assert cast(list[JsonValue], slimmed_payload["input"])[-1] == latest
 
 
 def test_websocket_receive_timeout_prefers_idle_timeout_when_budget_allows():
@@ -42965,7 +42417,7 @@ async def test_relay_upstream_websocket_liveness_timeout_preserves_sequenced_fai
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("routed", [False, True], ids=["direct-close", "routed-receive-error"])
-async def test_relay_upstream_websocket_ordinary_receive_failure_is_stream_incomplete_and_penalized(
+async def test_relay_upstream_websocket_ordinary_receive_failure_is_stream_incomplete(
     monkeypatch,
     routed: bool,
 ):
@@ -43041,11 +42493,15 @@ async def test_relay_upstream_websocket_ordinary_receive_failure_is_stream_incom
     assert list(pending_requests) == []
     terminal = json.loads(downstream.sent_text[-1])
     assert terminal["response"]["error"]["code"] == "stream_incomplete"
-    handle_stream_error.assert_awaited_once()
-    handle_stream_error_args = handle_stream_error.await_args
-    assert handle_stream_error_args is not None
-    assert handle_stream_error_args.args[0] is account
-    assert handle_stream_error_args.args[2] == "stream_incomplete"
+    if routed:
+        # The reset left no upstream close frame, so the account is not charged.
+        handle_stream_error.assert_not_awaited()
+    else:
+        handle_stream_error.assert_awaited_once()
+        handle_stream_error_args = handle_stream_error.await_args
+        assert handle_stream_error_args is not None
+        assert handle_stream_error_args.args[0] is account
+        assert handle_stream_error_args.args[2] == "stream_incomplete"
 
 
 @pytest.mark.asyncio
@@ -49091,6 +48547,41 @@ async def test_stream_post_refresh_coded_http_429_unanchored_replay(
             owner_account.chatgpt_account_id,
             owner_account.chatgpt_account_id,
         ]
+
+
+def test_project_unanchored_account_neutral_replay_reads_codex_history() -> None:
+    question: dict[str, JsonValue] = {
+        "type": "message",
+        "role": "user",
+        "content": [{"type": "input_text", "text": "hello"}],
+        "internal_chat_message_metadata_passthrough": {"turn_id": "turn_1", "create_time": 1798281284.3},
+    }
+    answer: dict[str, JsonValue] = {
+        "type": "message",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{"type": "output_text", "text": "Done", "annotations": [], "logprobs": []}],
+    }
+    reminder: dict[str, JsonValue] = {**question, "role": "developer"}
+
+    def project(reasoning: dict[str, JsonValue]) -> ResponsesRequest | None:
+        return streaming_retry_module._project_unanchored_account_neutral_replay(
+            ResponsesRequest.model_validate(
+                {
+                    "model": "gpt-5.4",
+                    "instructions": "",
+                    "input": [question, {**answer, "id": f"msg_{'0123456789' * 5}"}, reminder, question],
+                    "reasoning": reasoning,
+                }
+            )
+        )
+
+    projected = project({"context": "all_turns"})
+
+    assert projected is not None
+    portable_answer = {**answer, "content": [{"type": "output_text", "text": "Done"}]}
+    assert projected.input == [question, portable_answer, reminder, question]
+    assert project({}) is None
 
 
 def test_project_unanchored_account_neutral_replay_rejects_serialized_poisoned_fallback_removal() -> None:

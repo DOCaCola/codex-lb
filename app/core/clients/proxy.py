@@ -13,7 +13,6 @@ import re
 import socket
 import time
 from contextlib import asynccontextmanager
-from copy import deepcopy
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from enum import Enum
@@ -470,7 +469,7 @@ def _response_create_in_flight_budget_error(requested_bytes: int) -> ProxyRespon
     budget = _RESPONSE_CREATE_IN_FLIGHT_BUDGET
     if requested_bytes > budget.max_bytes:
         # A retry of the same request cannot succeed: the budget is
-        # evaluated on the unslimmed estimate, so tell the client to shrink
+        # evaluated on the size as received, so tell the client to shrink
         # the request instead of retrying it unchanged.
         guidance = (
             " This single request exceeds the total in-flight budget; reduce the "
@@ -502,19 +501,6 @@ def _response_create_in_flight_budget_error(requested_bytes: int) -> ProxyRespon
     )
 
 
-_RESPONSE_CREATE_TOOL_OUTPUT_OMISSION_NOTICE = (
-    "[codex-lb omitted historical tool output ({bytes} bytes) to fit upstream websocket budget]"
-)
-_RESPONSE_CREATE_IMAGE_OMISSION_NOTICE = "[codex-lb omitted historical inline image to fit upstream websocket budget]"
-_SLIMMABLE_TOOL_CALL_OUTPUT_ITEM_TYPES = frozenset(
-    {"function_call_output", "custom_tool_call_output", "apply_patch_call_output"}
-)
-_AGENT_CONTROL_TOOL_NAMESPACES = frozenset({"collaboration", "multi_agent_v1"})
-_AGENT_CONTROL_OUTPUT_TYPE_BY_CALL_TYPE = {
-    "function_call": "function_call_output",
-    "custom_tool_call": "custom_tool_call_output",
-}
-_AGENT_CONTROL_OUTPUT_ITEM_TYPES = frozenset(_AGENT_CONTROL_OUTPUT_TYPE_BY_CALL_TYPE.values())
 _UPSTREAM_TRACE_HEADER_ALLOWLIST = frozenset(
     {
         "accept",
@@ -3615,212 +3601,12 @@ def _response_create_too_large_error_envelope(
         "Reduce historical images/screenshots or compact the thread."
     )
     if hosted_screenshots:
-        # Slimming leaves hosted screenshots in place, so name them (#1950).
+        # A hosted screenshot has no text replacement, so name it (#1950).
         note = hosted_computer_screenshot_note(hosted_screenshots, slimmer="codex-lb")
         message = f"{message} {note}"
     payload = openai_error("payload_too_large", message, error_type="invalid_request_error")
     payload["error"]["param"] = "input"
     return payload
-
-
-def _slim_response_create_payload_for_upstream(
-    payload: JsonObject,
-    *,
-    max_bytes: int,
-    protected_agent_control_output_occurrences: Mapping[tuple[str, str], tuple[bool, ...]] | None = None,
-) -> tuple[JsonObject, dict[str, int] | None]:
-    del max_bytes
-    input_value = payload.get("input")
-    if not isinstance(input_value, list) or not input_value:
-        return payload, None
-
-    input_items = cast(list[JsonValue], deepcopy(input_value))
-    preserve_from = _response_create_recent_suffix_start(input_items)
-    historical = input_items[:preserve_from]
-    recent = input_items[preserve_from:]
-
-    tool_outputs_slimmed = 0
-    images_slimmed = 0
-    if protected_agent_control_output_occurrences is None:
-        protected_agent_control_output_occurrences = _agent_control_tool_output_occurrences(historical)
-    agent_control_output_counts: dict[tuple[str, str], int] = {}
-
-    slimmed_historical: list[JsonValue] = []
-    for item in historical:
-        slimmed_item, item_tool_outputs_slimmed, item_images_slimmed = _slim_historical_response_input_item(
-            item,
-            protected_agent_control_output_occurrences=protected_agent_control_output_occurrences,
-            agent_control_output_counts=agent_control_output_counts,
-        )
-        tool_outputs_slimmed += item_tool_outputs_slimmed
-        images_slimmed += item_images_slimmed
-        slimmed_historical.append(slimmed_item)
-
-    if tool_outputs_slimmed == 0 and images_slimmed == 0:
-        return payload, None
-
-    candidate_payload = dict(payload)
-    candidate_payload["input"] = slimmed_historical + recent
-    return candidate_payload, {
-        "historical_tool_outputs_slimmed": tool_outputs_slimmed,
-        "historical_images_slimmed": images_slimmed,
-    }
-
-
-def _response_create_recent_suffix_start(input_items: list[JsonValue]) -> int:
-    last_user_index: int | None = None
-    for index, item in enumerate(input_items):
-        if not is_json_mapping(item):
-            continue
-        if item.get("role") == "user":
-            last_user_index = index
-    if last_user_index is not None:
-        return last_user_index
-    return 0
-
-
-def _agent_control_tool_output_occurrences(input_items: list[JsonValue]) -> dict[tuple[str, str], tuple[bool, ...]]:
-    """Map ``(output_type, call_id)`` to per-output-occurrence namespaced flags.
-
-    A ``call_id`` can be reused across protocols and within one protocol, so
-    each output pairs with its nearest preceding unmatched call for the same
-    ``(protocol, call_id)`` key — the same matcher as compact's
-    ``_compact_matching_tool_call_index`` — and the nth flag records whether
-    the nth output's paired call is namespaced. An orphan output with no
-    preceding unmatched call (for example after session-anchor trimming
-    removed its call from replay) pairs with nothing, consumes no call, and
-    stays eligible for normal slimming.
-    """
-    unmatched_call_flags: dict[tuple[str, str], list[bool]] = {}
-    output_flags: dict[tuple[str, str], list[bool]] = {}
-    for item in input_items:
-        if not is_json_mapping(item):
-            continue
-        item_type = item.get("type")
-        if not isinstance(item_type, str):
-            continue
-        call_id = item.get("call_id")
-        if not isinstance(call_id, str) or not call_id:
-            continue
-        call_output_type = _AGENT_CONTROL_OUTPUT_TYPE_BY_CALL_TYPE.get(item_type)
-        if call_output_type is not None:
-            namespace = item.get("namespace")
-            unmatched_call_flags.setdefault((call_output_type, call_id), []).append(
-                isinstance(namespace, str) and namespace in _AGENT_CONTROL_TOOL_NAMESPACES
-            )
-        elif item_type in _AGENT_CONTROL_OUTPUT_ITEM_TYPES:
-            key = (item_type, call_id)
-            unmatched = unmatched_call_flags.get(key)
-            output_flags.setdefault(key, []).append(unmatched.pop() if unmatched else False)
-    return {key: tuple(flags) for key, flags in output_flags.items() if any(flags)}
-
-
-def _historical_agent_control_output_occurrences(
-    input_items: list[JsonValue],
-) -> dict[tuple[str, str], tuple[bool, ...]]:
-    suffix_start = _response_create_recent_suffix_start(input_items)
-    return _agent_control_tool_output_occurrences(input_items[:suffix_start])
-
-
-def _slim_historical_response_input_item(
-    item: JsonValue,
-    *,
-    protected_agent_control_output_occurrences: Mapping[tuple[str, str], tuple[bool, ...]],
-    agent_control_output_counts: dict[tuple[str, str], int],
-) -> tuple[JsonValue, int, int]:
-    if not is_json_mapping(item):
-        return item, 0, 0
-
-    item_mapping = dict(cast(dict[str, JsonValue], deepcopy(item)))
-    tool_outputs_slimmed = 0
-    images_slimmed = 0
-
-    item_type = item_mapping.get("type")
-    if isinstance(item_type, str) and item_type in _AGENT_CONTROL_OUTPUT_ITEM_TYPES:
-        call_id = item_mapping.get("call_id")
-        if isinstance(call_id, str) and call_id:
-            key = (item_type, call_id)
-            occurrence = agent_control_output_counts.get(key, 0)
-            agent_control_output_counts[key] = occurrence + 1
-            namespaced_flags = protected_agent_control_output_occurrences.get(key, ())
-            if occurrence < len(namespaced_flags) and namespaced_flags[occurrence]:
-                return item_mapping, tool_outputs_slimmed, images_slimmed
-    if isinstance(item_type, str) and item_type in _SLIMMABLE_TOOL_CALL_OUTPUT_ITEM_TYPES:
-        output = item_mapping.get("output")
-        if isinstance(output, str):
-            if _should_slim_historical_tool_output(output):
-                item_mapping["output"] = _RESPONSE_CREATE_TOOL_OUTPUT_OMISSION_NOTICE.format(
-                    bytes=len(output.encode("utf-8"))
-                )
-                tool_outputs_slimmed += 1
-        else:
-            slimmed_output, output_images_slimmed = _slim_historical_response_content(output)
-            if output_images_slimmed > 0:
-                item_mapping["output"] = slimmed_output
-                images_slimmed += output_images_slimmed
-
-    content = item_mapping.get("content")
-    slimmed_content, content_images_slimmed = _slim_historical_response_content(content)
-    if content_images_slimmed > 0:
-        item_mapping["content"] = slimmed_content
-        images_slimmed += content_images_slimmed
-
-    if item_type == "input_image" and _is_inline_image_reference(item_mapping.get("image_url")):
-        return _response_create_inline_image_notice_item(), tool_outputs_slimmed, images_slimmed + 1
-
-    return item_mapping, tool_outputs_slimmed, images_slimmed
-
-
-def _slim_historical_response_content(content: JsonValue) -> tuple[JsonValue, int]:
-    if is_json_mapping(content):
-        return _slim_historical_response_content_part(content)
-    if not isinstance(content, list):
-        return content, 0
-
-    slimmed_parts: list[JsonValue] = []
-    images_slimmed = 0
-    for part in content:
-        slimmed_part, part_images_slimmed = _slim_historical_response_content_part(part)
-        slimmed_parts.append(slimmed_part)
-        images_slimmed += part_images_slimmed
-    return slimmed_parts, images_slimmed
-
-
-def _slim_historical_response_content_part(part: JsonValue) -> tuple[JsonValue, int]:
-    if not is_json_mapping(part):
-        return part, 0
-
-    part_mapping = dict(cast(dict[str, JsonValue], deepcopy(part)))
-    part_type = part_mapping.get("type")
-    if part_type == "input_image" and _is_inline_image_reference(part_mapping.get("image_url")):
-        return _response_create_inline_image_notice_part(), 1
-
-    if part_type == "image_url":
-        image_url_value = part_mapping.get("image_url")
-        if is_json_mapping(image_url_value):
-            image_url = image_url_value.get("url")
-        else:
-            image_url = image_url_value
-        if _is_inline_image_reference(image_url):
-            return _response_create_inline_image_notice_part(), 1
-
-    return part_mapping, 0
-
-
-def _response_create_inline_image_notice_part() -> JsonObject:
-    return {"type": "input_text", "text": _RESPONSE_CREATE_IMAGE_OMISSION_NOTICE}
-
-
-def _response_create_inline_image_notice_item() -> JsonObject:
-    return {"role": "user", "content": [_response_create_inline_image_notice_part()]}
-
-
-def _is_inline_image_reference(value: JsonValue) -> bool:
-    return isinstance(value, str) and value.startswith("data:image/")
-
-
-def _should_slim_historical_tool_output(output: str) -> bool:
-    return "data:image/" in output or len(output.encode("utf-8")) > 32 * 1024
 
 
 async def _inline_input_image_urls(

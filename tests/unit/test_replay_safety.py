@@ -7601,3 +7601,381 @@ def test_untrimmed_suffix_same_owner_full_history_tracks_open_manifest_calls_in_
         )
         is False
     )
+
+
+def _codex_all_turns_sample_items() -> tuple[list[JsonValue], int, dict[str, str]]:
+    at_id = "at_01a2b1ea-ca7f-7b60-99f1-75c5fa3820c1"
+    dev_base_id = "msg_01a2b1ea-ca7f-7b60-99f1-75da225b4c76"
+    dev_mid_id = "msg_01a2b1f0-3d30-7000-8000-000000000001"
+    dev_tail_id = "msg_01a2b1f0-6f67-7213-a1bf-cda3342ec943"
+    user_id = "msg_01a2b1ea-ca80-7000-8000-000000000002"
+    asst_id = "msg_0123456789abcdef0123456789abcdef0123456789abcdef01"
+    call_id = "call_89c89685648348a9abfcb231d2047026"
+    fc_id = "ctc_0145e50591d9c802016b2f99afa26887d2afeb2ea02bad0f2f"
+    fco_id = "ctco_01a2b1f0-6f60-7000-8000-000000000003"
+    prefix: list[JsonValue] = [
+        {
+            "type": "additional_tools",
+            "id": at_id,
+            "role": "developer",
+            "tools": [{"type": "function", "name": "exec", "parameters": {"type": "object"}}],
+        },
+        {
+            "type": "message",
+            "id": dev_base_id,
+            "role": "developer",
+            "content": [{"type": "input_text", "text": "Base instructions"}],
+            "internal_chat_message_metadata_passthrough": {
+                "turn_id": "01a2b1ea-c4e4-7b13-884a-e64b56169c40",
+                "create_time": 1798281284.22,
+                "content_item_kinds": ["model.base_instructions"],
+                "content_item_metadata": [{"provenance": {"type": "harness", "hook": False}}],
+            },
+        },
+        {
+            "type": "message",
+            "id": user_id,
+            "role": "user",
+            "content": [{"type": "input_text", "text": "Run the check."}],
+            "internal_chat_message_metadata_passthrough": {
+                "turn_id": "01a2b1ea-c4e4-7b13-884a-e64b56169c40",
+                "create_time": 1798281284.3,
+            },
+        },
+        {"type": "configuration_update", "reasoning": {"effort": "disabled"}},
+        {
+            "type": "message",
+            "id": asst_id,
+            "role": "assistant",
+            "phase": "commentary",
+            "status": "completed",
+            "content": [{"type": "output_text", "text": "Checking now.", "annotations": [], "logprobs": []}],
+        },
+        {
+            "type": "message",
+            "id": dev_mid_id,
+            "role": "developer",
+            "content": [{"type": "input_text", "text": "<command_sessions>none</command_sessions>"}],
+            "internal_chat_message_metadata_passthrough": {
+                "turn_id": "01a2b1ea-c4e4-7b13-884a-e64b56169c40",
+                "create_time": 1798281650.0,
+                "content_item_kinds": ["exec.command_sessions"],
+                "content_item_metadata": [{"provenance": {"type": "harness", "hook": False}}],
+            },
+        },
+    ]
+    suffix: list[JsonValue] = [
+        {
+            "type": "custom_tool_call",
+            "id": fc_id,
+            "call_id": call_id,
+            "name": "exec",
+            "input": "ls",
+            "status": "completed",
+            "internal_chat_message_metadata_passthrough": {
+                "turn_id": "01a2b1ea-c4e4-7b13-884a-e64b56169c40",
+                "create_time": 1798281653.0,
+            },
+        },
+        {
+            "type": "custom_tool_call_output",
+            "id": fco_id,
+            "call_id": call_id,
+            "output": [
+                {"type": "input_text", "text": "Script completed\nOutput:\n"},
+                {"type": "input_text", "text": ""},
+                {"type": "input_text", "text": "ok"},
+            ],
+            "internal_chat_message_metadata_passthrough": {
+                "turn_id": "01a2b1ea-c4e4-7b13-884a-e64b56169c40",
+                "create_time": 1798281654.0,
+            },
+        },
+        {
+            "type": "message",
+            "id": dev_tail_id,
+            "role": "developer",
+            "content": [{"type": "input_text", "text": "<current_time_reminder>now</current_time_reminder>"}],
+            "internal_chat_message_metadata_passthrough": {
+                "turn_id": "01a2b1ea-c4e4-7b13-884a-e64b56169c40",
+                "create_time": 1798281654.1,
+                "content_item_kinds": ["current_time.reminder"],
+                "content_item_metadata": [{"provenance": {"type": "tool", "namespace": "clock"}}],
+            },
+        },
+    ]
+    return [*prefix, *suffix], len(prefix), {call_id: "custom_tool_call"}
+
+
+def test_codex_all_turns_full_resend_is_account_neutral_and_retains_context() -> None:
+    items, stored_count, pending = _codex_all_turns_sample_items()
+
+    assert (
+        responses_input_suffix_has_response_owned_prefix_settling_output_ids(
+            items,
+            stored_count=stored_count,
+            pending_tool_calls=pending,
+            codex_context=True,
+        )
+        is False
+    )
+    elig = project_responses_input_for_account_neutral_fresh_replay(
+        items,
+        stored_count=stored_count,
+        strip_encrypted_client_tool_calls=True,
+        preserve_developer_message_ids=True,
+        codex_context=True,
+    )
+    assert elig is not None
+    assert (
+        responses_replay_projection_retains_required_context(
+            elig,
+            pending_tool_calls=pending,
+            allow_same_owner_agent_messages=True,
+        )
+        is True
+    )
+    fresh = project_responses_input_for_account_neutral_fresh_replay(
+        items,
+        stored_count=stored_count,
+        strip_encrypted_client_tool_calls=True,
+    )
+    assert fresh is not None
+    assert (
+        responses_payload_is_account_neutral_fresh_replay(
+            {
+                "model": "gpt-6.3-astra",
+                "reasoning": {"context": "all_turns", "effort": "high"},
+                "client_metadata": {
+                    "parent_turn_id": "01a2b1ea-c4fd-7500-b6c4-5d87b8e009e4",
+                    "session_id": "01a2b1ea-c454-71b0-98c0-8d35c216bee6",
+                },
+                "input": fresh.input_items,
+            }
+        )
+        is True
+    )
+
+
+@pytest.mark.parametrize(
+    "mutator",
+    [
+        "non_empty_annotations",
+        "non_empty_logprobs",
+        "empty_user_text",
+        "encrypted_agent_message",
+        "bad_content_item_metadata_file_id",
+        "bad_content_item_metadata_unknown_key",
+        "foreign_developer_id",
+        "foreign_tool_output_id",
+    ],
+)
+def test_codex_all_turns_negative_controls_stay_fail_closed(mutator: str) -> None:
+    items, stored_count, pending = _codex_all_turns_sample_items()
+    if mutator == "non_empty_annotations":
+        asst = cast(dict[str, Any], items[4])
+        asst["content"][0]["annotations"] = [{"type": "file_citation", "file_id": "file_123"}]
+    elif mutator == "non_empty_logprobs":
+        asst = cast(dict[str, Any], items[4])
+        asst["content"][0]["logprobs"] = [{"token": "x"}]
+    elif mutator == "empty_user_text":
+        user = cast(dict[str, Any], items[2])
+        user["content"][0]["text"] = ""
+    elif mutator == "encrypted_agent_message":
+        items.append(_agent_followup())
+    elif mutator == "bad_content_item_metadata_file_id":
+        dev = cast(dict[str, Any], items[1])
+        dev["internal_chat_message_metadata_passthrough"]["content_item_metadata"] = [
+            {"provenance": {"type": "tool", "file_id": "file_secret"}}
+        ]
+    elif mutator == "bad_content_item_metadata_unknown_key":
+        dev = cast(dict[str, Any], items[1])
+        dev["internal_chat_message_metadata_passthrough"]["content_item_metadata"] = [
+            {"provenance": {"type": "tool"}, "extra": "nope"}
+        ]
+    elif mutator == "foreign_developer_id":
+        dev = cast(dict[str, Any], items[5])
+        dev["id"] = "msg_0123456789abcdef0123456789abcdef0123456789abcdef01"
+        elig = project_responses_input_for_account_neutral_fresh_replay(
+            items,
+            stored_count=stored_count,
+            strip_encrypted_client_tool_calls=True,
+            preserve_developer_message_ids=True,
+            codex_context=True,
+        )
+        assert elig is not None
+        assert (
+            responses_replay_projection_retains_required_context(
+                elig,
+                pending_tool_calls=pending,
+                allow_same_owner_agent_messages=True,
+            )
+            is False
+        )
+        return
+    elif mutator == "foreign_tool_output_id":
+        # Move the tool call into the stored prefix so the suffix output settles a prefix call.
+        assert (
+            responses_input_suffix_has_response_owned_prefix_settling_output_ids(
+                [
+                    *items[:stored_count],
+                    items[6],
+                    {**cast(dict[str, Any], items[7]), "id": "ctco_server_owned_id"},
+                ],
+                stored_count=stored_count + 1,
+                pending_tool_calls=pending,
+                codex_context=True,
+            )
+            is True
+        )
+        return
+
+    fresh = project_responses_input_for_account_neutral_fresh_replay(
+        items,
+        stored_count=stored_count,
+        strip_encrypted_client_tool_calls=True,
+    )
+    assert fresh is not None
+    assert (
+        responses_payload_is_account_neutral_fresh_replay(
+            {
+                "model": "gpt-6.3-astra",
+                "reasoning": {"context": "all_turns", "effort": "high"},
+                "client_metadata": {"parent_turn_id": "01a2b1ea-c4fd-7500-b6c4-5d87b8e009e4"},
+                "input": fresh.input_items,
+            }
+        )
+        is False
+    )
+
+
+_CODEX_ITEM_METADATA: dict[str, JsonValue] = {
+    "turn_id": "01a2b1ea-c4e4-7b13-884a-e64b56169c40",
+    "create_time": 1798281700.5,
+    "content_item_metadata": [{"provenance": {"type": "harness", "hook": False}}],
+}
+
+
+def _codex_answered_items() -> tuple[list[JsonValue], int]:
+    """The sample history after its tool turn was answered and the user wrote again."""
+
+    items, _stored_count, _pending = _codex_all_turns_sample_items()
+    answer = _assistant_item("All good.", item_id=f"msg_{'0123456789' * 5}", phase="final_answer")
+    cast(Any, answer)["content"][0]["logprobs"] = []
+    followup = {
+        **_user_item("Thanks, now the next one."),
+        "id": "msg_01a2b1f0-6f67-7213-a1bf-cda3342ec944",
+        "internal_chat_message_metadata_passthrough": _CODEX_ITEM_METADATA,
+    }
+    return [*items, answer, followup], len(items)
+
+
+@pytest.mark.parametrize("web_search_before_answer", [False, True])
+def test_codex_context_followup_retains_the_annotated_answer(web_search_before_answer: bool) -> None:
+    items, stored_count = _codex_answered_items()
+    if web_search_before_answer:
+        items.insert(stored_count, {"type": "web_search_call", "id": "ws_owner", "status": "completed"})
+
+    def retains(*, codex_context: bool) -> bool:
+        projection = project_responses_input_for_account_neutral_fresh_replay(
+            items,
+            stored_count=stored_count,
+            preserve_developer_message_ids=True,
+            codex_context=codex_context,
+        )
+        assert projection is not None
+        return responses_replay_projection_retains_required_context(projection)
+
+    assert retains(codex_context=True) is True
+    assert retains(codex_context=False) is False
+
+
+def test_codex_context_developer_message_does_not_count_as_new_input() -> None:
+    items, stored_count = _codex_answered_items()
+    items[-1] = items[stored_count - 1]
+
+    projection = project_responses_input_for_account_neutral_fresh_replay(
+        items, stored_count=stored_count, preserve_developer_message_ids=True, codex_context=True
+    )
+
+    assert projection is not None
+    assert responses_replay_projection_retains_required_context(projection) is False
+
+
+def test_codex_context_developer_message_cannot_stand_in_for_a_tool_result() -> None:
+    items, stored_count, pending = _codex_all_turns_sample_items()
+    del items[stored_count + 1]
+
+    projection = project_responses_input_for_account_neutral_fresh_replay(
+        items, stored_count=stored_count, preserve_developer_message_ids=True, codex_context=True
+    )
+
+    assert projection is not None
+    assert responses_replay_projection_retains_required_context(projection, pending_tool_calls=pending) is False
+
+
+def test_codex_context_view_leaves_the_history_untouched() -> None:
+    items, _stored_count = _codex_answered_items()
+    payload: dict[str, JsonValue] = {"input": items, "reasoning": {"context": "all_turns"}}
+    original = deepcopy(payload)
+
+    assert responses_payload_is_account_neutral_fresh_replay(payload) is True
+    assert payload == original
+    assert responses_payload_is_account_neutral_fresh_replay({"input": items}) is False
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"type": "configuration_update"},
+        {"type": "configuration_update", "reasoning": None},
+        {"type": "configuration_update", "reasoning": {"effort": "high", "session": "rs_owner"}},
+        {"type": "configuration_update", "reasoning": {"effort": "high"}, "id": "cu_owner"},
+    ],
+)
+def test_codex_context_refuses_an_unknown_configuration_update_by_name(update: dict[str, JsonValue]) -> None:
+    payload: dict[str, JsonValue] = {
+        "input": [_user_item("hello"), update],
+        "reasoning": {"context": "all_turns"},
+    }
+
+    assert replay_safety_module.account_neutral_fresh_replay_refusal(payload) == "input_type:configuration_update"
+
+
+def test_codex_context_accepts_a_scheduled_task_heartbeat() -> None:
+    heartbeat: dict[str, JsonValue] = {
+        "type": "function_call_output",
+        "name": "automation_update",
+        "namespace": "codex_app",
+        "output": "<heartbeat><automation_id>follow-pr</automation_id></heartbeat>",
+        "internal_chat_message_metadata_passthrough": {"turn_id": "turn_heartbeat", "create_time": 1798281700.5},
+    }
+    payload: dict[str, JsonValue] = {
+        "input": [_user_item("hello"), heartbeat],
+        "reasoning": {"context": "all_turns"},
+    }
+
+    assert responses_payload_is_account_neutral_fresh_replay(payload) is True
+
+
+def test_durable_rebuild_recognizes_a_restated_effort_change() -> None:
+    history: list[JsonValue] = [
+        _user_item("first"),
+        {"type": "configuration_update", "reasoning": {"effort": "high"}},
+    ]
+    transcript = (_transcript_turn(history, [_assistant_item("answer", item_id="msg_1")]),)
+    answer = _replayed_assistant_item("answer")
+
+    rebuilt = _rebuild(transcript, [*history, answer, _user_item("second")], reasoning={"context": "all_turns"})
+
+    assert rebuilt is not None
+    assert rebuilt["input"] == [*history, answer, _user_item("second")]
+
+
+def test_durable_rebuild_tells_different_effort_changes_apart() -> None:
+    high, low = (
+        _relocation_comparison_key({"type": "configuration_update", "reasoning": {"effort": effort}})
+        for effort in ("high", "low")
+    )
+
+    assert high != low

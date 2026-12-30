@@ -125,8 +125,8 @@ def record_ttft_sample(
 
     The sample is ``latency_first_token_ms - latency_upstream_send_ms``: the
     row's first-token latency runs from the request start, and on the bridge
-    path the start precedes session lookup, reconnect, prewarm, image inlining
-    and payload slimming, so the account is only charged from its
+    path the start precedes session lookup, reconnect, prewarm and image
+    inlining, so the account is only charged from its
     ``response.create`` send. ``latency_upstream_send_ms`` is the start-to-send
     offset (``0`` when the caller's clock already starts at the send, as the
     HTTP stream's attempt clock does); a row without one (``None``) or with a

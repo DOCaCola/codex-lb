@@ -4727,24 +4727,6 @@ For a streaming Responses request, an upstream HTTP 413 MUST produce a terminal 
 - **THEN** the client receives one terminal context_length_exceeded event
 - **AND** the transport adapter does not resend the rejected body
 
-#### Scenario: Inline images nested in historical tool-call outputs are slimmed
-- **GIVEN** an oversized `response.create` whose historical `input` contains a
-  `custom_tool_call_output` (or `function_call_output` /
-  `apply_patch_call_output`) whose `output` is a list of content parts
-  including `data:image/` inline images
-- **WHEN** the size guard triggers historical slimming
-- **THEN** each nested inline image part is replaced with the image omission
-  notice part
-- **AND** non-image parts, item order, `call_id`, and `status` are preserved
-- **AND** the slimmed request is forwarded upstream when it fits the budget
-
-#### Scenario: Oversized string outputs are slimmed for all tool-call output types
-- **GIVEN** a historical `custom_tool_call_output` or `apply_patch_call_output`
-  whose string `output` exceeds the oversized-tool-output threshold
-- **WHEN** the size guard triggers historical slimming
-- **THEN** the string output is replaced with the tool-output omission notice,
-  matching the existing `function_call_output` behavior
-
 ### Requirement: Streaming Responses requests use a bounded retry budget
 When a streaming `/v1/responses` request encounters upstream instability, the proxy MUST enforce a configurable total request budget across selection, token refresh, account-capacity recovery waits, and upstream stream attempts. Each upstream stream attempt MUST clamp its connect timeout, idle timeout, and total request timeout to the remaining request budget.
 
@@ -13658,12 +13640,6 @@ The normal anchored upstream request SHALL remain unchanged. Projection SHALL NO
 #### Scenario: Same-account retries retain response-owned state
 - **WHEN** a stale-anchor or accepted capacity retry remains on the owner account
 - **THEN** it SHALL use the retained body with its reasoning and item IDs intact
-
-#### Scenario: Size-slimmed input cannot preserve the client fingerprint
-- **GIVEN** the size guard replaced historical tool output or image content in the retained body
-- **WHEN** account-switch preparation compares that input to the client fingerprint
-- **THEN** it SHALL reject projection
-- **AND** a same-account replay SHALL refresh its fingerprint from the actual retained body
 
 ### Requirement: Native HTTP tool resends preserve owner-bound context
 The HTTP Responses bridge MUST recognize a complete native tool-loop resend on its durable owner when the stored input count and fingerprint match and the response-bound pending-call manifest is exactly settled by matching direct calls and outputs. The classification MUST retain duplicate, unknown-manifest, incomplete-batch and malformed-item rejection. Native item metadata MUST be an object to qualify for this additional proof. Leading shape-valid developer controls before conversation or tool items in the verified historical prefix and completed shape-valid assistant commentary before the tool batch MUST NOT prevent this proof. Fresh developer controls and agent-message suffixes MUST NOT gain permission through this proof.

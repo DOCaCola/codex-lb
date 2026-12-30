@@ -144,8 +144,8 @@ from app.modules.proxy.replay_safety import (
     owner_loss_failure_detail,
     project_responses_input_for_account_neutral_fresh_replay,
     project_responses_input_retaining_prior_output,
-    responses_input_suffix_retains_prior_output,
     responses_payload_is_account_neutral_fresh_replay,
+    responses_replay_projection_retains_required_context,
 )
 from app.modules.proxy.request_policy import client_reasoning_effort_for_log
 from app.modules.proxy.selection_errors import (
@@ -279,7 +279,10 @@ def _project_unanchored_account_neutral_replay(payload: ResponsesRequest) -> Res
     input_value = payload.input
     if not isinstance(input_value, list) or not input_value or extract_input_file_ids(input_value):
         return None
-    projection = project_responses_input_retaining_prior_output(cast(list[Any], input_value))
+    codex_context = payload.reasoning is not None and payload.reasoning.is_codex_context
+    projection = project_responses_input_retaining_prior_output(
+        cast(list[Any], input_value), codex_context=codex_context
+    )
     if projection is None:
         return None
     projected = payload.model_copy(update={"input": projection.input_items})
@@ -287,11 +290,14 @@ def _project_unanchored_account_neutral_replay(payload: ResponsesRequest) -> Res
     if not responses_payload_is_account_neutral_fresh_replay(serialized_payload):
         return None
     serialized_input = serialized_payload.get("input")
-    if not isinstance(serialized_input, list) or not responses_input_suffix_retains_prior_output(
+    if not isinstance(serialized_input, list):
+        return None
+    serialized_evidence = project_responses_input_for_account_neutral_fresh_replay(
         serialized_input,
         stored_count=projection.stored_prefix_count,
-        canonical_lite_developer_index=projection.canonical_lite_developer_index,
-    ):
+        codex_context=codex_context,
+    )
+    if serialized_evidence is None or not responses_replay_projection_retains_required_context(serialized_evidence):
         return None
     return projected
 

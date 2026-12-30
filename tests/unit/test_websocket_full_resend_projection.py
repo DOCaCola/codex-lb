@@ -84,3 +84,37 @@ def test_full_resend_projection_preserves_content_and_rejects_unsafe_replay(unsa
             {key: value for key, value in assistant.items() if key != "id"},
             follow_up,
         ]
+
+
+def test_codex_full_resend_projection_keeps_codex_labels_on_the_wire() -> None:
+    metadata = {
+        "turn_id": "01a2b1ea-c4e4-7b13-884a-e64b56169c40",
+        "create_time": 1798281284.3,
+        "content_item_metadata": [{"provenance": {"type": "harness", "hook": False}}],
+    }
+    question = {
+        "type": "message",
+        "role": "user",
+        "content": [{"type": "input_text", "text": "hello"}],
+        "internal_chat_message_metadata_passthrough": metadata,
+    }
+    effort_change = {"type": "configuration_update", "reasoning": {"effort": "high"}}
+    answer = {
+        "type": "message",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{"type": "output_text", "text": "Done", "annotations": [], "logprobs": []}],
+    }
+    follow_up = {**question, "content": [{"type": "input_text", "text": "continue"}]}
+    payload = {
+        "type": "response.create",
+        "model": "gpt-5.4",
+        "input": [question, {**answer, "id": f"msg_{'0123456789' * 5}"}, effort_change, follow_up],
+        "reasoning": {"context": "all_turns"},
+    }
+
+    projected = _project_websocket_full_resend_for_replay(payload, stored_count=1)
+
+    assert projected is not None
+    assert projected["input"] == [question, answer, effort_change, follow_up]
+    assert _project_websocket_full_resend_for_replay({**payload, "reasoning": {}}, stored_count=1) is None
