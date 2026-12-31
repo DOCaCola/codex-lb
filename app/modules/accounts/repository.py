@@ -2103,10 +2103,14 @@ def _apply_account_updates(target: Account, source: Account) -> None:
     target.refresh_token_encrypted = source.refresh_token_encrypted
     target.id_token_encrypted = source.id_token_encrypted
     target.last_refresh = source.last_refresh
-    target.status = source.status
-    target.deactivation_reason = source.deactivation_reason
-    target.reset_at = source.reset_at
-    target.blocked_at = source.blocked_at
+    # New credentials settle every state that depended on the old ones, but an
+    # operator's pause (the only pause without a reason) says nothing about the
+    # credentials: it lasts until the operator resumes the account.
+    if target.status != AccountStatus.PAUSED or target.deactivation_reason is not None:
+        target.status = source.status
+        target.deactivation_reason = source.deactivation_reason
+        target.reset_at = source.reset_at
+        target.blocked_at = source.blocked_at
     # A credential replacement (re-import/reauth) supersedes a pending
     # background deletion: clearing the marker makes the deletion worker
     # abandon the account before finalizing (rows already drained stay

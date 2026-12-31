@@ -145,6 +145,32 @@ async def test_accounts_upsert_reauthorized_heals_deactivated_identity_even_when
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "reason", "expected"),
+    [
+        (AccountStatus.PAUSED, None, AccountStatus.PAUSED),
+        (AccountStatus.PAUSED, "upstream_proxy_required_on_import", AccountStatus.ACTIVE),
+        (AccountStatus.REAUTH_REQUIRED, "refresh_token_invalidated", AccountStatus.ACTIVE),
+    ],
+)
+async def test_replacing_credentials_keeps_only_an_operator_pause(db_setup, status, reason, expected):
+    async with SessionLocal() as session:
+        repo = AccountsRepository(session)
+        existing = _make_account("acc_paused", "paused@example.com")
+        existing.status = status
+        existing.deactivation_reason = reason
+        await repo.upsert(existing)
+
+        incoming = _make_account("acc_paused", "paused@example.com")
+        incoming.plan_type = "team"
+        saved = await repo.replace_reauthorized("acc_paused", incoming)
+
+        assert saved is not None
+        assert (saved.status, saved.deactivation_reason) == (expected, None)
+        assert saved.plan_type == "team"
+
+
+@pytest.mark.asyncio
 async def test_replace_reauthorized_discards_pending_downgrade_evidence(db_setup):
     """In-place reauthentication must reset pending plan-downgrade evidence.
 

@@ -994,6 +994,7 @@ class OauthService:
             async with self._repo_factory() as repo:
                 saved = await self._save_oauth_account(repo, account, intended_account_id=intended_account_id)
                 saved_id = saved.id
+                routable = saved.status == AccountStatus.ACTIVE
         else:
             saved = await self._save_oauth_account(
                 self._accounts_repo,
@@ -1001,8 +1002,10 @@ class OauthService:
                 intended_account_id=intended_account_id,
             )
             saved_id = saved.id
+            routable = saved.status == AccountStatus.ACTIVE
 
-        clear_account_routing_unavailable(saved_id)
+        if routable:
+            clear_account_routing_unavailable(saved_id)
         await self._invalidate_account_routing_caches()
 
     async def _save_oauth_account(

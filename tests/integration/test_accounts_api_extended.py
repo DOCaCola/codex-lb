@@ -266,6 +266,42 @@ async def test_import_pauses_until_proxy_binding_when_proxy_routing_enabled(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("proxy_required", [False, True])
+async def test_reimport_keeps_an_operator_pause(async_client, proxy_required):
+    email = "paused-reimport@example.com"
+    raw_account_id = "acc_paused_reimport"
+    account_id = generate_unique_account_id(raw_account_id, email)
+    files = {"auth_json": ("auth.json", json.dumps(_make_auth_json(raw_account_id, email)), "application/json")}
+    imported = await async_client.post("/api/accounts/import", files=files)
+    assert imported.status_code == 200, imported.text
+    assert (await async_client.post(f"/api/accounts/{account_id}/pause")).status_code == 200
+    settings = await async_client.put(
+        "/api/settings", json={"upstreamProxyRoutingEnabled": proxy_required, "importWithoutOverwrite": False}
+    )
+    assert settings.status_code == 200
+
+    files = {
+        "auth_json": (
+            "auth.json",
+            json.dumps(_make_auth_json(raw_account_id, email, plan_type="pro")),
+            "application/json",
+        )
+    }
+    reimported = await async_client.post("/api/accounts/import", files=files)
+
+    assert reimported.status_code == 200, reimported.text
+    body = reimported.json()
+    assert (body["accountId"], body["status"], body["planType"]) == (account_id, "paused", "pro")
+    assert is_account_routing_unavailable(account_id) is True
+    async with SessionLocal() as session:
+        account = await session.get(Account, account_id)
+        assert account is not None
+        # A proxy reason would let a later proxy binding resume the account.
+        assert account.deactivation_reason is None
+    clear_account_routing_unavailable(account_id)
+
+
+@pytest.mark.asyncio
 async def test_import_overwrites_for_same_account_identity_when_overwrite_enabled(async_client):
     settings = await async_client.put(
         "/api/settings",

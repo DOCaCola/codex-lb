@@ -34,6 +34,11 @@ from app.modules.accounts.repository import AccountsRepository
 from app.modules.oauth import api as oauth_api_module
 from app.modules.oauth.repository import OAuthFlowRepository
 from app.modules.oauth.schemas import ManualCallbackRequest
+from app.modules.proxy.account_cache import (
+    clear_account_routing_unavailable,
+    is_account_routing_unavailable,
+    mark_account_routing_unavailable,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -684,6 +689,52 @@ async def test_targeted_reauth_replaces_only_matching_team_seat(monkeypatch):
     saved = repo.replace_reauthorized.await_args.args[1]
     assert saved.chatgpt_user_id == "user-seat-a"
     repo.upsert_account_slot.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [(AccountStatus.PAUSED, AccountStatus.PAUSED), (AccountStatus.REAUTH_REQUIRED, AccountStatus.ACTIVE)],
+)
+async def test_targeted_reauth_keeps_an_operator_pause(db_setup, status, expected):
+    email = "paused-reauth@example.com"
+    raw_account_id = "acc_paused_reauth"
+    account_id = generate_unique_account_id(raw_account_id, email)
+    id_token = _encode_jwt(
+        {
+            "email": email,
+            "chatgpt_account_id": raw_account_id,
+            "https://api.openai.com/auth": {"chatgpt_plan_type": "pro", "chatgpt_user_id": "user-paused"},
+        }
+    )
+    encryptor = TokenEncryptor()
+    mark_account_routing_unavailable(account_id)
+    async with SessionLocal() as session:
+        repo = AccountsRepository(session)
+        await repo.upsert(
+            Account(
+                id=account_id,
+                chatgpt_account_id=raw_account_id,
+                email=email,
+                plan_type="plus",
+                access_token_encrypted=encryptor.encrypt("old-access"),
+                refresh_token_encrypted=encryptor.encrypt("old-refresh"),
+                id_token_encrypted=encryptor.encrypt(id_token),
+                last_refresh=utcnow(),
+                status=status,
+            )
+        )
+        await oauth_module.OauthService(repo)._persist_tokens(
+            OAuthTokens(access_token="new-access", refresh_token="new-refresh", id_token=id_token),
+            intended_account_id=account_id,
+        )
+        saved = await repo.get_by_id(account_id)
+
+    assert saved is not None
+    assert encryptor.decrypt(saved.access_token_encrypted) == "new-access"
+    assert saved.status == expected
+    assert is_account_routing_unavailable(account_id) is (expected == AccountStatus.PAUSED)
+    clear_account_routing_unavailable(account_id)
 
 
 @pytest.mark.asyncio

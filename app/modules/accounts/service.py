@@ -1014,7 +1014,8 @@ class AccountsService:
 
         saved = await self._repo.upsert_account_slot(account)
         import_usage_refresh_allowed = await self._import_usage_refresh_allowed(saved)
-        if not import_usage_refresh_allowed:
+        # A proxy pause ends when a proxy is bound, so it must not replace an operator's pause.
+        if not import_usage_refresh_allowed and saved.status != AccountStatus.PAUSED:
             await self._repo.update_status(
                 saved.id,
                 AccountStatus.PAUSED,
