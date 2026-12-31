@@ -22,9 +22,11 @@ models. With Ultrafast enabled, the proxy requests Ultrafast when the account
 offers it for that model and Fast when available otherwise. An enforced API key
 tier takes precedence. Prohibiting Fast globally ends Turbo for all accounts.
 
-Turbo also ends when a usage reading shows the account's weekly quota used up,
-so it never runs on credits. This applies with auto-off disabled too. Turbo can
-be enabled again once the weekly quota resets. A used-up 5h window does not end it.
+Turbo also ends when a usage reading shows that the account's weekly quota ran
+out, so it never moves on to credits by itself. This applies with auto-off
+disabled too. If the account has credits it may spend, Turbo can be enabled again
+right away and then spends them at the faster tier's rate. Otherwise it is
+unavailable until the weekly quota resets. A used-up 5h window does not end it.
 
 Enabling, changing or cancelling Turbo applies to the next request, including
 Persistent turns. A response already in progress keeps its original tier.

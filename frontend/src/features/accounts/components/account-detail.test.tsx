@@ -84,15 +84,18 @@ describe("AccountDetail", () => {
   });
 
   it.each([
-    { slot: "secondary", resetInHours: 24, drained: true },
-    { slot: "primary", resetInHours: 24, drained: true },
-    { slot: "secondary", resetInHours: -1, drained: false },
-  ])("offers turbo unless the weekly quota ($slot, reset in $resetInHours h) is used up", async (weekly) => {
+    { slot: "secondary", resetInHours: 24, creditsBalance: 0, drained: true },
+    { slot: "primary", resetInHours: 24, creditsBalance: 0, drained: true },
+    { slot: "secondary", resetInHours: 24, creditsBalance: 500, creditPolicy: "never" as const, drained: true },
+    { slot: "secondary", resetInHours: -1, creditsBalance: 0, drained: false },
+  ])("offers turbo unless the weekly quota ($slot, reset in $resetInHours h) is used up without credits", async (weekly) => {
     const resetAt = new Date(Date.now() + weekly.resetInHours * 3_600_000).toISOString();
     const inPrimary = weekly.slot === "primary";
     renderDetail(
       createAccountSummary({
         turboModels: [{ model: "gpt-6.2-sol", fast: true, ultrafast: false }],
+        creditPolicy: weekly.creditPolicy ?? "spend",
+        creditsBalance: weekly.creditsBalance,
         usage: { primaryRemainingPercent: inPrimary ? 0 : 80, secondaryRemainingPercent: inPrimary ? null : 0 },
         windowMinutesPrimary: inPrimary ? 10_080 : 300,
         windowMinutesSecondary: inPrimary ? null : 10_080,
@@ -111,6 +114,24 @@ describe("AccountDetail", () => {
       expect(enable).toBeEnabled();
       expect(screen.getByTestId("turbo-mode")).not.toHaveTextContent(note);
     }
+  });
+
+  it.each([null, "2026-12-30T08:00:00Z"])("offers turbo on credits once the weekly quota is used up (on since %s)", async (turboEnabledAt) => {
+    renderDetail(
+      createAccountSummary({
+        turboEnabledAt,
+        turboModels: [{ model: "gpt-6.2-sol", fast: true, ultrafast: false }],
+        creditPolicy: "spend",
+        creditsBalance: 500,
+        usage: { primaryRemainingPercent: null, secondaryRemainingPercent: 0 },
+        windowMinutesSecondary: 10_080,
+        resetAtSecondary: new Date(Date.now() + 86_400_000).toISOString(),
+      }),
+    );
+    await openSettings();
+
+    expect(screen.getByRole("button", { name: turboEnabledAt ? "Cancel turbo" : "Enable turbo" })).toBeEnabled();
+    expect(screen.getByTestId("turbo-mode")).toHaveTextContent("The weekly quota is used up. Turbo spends credits faster.");
   });
 
   it("keeps usage on the Overview tab and account options on the Settings tab", async () => {

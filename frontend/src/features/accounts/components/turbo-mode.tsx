@@ -61,12 +61,16 @@ function weeklyWindow(account: AccountSummary): WeeklyWindow | null {
   return null;
 }
 
-/** Whether the weekly quota is used up, which ends turbo and prevents enabling it until the reset. */
+/** Whether the weekly quota is used up. Turbo ends then and can only be enabled again to spend credits. */
 function isWeeklyQuotaDrained(account: AccountSummary): boolean {
   const weekly = weeklyWindow(account);
   return (
     weekly?.remainingPercent === 0 && (weekly.resetAt === null || new Date(weekly.resetAt).getTime() > Date.now())
   );
+}
+
+function hasSpendableCredits(account: AccountSummary): boolean {
+  return account.creditPolicy === "spend" && (account.creditsUnlimited === true || (account.creditsBalance ?? 0) > 0);
 }
 
 function useTurboText(account: AccountSummary) {
@@ -207,6 +211,11 @@ function TurboTiers({ account }: { account: AccountSummary }) {
   );
 }
 
+function CreditsNote() {
+  const { t } = useTranslation();
+  return <p className="mt-1.5 text-amber-600 dark:text-amber-400">{t("accounts.turbo.onCredits")}</p>;
+}
+
 /** Account settings card that turns turbo mode on or off and holds its two options. */
 export function TurboModeCardContent({
   account,
@@ -224,6 +233,7 @@ export function TurboModeCardContent({
   const { speed, countdown } = useTurboText(account);
   const on = Boolean(account.turboEnabledAt);
   const weeklyDrained = isWeeklyQuotaDrained(account);
+  const onCredits = weeklyDrained && hasSpendableCredits(account);
   const options = { enabled: on, ultrafast: account.turboUltrafast, autoOff: account.turboAutoOff };
   const ultrafastId = "turbo-ultrafast-" + account.accountId;
   const autoOffId = "turbo-auto-off-" + account.accountId;
@@ -257,6 +267,7 @@ export function TurboModeCardContent({
           </div>
           <div className="mt-1.5 text-[11px] text-muted-foreground">
             <TurboTiers account={account} />
+            {onCredits ? <CreditsNote /> : null}
           </div>
         </div>
       ) : (
@@ -274,6 +285,8 @@ export function TurboModeCardContent({
                     {t("nav.settings")}
                   </Link>
                 </p>
+              ) : onCredits ? (
+                <CreditsNote />
               ) : weeklyDrained ? (
                 <p className="mt-1.5 text-amber-600 dark:text-amber-400">{t("accounts.turbo.weeklyDrained")}</p>
               ) : null}
@@ -284,7 +297,7 @@ export function TurboModeCardContent({
               type="button"
               size="sm"
               className="turbo-enable h-8 gap-1.5 text-xs font-semibold text-white"
-              disabled={disabled || fastModeProhibited || weeklyDrained || speed.models.length === 0}
+              disabled={disabled || fastModeProhibited || (weeklyDrained && !onCredits) || speed.models.length === 0}
               onClick={() => onChange({ ...options, enabled: true }, "on")}
             >
               <TurboFan fast className="size-3.5" />

@@ -2871,6 +2871,7 @@
   "accounts.turbo.otherModels": "Models without a fast tier",
   "accounts.turbo.fastModeProhibited": "Unavailable while fast mode is prohibited.",
   "accounts.turbo.weeklyDrained": "Unavailable until the weekly quota resets.",
+  "accounts.turbo.onCredits": "The weekly quota is used up. Turbo spends credits faster.",
   "accounts.turbo.tier.ultrafast": "Ultrafast",
   "accounts.turbo.tier.fast": "Fast",
   "accounts.turbo.tier.unchanged": "Unchanged",

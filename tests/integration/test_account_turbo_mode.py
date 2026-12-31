@@ -307,6 +307,57 @@ async def test_drained_weekly_quota_ends_turbo_even_without_auto_off(
     assert (await _turbo(async_client, account_id)).status_code == 200
 
 
+def _weekly_on_credits(percent: float, reset_at: int, balance: float = 500) -> UsageWindowWrite:
+    return UsageWindowWrite(
+        window="secondary",
+        used_percent=percent,
+        reset_at=reset_at,
+        window_minutes=10080,
+        credits_has=balance > 0,
+        credits_unlimited=False,
+        credits_balance=balance,
+    )
+
+
+@pytest.mark.parametrize("source", ["poll", "live"])
+async def test_turbo_enabled_again_on_credits_lasts_until_the_next_week_is_drained(async_client, account_id, source):
+    reset = _epoch(now_utc() + timedelta(days=3))
+    assert (await _turbo(async_client, account_id, auto_off=False)).status_code == 200
+    await _reading(account_id, source, [_weekly_on_credits(100, reset)])
+    assert await _enabled_at(account_id) is None
+
+    assert (await _turbo(async_client, account_id, auto_off=False)).status_code == 200
+    await _reading(account_id, source, [_weekly_on_credits(100, reset, balance=400)])
+    await _reading(account_id, source, [_weekly_on_credits(100, reset + 1, balance=0)])
+    assert await _enabled_at(account_id) is not None
+    options = await _turbo(async_client, account_id, auto_off=False)
+    assert options.status_code == 200, options.text
+
+    next_reset = _epoch(now_utc() + timedelta(days=7, minutes=1))
+    await _reading(account_id, source, [_weekly_on_credits(40, next_reset)])
+    assert await _enabled_at(account_id) is not None
+    await _reading(account_id, source, [_weekly_on_credits(100, next_reset)])
+    assert await _enabled_at(account_id) is None
+
+
+async def test_turbo_enabled_after_an_elapsed_drained_week_ends_when_the_new_week_is_drained(async_client, account_id):
+    now = now_utc()
+    await _reading(account_id, "poll", [_weekly_on_credits(100, _epoch(now - timedelta(minutes=1)))])
+    assert (await _turbo(async_client, account_id, auto_off=False)).status_code == 200
+    await _reading(account_id, "live", [_weekly_on_credits(100, _epoch(now + timedelta(days=6)))])
+    assert await _enabled_at(account_id) is None
+
+
+@pytest.mark.parametrize(("policy", "balance"), [("never", 500), ("spend", 0)])
+async def test_turbo_on_a_drained_week_needs_credits_the_account_may_spend(async_client, account_id, policy, balance):
+    updated = await async_client.put(f"/api/accounts/{account_id}/credit-policy", json={"creditPolicy": policy})
+    assert updated.status_code == 200, updated.text
+    await _reading(account_id, "poll", [_weekly_on_credits(100, _epoch(now_utc() + timedelta(days=3)), balance)])
+    refused = await _turbo(async_client, account_id)
+    assert refused.status_code == 409
+    assert refused.json()["error"]["code"] == "weekly_quota_drained"
+
+
 @pytest.mark.parametrize("source", ["poll", "live"])
 async def test_drained_five_hour_window_keeps_turbo(async_client, account_id, source):
     now = now_utc()

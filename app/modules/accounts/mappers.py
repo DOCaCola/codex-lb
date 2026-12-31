@@ -293,7 +293,7 @@ def _account_to_summary(
         monthly_used_percent,
         capacity_monthly,
     )
-    credits_has, credits_unlimited, credits_balance = _extract_credit_status(
+    credits_has, credits_unlimited, credits_balance = extract_credit_status(
         effective_primary_usage,
         effective_secondary_usage,
         monthly_usage,
@@ -496,7 +496,7 @@ def _effective_status_from_usage(
     long_window_usage = monthly_usage or secondary_usage
     long_window_used_percent = monthly_used_percent if monthly_usage is not None else secondary_used_percent
     if credits_has is None and credits_unlimited is None and credits_balance is None:
-        credits_has, credits_unlimited, credits_balance = _extract_credit_status(
+        credits_has, credits_unlimited, credits_balance = extract_credit_status(
             primary_usage,
             long_window_usage,
         )
@@ -646,7 +646,7 @@ def _recent_used_percent(
     )
 
 
-def _extract_credit_status(
+def extract_credit_status(
     *entries: UsageHistory | None,
 ) -> tuple[bool | None, bool | None, float | None]:
     credit_entries = [

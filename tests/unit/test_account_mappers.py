@@ -42,7 +42,7 @@ def test_extract_credit_status_uses_freshest_sample() -> None:
         credits_balance=0.0,
     )
 
-    assert mappers._extract_credit_status(stale, fresh) == (False, False, 0.0)
+    assert mappers.extract_credit_status(stale, fresh) == (False, False, 0.0)
 
 
 def test_latest_usage_recorded_at_uses_newest_loaded_sample() -> None:

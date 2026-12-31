@@ -2871,6 +2871,7 @@
   "accounts.turbo.otherModels": "没有快速档位的模型",
   "accounts.turbo.fastModeProhibited": "禁止快速模式时不可用。",
   "accounts.turbo.weeklyDrained": "每周额度重置前不可用。",
+  "accounts.turbo.onCredits": "每周限额已用完，Turbo 会更快消耗额度余额。",
   "accounts.turbo.tier.ultrafast": "Ultrafast",
   "accounts.turbo.tier.fast": "Fast",
   "accounts.turbo.tier.unchanged": "不变",

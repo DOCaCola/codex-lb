@@ -49,6 +49,7 @@ from app.core.upstream_proxy import ResolvedUpstreamRoute, UpstreamProxyRouteErr
 from app.core.upstream_proxy.cache import get_upstream_route_cache
 from app.core.upstream_proxy.resolver import _is_missing_upstream_proxy_schema
 from app.core.usage.models import UsagePayload
+from app.core.usage.quota import account_credit_policy, has_spendable_credits
 from app.core.utils.shared_future import wait_on_shared_future
 from app.core.utils.time import naive_utc_to_epoch, to_utc_naive, utcnow
 from app.db.models import Account, AccountCreditPolicy, AccountStatus, DashboardSettings
@@ -68,7 +69,11 @@ from app.modules.accounts.account_bundle import (
 from app.modules.accounts.auth_manager import AuthManager, _clean_optional
 from app.modules.accounts.background_repository import BackgroundAccountsRepository
 from app.modules.accounts.deletion import request_account_deletion_run
-from app.modules.accounts.mappers import build_account_summaries, build_account_usage_trends
+from app.modules.accounts.mappers import (
+    build_account_summaries,
+    build_account_usage_trends,
+    extract_credit_status,
+)
 from app.modules.accounts.repository import (
     BUNDLE_IMPORT_VALIDATION_PAUSE_REASON,
     AccountsRepository,
@@ -208,7 +213,7 @@ class AccountStateTransitionError(Exception):
 
 
 class AccountWeeklyQuotaDrainedError(Exception):
-    """Raised when turbo is requested for an account whose weekly quota is used up."""
+    """Raised when turbo is requested for an account with neither weekly quota nor credits it may spend."""
 
 
 class AccountUsageResetCreditsUnavailableError(Exception):
@@ -1145,8 +1150,15 @@ class AccountsService:
         return result
 
     async def set_turbo(self, account_id: str, request: AccountTurboUpdateRequest) -> AccountTurboUpdateResponse | None:
-        if request.enabled and await self._weekly_quota_drained(account_id):
-            raise AccountWeeklyQuotaDrainedError("Turbo mode is unavailable until the weekly quota resets")
+        if request.enabled:
+            account = await self._repo.get_by_id_fresh(account_id)
+            if account is None:
+                return None
+            # Changing the options of running turbo needs no capacity.
+            if account.turbo_enabled_at is None and await self._out_of_quota_and_credits(account):
+                raise AccountWeeklyQuotaDrainedError(
+                    "Turbo mode is unavailable until the weekly quota resets: the account has no credits it may spend"
+                )
         state = await self._repo.update_turbo(
             account_id,
             enabled=request.enabled,
@@ -1431,17 +1443,25 @@ class AccountsService:
         get_account_selection_cache().invalidate()
         return AccountWarmupResponse(status="started", account_id=account_id)
 
-    async def _weekly_quota_drained(self, account_id: str) -> bool:
+    async def _out_of_quota_and_credits(self, account: Account) -> bool:
+        """Whether the weekly quota is used up and the account has no credits it may spend instead."""
         assert self._usage_repo is not None
-        primary = await self._usage_repo.latest_entry_for_account(account_id, window="primary")
-        secondary = await self._usage_repo.latest_entry_for_account(account_id, window="secondary")
+        primary = await self._usage_repo.latest_entry_for_account(account.id, window="primary")
+        secondary = await self._usage_repo.latest_entry_for_account(account.id, window="secondary")
         _, weekly = usage_core.normalize_weekly_only_rows(
             [usage_history_to_window_row(primary)] if primary is not None else [],
             [usage_history_to_window_row(secondary)] if secondary is not None else [],
         )
-        return any(
+        drained = any(
             (row.used_percent or 0) >= 100
             for row in usage_core.expire_elapsed_window_rows(weekly, now_epoch=naive_utc_to_epoch(utcnow()))
+        )
+        credits_has, credits_unlimited, credits_balance = extract_credit_status(primary, secondary)
+        return drained and not has_spendable_credits(
+            credit_policy=account_credit_policy(account.credit_policy),
+            credits_has=credits_has,
+            credits_unlimited=credits_unlimited,
+            credits_balance=credits_balance,
         )
 
     async def _latest_usage_percents(self, account_id: str) -> tuple[float | None, float | None]:
