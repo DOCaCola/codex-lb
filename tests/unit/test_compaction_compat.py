@@ -123,18 +123,19 @@ def test_unstored_responses_sanitizer_removes_lookup_ids_only() -> None:
     assert strip_unstored_lookup_item_ids({"input": input_items})["input"] == input_items
 
 
-def test_source_compaction_request_is_plain_tool_free_summary_turn() -> None:
+def test_source_compaction_request_is_a_plain_summary_turn_with_tools_forbidden() -> None:
+    bundle: JsonValue = {
+        "type": "additional_tools",
+        "role": "user",
+        "tools": [{"type": "function", "name": "desktop_tool"}],
+    }
     compact = ResponsesCompactRequest.model_validate(
         {
             "model": "openrouter/stealth/ox-alpha",
             "instructions": "base instructions",
             "input": [
                 {"type": "compaction", "encrypted_content": encode_codex_lb_compaction_summary("retained history")},
-                {
-                    "type": "additional_tools",
-                    "role": "user",
-                    "tools": [{"type": "function", "name": "desktop_tool"}],
-                },
+                bundle,
                 {
                     "type": "message",
                     "role": "user",
@@ -143,29 +144,52 @@ def test_source_compaction_request_is_plain_tool_free_summary_turn() -> None:
                 {"type": "compaction_trigger"},
             ],
             "tools": [{"type": "function", "name": "do_work"}],
+            "tool_choice": "auto",
+            "parallel_tool_calls": True,
+            "prompt_cache_key": "thread-1",
             "text": {"format": {"type": "json_schema"}},
         }
     )
 
-    request = build_source_compaction_request(compact, keep_tool_declarations=False)
+    request = build_source_compaction_request(compact, keep_tool_choice=False)
     wire = request.model_dump_for_forwarding()
 
     assert wire["stream"] is True
     assert wire["store"] is False
-    assert "tools" not in wire
+    assert wire["tools"] == [{"type": "function", "name": "do_work"}]
+    assert (wire["tool_choice"], wire["parallel_tool_calls"]) == ("none", True)
+    assert wire["prompt_cache_key"] == "thread-1"
     assert "text" not in wire
     assert "compaction_trigger" not in str(wire["input"])
-    assert "additional_tools" not in str(wire["input"])
-    assert "desktop_tool" not in str(wire["input"])
     assert "retained history" in str(wire["input"])
     assert isinstance(compact.input, list) and isinstance(wire["input"], list)
+    assert bundle in wire["input"]
     assert compact.input[2] in wire["input"]
     assert wire["truncation"] == "disabled"
     assert "CONTEXT CHECKPOINT COMPACTION" in str(wire["input"])
     assert SOURCE_COMPACTION_TOOL_REMINDER in str(wire["input"])
 
 
-def test_cache_preserving_source_compaction_keeps_conversation_tool_declarations() -> None:
+@pytest.mark.parametrize(
+    ("items", "expected"),
+    [
+        ([], None),
+        ([{"type": "additional_tools", "role": "developer", "tools": [{"type": "function", "name": "lite"}]}], "none"),
+    ],
+)
+def test_source_compaction_forbids_tools_only_when_some_are_declared(
+    items: list[JsonValue], expected: str | None
+) -> None:
+    compact = ResponsesCompactRequest.model_validate(
+        {"model": "source", "instructions": "base", "input": items, "tool_choice": "auto"}
+    )
+
+    wire = build_source_compaction_request(compact, keep_tool_choice=False).model_dump_for_forwarding()
+
+    assert wire.get("tool_choice") == expected
+
+
+def test_source_compaction_keeps_the_client_tool_choice_for_claude() -> None:
     tools: list[JsonValue] = [{"type": "function", "name": "do_work", "parameters": {"type": "object"}}]
     # Responses Lite declarations in history are part of the conversation's tools (Claude merges them).
     bundle: JsonValue = {
@@ -185,7 +209,7 @@ def test_cache_preserving_source_compaction_keeps_conversation_tool_declarations
         }
     )
 
-    wire = build_source_compaction_request(compact, keep_tool_declarations=True).model_dump_for_forwarding()
+    wire = build_source_compaction_request(compact, keep_tool_choice=True).model_dump_for_forwarding()
 
     assert (wire["tools"], wire["tool_choice"], wire["parallel_tool_calls"]) == (tools, "auto", True)
     assert wire["instructions"] == "base instructions"
@@ -248,7 +272,7 @@ def test_source_compaction_preserves_history_above_native_wire_budget() -> None:
     ]
     compact = ResponsesCompactRequest.model_validate({"model": "source", "instructions": "summarize", "input": items})
     original = compact.model_dump(mode="json")
-    request = build_source_compaction_request(compact, keep_tool_declarations=False)
+    request = build_source_compaction_request(compact, keep_tool_choice=False)
     assert isinstance(compact.input, list) and isinstance(request.input, list)
     assert request.input[:-1] == compact.input[:-1]
     assert compact.model_dump(mode="json") == original
@@ -261,7 +285,7 @@ def test_source_compaction_overrides_cannot_replace_history_or_enable_truncation
     compact = ResponsesCompactRequest.model_validate(
         {"model": "source", "instructions": "summarize", "input": "all original history"}
     )
-    request = build_source_compaction_request(compact, keep_tool_declarations=False)
+    request = build_source_compaction_request(compact, keep_tool_choice=False)
     source = ModelSource(
         id="compact-source",
         name="Compact",
@@ -306,7 +330,7 @@ def test_source_compaction_rejects_file_handles_in_materialized_history() -> Non
         }
     )
     with pytest.raises(ClientPayloadError) as error:
-        build_source_compaction_request(compact, keep_tool_declarations=True)
+        build_source_compaction_request(compact, keep_tool_choice=True)
     assert error.value.code == "compaction_history_unavailable"
     assert error.value.param == "input"
 
@@ -317,7 +341,7 @@ def test_source_compaction_requires_materialized_history(handle: str) -> None:
         {"model": "source", "instructions": "summarize", "input": [], handle: "stored_history"}
     )
     with pytest.raises(ClientPayloadError) as error:
-        build_source_compaction_request(compact, keep_tool_declarations=False)
+        build_source_compaction_request(compact, keep_tool_choice=False)
     assert error.value.code == "compaction_history_unavailable"
     assert error.value.param == handle
 

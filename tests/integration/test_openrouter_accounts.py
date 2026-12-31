@@ -974,8 +974,10 @@ async def test_source_compaction_uses_selected_provider(async_client, provider, 
         assert payload["truncation"] == "disabled"
         assert payload["input"][:-1] == history
         assert payload["input"][-1]["role"] == "user"
-        # OpenRouter summarization stays tool-free even when the client declares tools.
-        assert not {"tools", "tool_choice", "parallel_tool_calls"} & payload.keys()
+        # The conversation's tools and cache key keep its prompt cache; the turn itself may not call them.
+        assert payload["tools"] == [{"type": "function", "name": "inspect", "parameters": {"type": "object"}}]
+        assert payload["tool_choice"] == "none"
+        assert payload["prompt_cache_key"] == "thread-1"
         return await completed_responses_sse(
             request,
             {
@@ -1012,6 +1014,7 @@ async def test_source_compaction_uses_selected_provider(async_client, provider, 
             "tools": [{"type": "function", "name": "inspect", "parameters": {"type": "object"}}],
             "tool_choice": "auto",
             "parallel_tool_calls": True,
+            "prompt_cache_key": "thread-1",
         }
         if not path.endswith("/compact"):
             request_body["input"] = [*history, {"type": "compaction_trigger"}]

@@ -5869,9 +5869,9 @@ async def _source_compaction_response(
                 resolve=resolve_checkpoint,
             )
             payload = ResponsesCompactRequest.model_validate(expanded)
-        # Prefix-cached adapters keep the conversation's tools so the summary turn reuses its cache.
+        # Claude's cached prefix includes the tool choice.
         source_request = build_source_compaction_request(
-            payload, keep_tool_declarations=source.kind in _TRANSLATING_ADAPTER_KINDS
+            payload, keep_tool_choice=source.kind in _TRANSLATING_ADAPTER_KINDS
         )
     except ClientPayloadError as exc:
         return _logged_error_json_response(request, 400, openai_client_payload_error(exc), headers=rate_limit_headers)

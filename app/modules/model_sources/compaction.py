@@ -11,10 +11,10 @@ from app.core.types import JsonValue
 from app.core.utils.json_guards import is_json_list, is_json_mapping
 
 # Declarations the client sent with the conversation, including the Responses Lite
-# bundles in its history. Claude caches the prompt prefix in tools -> system ->
-# messages order, so a summarization turn without them misses the whole cached
-# conversation.
-_SOURCE_COMPACTION_TOOL_FIELDS = ("tools", "tool_choice", "parallel_tool_calls")
+# bundles in its history. Providers render tools ahead of the messages, so a
+# summarization turn without them misses the whole cached conversation. The cache
+# key keeps OpenRouter on the provider endpoint that holds the cache.
+_SOURCE_COMPACTION_CACHE_FIELDS = ("tools", "tool_choice", "parallel_tool_calls", "prompt_cache_key")
 _SOURCE_COMPACTION_OUTPUT_TYPES = frozenset({"message", "reasoning"})
 SOURCE_COMPACTION_TOOL_REMINDER = (
     "Do not call any tools. Respond with the summary as plain text only; tool calls will be rejected."
@@ -73,19 +73,18 @@ def source_compaction_history(items: list[_Item]) -> list[_Item]:
     return items[:-1]
 
 
-def build_source_compaction_request(
-    payload: ResponsesCompactRequest, *, keep_tool_declarations: bool
-) -> ResponsesRequest:
+def build_source_compaction_request(payload: ResponsesCompactRequest, *, keep_tool_choice: bool) -> ResponsesRequest:
     """Build the summarization turn sent to a model source.
 
     The turn streams: a summary can take minutes to generate, and only a
     streamed source shows progress while it does, so the proxy keeps the
     client's idle timer alive and a client that leaves ends the generation.
 
-    With ``keep_tool_declarations`` the turn carries the conversation's tool
-    declarations unchanged so a prefix-cached source reuses the conversation
-    cache; the instruction forbids tool calls and the result is rejected if the
-    model calls one anyway.
+    The turn carries the conversation's tool declarations unchanged so the
+    source reuses the conversation's prompt cache. The instruction forbids tool
+    calls and the result is rejected if the model calls one anyway. The tool
+    choice also forbids them, except with ``keep_tool_choice`` for a source
+    whose cached prefix depends on the client's choice.
     """
     # Native compact serialization reduces history to a provider-specific wire
     # budget. A source summarizer must see the complete materialized history.
@@ -110,8 +109,7 @@ def build_source_compaction_request(
     lower_opaque_compaction_items_for_model_source(compact_payload)
     input_value = compact_payload.get("input")
     input_items = input_value if is_json_list(input_value) else [input_value]
-    excluded = {"compaction_trigger"} if keep_tool_declarations else {ADDITIONAL_TOOLS, "compaction_trigger"}
-    history = [item for item in input_items if not (is_json_mapping(item) and item.get("type") in excluded)]
+    history = [item for item in input_items if not (is_json_mapping(item) and item.get("type") == "compaction_trigger")]
     source_payload: dict[str, JsonValue] = {
         "model": payload.model,
         "instructions": payload.instructions,
@@ -124,10 +122,15 @@ def build_source_compaction_request(
         source_payload["reasoning"] = payload.reasoning.model_dump(mode="json", exclude_none=True)
     if payload.service_tier is not None:
         source_payload["service_tier"] = payload.service_tier
-    if keep_tool_declarations:
-        for field in _SOURCE_COMPACTION_TOOL_FIELDS:
-            if field in compact_payload:
-                source_payload[field] = compact_payload[field]
+    for field in _SOURCE_COMPACTION_CACHE_FIELDS:
+        if field in compact_payload:
+            source_payload[field] = compact_payload[field]
+    if not keep_tool_choice:
+        source_payload.pop("tool_choice", None)
+        if source_payload.get("tools") or any(
+            is_json_mapping(item) and item.get("type") == ADDITIONAL_TOOLS for item in history
+        ):
+            source_payload["tool_choice"] = "none"
     return ResponsesRequest.model_validate(source_payload)
 
 

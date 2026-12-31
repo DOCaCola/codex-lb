@@ -3862,8 +3862,8 @@ async def test_source_terminal_compaction_runs_plain_summary_turn_and_returns_pr
     upstream_payload = cast(dict[str, object], captured["payload"])
     assert captured["path"] == "/v1/responses"
     assert upstream_payload["stream"] is True
-    assert "tools" not in upstream_payload
-    assert "tool_choice" not in upstream_payload
+    assert upstream_payload["tools"] == [{"type": "function", "name": "do_work", "parameters": {"type": "object"}}]
+    assert upstream_payload["tool_choice"] == "none"
     assert "text" not in upstream_payload
     assert "compaction_trigger" not in str(upstream_payload["input"])
     assert "CONTEXT CHECKPOINT COMPACTION" in str(upstream_payload["input"])
