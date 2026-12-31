@@ -8219,15 +8219,16 @@ The account-neutral fresh-replay validator SHALL recognize `reasoning.context=al
 
 #### Scenario: Classifying local replay labels
 - **WHEN** the replay validator encounters labels on history items
-- **THEN** It SHALL accept canonical UUID labels with `msg_`, `at_`, `fc_`, `fco_`, `ctc_` and `ctco_` prefixes on the corresponding message, additional-tools, function and custom-tool items.
-- **AND** It SHALL also recognize exactly 50 lowercase hexadecimal characters after `msg_` on assistant messages and after `fc_` or `ctc_` on tool calls.
+- **THEN** It SHALL accept canonical UUID labels with `msg_`, `at_`, `fc_`, `fco_`, `ctc_`, `ctco_`, `tsc_` and `tso_` prefixes on the corresponding message, additional-tools, function, custom-tool and tool-search items.
+- **AND** It SHALL also recognize exactly 50 lowercase hexadecimal characters after `msg_` on assistant messages and after `fc_`, `ctc_` or `tsc_` on tool calls.
 - **AND** An item carrying a label that Codex did not write SHALL be judged with all its labels by the ordinary replay checks.
 - **AND** Classification MAY omit these labels and validated transcript metadata from a temporary projection, but MUST NOT rewrite the dispatched body.
 
 #### Scenario: Validating replay metadata
 - **WHEN** the client supplies transcript or client metadata
-- **THEN** Transcript metadata SHALL contain only an optional nonblank `turn_id`, an optional finite nonnegative numeric `create_time`, an optional nonempty list of nonblank `content_item_kinds`, and an optional nonempty `content_item_metadata` list.
+- **THEN** Transcript metadata SHALL contain only an optional nonblank `turn_id`, an optional finite nonnegative numeric `create_time`, an optional nonempty list of nonblank `content_item_kinds`, an optional nonempty `content_item_metadata` list, an optional nonblank `cell_id`, an optional boolean `tool_calls_complete`, and an optional `executed_tool_calls` list, which MAY be empty.
 - **AND** Each `content_item_metadata` entry SHALL contain only a nonempty `provenance` object whose values are nonblank strings or booleans without account-scoped state.
+- **AND** Each `executed_tool_calls` entry SHALL contain only a nonblank `name` and the call's `arguments`; an entry that also carries result data MUST continue to prevent cross-account replay.
 - **AND** The newly accepted client metadata keys SHALL be limited to nonblank string values for `session_id`, `thread_id`, `turn_id`, `parent_turn_id`, and `root_turn_id`, in addition to existing permitted keys.
 
 #### Scenario: Reading a Codex history
@@ -12746,9 +12747,10 @@ outputs. Unknown or malformed agent-message shapes MUST NOT authorize replay.
 The fresh bridge and bounded explicit stale-anchor recovery paths SHALL retain
 the original input items and their order, including reasoning and encrypted
 agent-message content, while omitting the stale `previous_response_id`.
-The request MUST remain pinned to the proven durable account and MUST fail
-closed if that account is unavailable. This proof MUST NOT make an agent-message
-payload eligible for account-neutral replay or relax existing operation fences,
+Unless the payload is account-neutral, the request MUST remain pinned to the
+proven durable account and MUST fail closed if that account is unavailable.
+This proof MUST NOT make an agent message with encrypted content eligible for
+account-neutral replay or relax existing operation fences,
 replay limits, or the ban on replay after visible response output.
 
 #### Scenario: Subagent message follows a settled tool loop on a replacement socket
@@ -12769,12 +12771,12 @@ replay limits, or the ban on replay after visible response output.
 - **THEN** the agent message does not authorize unanchored replay
 
 #### Scenario: Unavailable owner cannot move encrypted agent context
-- **GIVEN** a full resend passes the same-owner proof and contains an agent message
+- **GIVEN** a full resend passes the same-owner proof and contains an agent message with encrypted content
 - **WHEN** its durable owner is unavailable
 - **THEN** no alternate account receives the request
 
 #### Scenario: Owner-bound resend cannot fall back to raw HTTP
-- **GIVEN** the bridge verifies a full resend containing a same-owner agent message
+- **GIVEN** the bridge verifies a full resend containing an agent message with encrypted content
 - **WHEN** the owner connection fails before submission or the bridge suppresses submission during cooldown
 - **THEN** the proxy returns `previous_response_owner_unavailable` without retrying the request over unbound raw HTTP
 
@@ -13596,7 +13598,7 @@ The normal anchored upstream request SHALL remain unchanged. Projection SHALL NO
 - **THEN** it SHALL use the retained body with its reasoning and item IDs intact
 
 ### Requirement: Native HTTP tool resends preserve owner-bound context
-The HTTP Responses bridge MUST recognize a complete native tool-loop resend on its durable owner when the stored input count and fingerprint match and the response-bound pending-call manifest is exactly settled by matching direct calls and outputs. The classification MUST retain duplicate, unknown-manifest, incomplete-batch and malformed-item rejection. Native item metadata MUST be an object to qualify for this additional proof. Leading shape-valid developer controls before conversation or tool items in the verified historical prefix and completed shape-valid assistant commentary before the tool batch MUST NOT prevent this proof. Fresh developer controls and agent-message suffixes MUST NOT gain permission through this proof.
+The HTTP Responses bridge MUST recognize a complete native tool-loop resend on its durable owner when the stored input count and fingerprint match and the response-bound pending-call manifest is exactly settled by matching direct calls and outputs. The classification MUST retain duplicate, unknown-manifest, incomplete-batch and malformed-item rejection. Native item metadata MUST be an object to qualify for this additional proof. Leading shape-valid developer controls before conversation or tool items in the verified historical prefix and completed shape-valid assistant commentary before the tool batch MUST NOT prevent this proof. Fresh developer controls and agent messages with encrypted content MUST NOT gain permission through this proof.
 
 A qualifying fresh bridge MUST send the complete original request on its durable account without a stale injected response anchor. The bridge MUST preserve input, reasoning, compaction, metadata, instructions and prompt cache identity through the existing wire serializer. The verification view MUST NOT replace the transmitted body or authorize account-neutral replay. Implicit preferred-account fallback and owner retirement MUST NOT send an owner-bound request to another account. Conflicting file or turn-state ownership MUST retain existing fail-closed behavior.
 
@@ -14329,3 +14331,25 @@ behavior. Those paths belong to the later recovery release.
   `response_replay_input_complete`, and
   `response_replay_input_turn_count` keep their conservative defaults
 - **AND** no replay decision reads the captured transcript
+
+### Requirement: Plain-text agent messages are account-neutral
+
+Cross-account replay classification SHALL accept an `agent_message` input item whose content is entirely plain text. The replay proofs SHALL treat it as new input on the same terms as a user message. It MUST NOT stand in for prior output, a tool call or a tool result.
+
+#### Scenario: Recognizing a plain-text agent message
+- **WHEN** an agent message contains only a nonblank `author`, a nonblank `recipient`, a nonempty `content` list of nonblank `input_text` parts, and labels the replay check accepts
+- **THEN** the message does not prevent cross-account replay
+- **AND** for `reasoning.context=all_turns` requests those labels include an item ID made of `amsg_` and a canonical UUID
+
+#### Scenario: Owner of a multi-agent conversation is unavailable
+- **GIVEN** a complete resend whose only agent messages are plain text and which is otherwise account-neutral
+- **WHEN** its owning account is unavailable and another eligible account exists
+- **THEN** the existing replay policy may send the conversation, including those messages, to the other account
+
+#### Scenario: An agent message is encrypted or malformed
+- **WHEN** an agent message contains encrypted content, another part type, no content, a blank author or recipient, an unknown field, or an item ID Codex did not write
+- **THEN** the request MUST NOT be replayed on another account
+
+#### Scenario: An agent message arrives without the pending tool result
+- **WHEN** a resend omits a pending tool call or its result and ends with a plain-text agent message
+- **THEN** the agent message does not authorize replay
