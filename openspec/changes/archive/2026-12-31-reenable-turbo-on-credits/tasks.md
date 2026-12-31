@@ -8,4 +8,4 @@
 ## 2. Verification
 
 - [x] 2.1 Backend and frontend suites, linters, type checks and OpenSpec validation
-- [ ] 2.2 Archive after deployment
+- [x] 2.2 Archive after deployment
