@@ -180,9 +180,11 @@ successful compaction checkpoint or replacement of retained original history.
 Native OpenAI compact wire behavior SHALL remain unchanged.
 Source model request overrides MUST NOT replace compaction history/instructions,
 enable tools or automatic truncation, or attach persisted continuation handles.
-Claude summarization SHALL carry the client's tools, tool_choice and
-parallel_tool_calls unchanged so its prompt prefix matches ordinary turns; other
-sources SHALL summarize without tool declarations. The summarization instruction
+Summarization SHALL carry the client's tools, parallel_tool_calls and
+prompt_cache_key unchanged so its prompt prefix matches ordinary turns. Claude and
+Antigravity summarization SHALL also carry the client's tool_choice unchanged;
+other sources SHALL receive a tool_choice of none when the conversation declares
+tools and no tool_choice otherwise. The summarization instruction
 SHALL forbid tool calls, and tool, custom-tool or hosted-search output MUST fail
 compaction without a checkpoint or replacement of retained original history.
 Claude compaction MUST authenticate signed history and SHALL prefer the account
@@ -224,8 +226,8 @@ its original account and model or fail explicitly.
 - **THEN** the proxy returns model_source_compaction_invalid without a checkpoint and retained original history remains usable
 
 #### Scenario: Tool-free source summarization
-- **WHEN** OpenRouter or another non-Claude source compacts a conversation that declares tools
-- **THEN** the summarization request contains no tool declarations
+- **WHEN** OpenRouter or another OpenAI-compatible source compacts a conversation that declares tools
+- **THEN** the summarization request carries the same tools and prompt cache key as an ordinary turn and a tool_choice of none
 
 #### Scenario: Signed Claude history on another route
 - **WHEN** compaction runs on another account or model than completed signed thinking, its owner is unavailable, completed owners differ or the upstream rejects a historical signature
@@ -563,12 +565,11 @@ manage it, leaving the source and its provider account unchanged.
 
 Terminal compaction requests SHALL participate in Responses model-source
 selection on the HTTP route. A selected source SHALL receive an ordinary,
-non-streaming summarization request rather than the private
-`compaction_trigger` protocol. The request MUST omit tools, tool choice,
-parallel tool calls, input-carried `additional_tools`, structured-output
-controls and the terminal trigger; it MUST reject unresolved continuation identifiers and append
-the Codex handoff-summary instruction and replace image inputs with an explicit
-omission marker.
+streaming summarization request rather than the private
+`compaction_trigger` protocol. The request MUST omit structured-output
+controls and the terminal trigger, carry tool declarations as the Source
+compaction history safety requirement defines, reject unresolved continuation
+identifiers and append the Codex handoff-summary instruction.
 
 When a model source receives replayed compaction history that was minted by a
 native backend and cannot be decoded by codex-lb, the proxy MUST reject the request
@@ -579,9 +580,9 @@ with an actionable history-unavailable error rather than silently losing history
 - **GIVEN** an enabled Responses-capable model source serves model `m`
 - **WHEN** the HTTP Responses request for `m` ends with a terminal
   `compaction_trigger`
-- **THEN** the selected source receives a normal non-streaming Responses request
-- **AND** it receives neither the trigger nor any top-level or input-carried
-  tool surface
+- **THEN** the selected source receives a normal streaming Responses request
+  with the conversation's tools
+- **AND** it does not receive the trigger
 
 #### Scenario: Native opaque history switches to a source
 
@@ -591,7 +592,7 @@ with an actionable history-unavailable error rather than silently losing history
 - **AND** it does not receive the opaque encrypted item
 
 ### Requirement: Responses Lite tool bundles
-Model-source Responses forwarding SHALL merge the tools of `additional_tools` input items into `tools` by the rules of the Claude Responses Lite tool bundles requirement, remove the items from the input and remove the reserved `functions` namespace from recorded calls, because source models are advertised without Responses Lite. A request without bundles or calls under that namespace SHALL be forwarded unchanged. Cache-preserving source compaction SHALL keep the items with the other tool declarations; source compaction without tool declarations SHALL omit them.
+Model-source Responses forwarding SHALL merge the tools of `additional_tools` input items into `tools` by the rules of the Claude Responses Lite tool bundles requirement, remove the items from the input and remove the reserved `functions` namespace from recorded calls, because source models are advertised without Responses Lite. A request without bundles or calls under that namespace SHALL be forwarded unchanged. Source compaction SHALL treat the items like an ordinary turn does.
 
 #### Scenario: OpenRouter after a Responses Lite model
 - **WHEN** a Responses request to a source model carries `additional_tools` items

@@ -8,4 +8,4 @@
 
 - [x] 2.1 Test suite, linters, type checks and OpenSpec validation
 - [ ] 2.2 Compare OpenRouter compaction cache rates after deployment
-- [ ] 2.3 Archive after deployment
+- [x] 2.3 Archive after deployment
