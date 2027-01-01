@@ -191,6 +191,42 @@ def test_nextreset_time_that_passed_before_the_latest_post_is_left_out(expected_
     assert (second.superseded, second.expected_at) == (False, reported)
 
 
+@pytest.mark.parametrize("group", ["source-2138509638547222619", None, "event-7"])
+def test_nextreset_time_filed_as_its_own_event_belongs_to_the_post_its_group_names(group):
+    update = "2138759663550452084"
+    event = _event(
+        "scheduled",
+        [_evidence("timing_update", update, "2026-12-31T22:10:14.000Z")],
+        expectedAt="2027-01-01T01:00:00.000Z",
+        targetWindowText="5pm PST",
+        announcementGroupId=group,
+    )
+
+    signals = parse_nextreset(_body({"events": [event]}), datetime(2026, 12, 31, 22, 20)).signals
+
+    if group != "source-2138509638547222619":
+        assert signals == []
+        return
+    (signal,) = signals
+    assert (signal.role, signal.post_id, signal.updates_time, signal.live) == ("announcement", update, True, True)
+    assert (signal.expected_at, signal.text) == (datetime(2027, 1, 1, 1, 0), "5pm PST")
+    # The named post is not part of the event. Its ID tells when it was published.
+    assert signal.announcing_post_id == "2138509638547222619"
+    assert signal.announced_at == datetime(2026, 12, 31, 5, 36, 44)
+
+
+def test_nextreset_group_does_not_replace_the_announcement_of_an_event():
+    evidence = [
+        _evidence("announcement", POST, "2026-12-19T05:41:43.000Z"),
+        _evidence("confirmation", "2134200000000000000", "2026-12-19T07:00:00.000Z"),
+    ]
+    event = _event("scheduled", evidence, announcementGroupId="source-2134200000000000000")
+
+    signals = parse_nextreset(_body({"events": [event]}), NOW).signals
+
+    assert [signal.announcing_post_id for signal in signals] == [POST, POST]
+
+
 def test_nextreset_reports_a_post_that_confirms_one_reset_and_announces_the_next():
     shared = "2127987172976529572"
     report = parse_nextreset(

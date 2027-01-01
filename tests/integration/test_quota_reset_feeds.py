@@ -375,6 +375,54 @@ async def test_time_update_during_a_rollout_stays_with_its_reset(async_client, s
     assert (entry["resetsAt"], entry["state"]) == (_iso(finished_by), "rolling")
 
 
+@pytest.mark.parametrize("edited", [False, True], ids=["tracked", "saved by the operator"])
+async def test_new_time_that_names_a_later_post_updates_the_same_entry(async_client, start, edited):
+    posted = start - timedelta(hours=20)
+    second_posted = start - timedelta(hours=18)
+    estimate = start + timedelta(hours=9)
+    await _apply(
+        _sighting(POST, posted),
+        _announcement(POST, posted, superseded=True),
+        _announcement("2", second_posted, announcing=(POST, posted)),
+        _detail("2", second_posted, expected=estimate, text="Tomorrow = Reset"),
+        now=second_posted,
+    )
+    (opened,) = await _entries(async_client)
+    assert opened["resetsAt"] == _iso(estimate)
+    if edited:
+        saved = await async_client.put(PATH + "/current", json={"resetsAt": _iso(estimate), "comment": "My note"})
+        assert saved.status_code == 200, saved.text
+
+    moved = start + timedelta(hours=2)
+    update = _announcement(
+        "3", start - timedelta(minutes=5), expected=moved, announcing=("2", second_posted), updates_time=True
+    )
+    await _apply(update)
+    await _apply(update)
+
+    (entry,) = await _entries(async_client)
+    assert (entry["id"], entry["announcedAt"]) == (opened["id"], _iso(posted))
+    assert entry["resetsAt"] == _iso(estimate if edited else moved)
+    assert len(entry["sources"]) == 5
+
+
+async def test_new_time_of_an_unseen_announcement_opens_the_entry_the_announcement_joins(async_client, start):
+    posted = start - timedelta(hours=2)
+    moved = start + timedelta(hours=2)
+    await _apply(
+        _announcement("3", start - timedelta(minutes=5), expected=moved, announcing=(POST, posted), updates_time=True)
+    )
+    (opened,) = await _entries(async_client)
+    assert (opened["announcedAt"], opened["resetsAt"]) == (_iso(posted), _iso(moved))
+
+    await _apply(
+        _sighting(POST, posted), _detail(POST, posted, expected=start + timedelta(hours=9), text="Reset today")
+    )
+
+    (entry,) = await _entries(async_client)
+    assert (entry["id"], entry["resetsAt"], entry["comment"]) == (opened["id"], _iso(moved), "Reset today")
+
+
 async def test_post_after_every_account_reset_joins_the_finished_entry(async_client, start):
     posted = start - timedelta(hours=2)
     await _apply(_sighting(POST, posted), now=posted)

@@ -32,6 +32,9 @@ MAX_BODY_BYTES = 4 * 1024 * 1024
 # A post first sighted this long after it was published is a backfill, not news.
 SIGHTING_FRESH = timedelta(hours=24)
 _STATUS_ID = re.compile(r"/status/(\d+)")
+_ANNOUNCEMENT_GROUP = re.compile(r"source-(\d+)")
+# X post IDs carry their publication time: milliseconds since this moment, above 22 other bits.
+_POST_ID_EPOCH = datetime(2010, 11, 4, 1, 42, 54, 657000)
 
 
 class FeedError(ValueError):
@@ -81,6 +84,10 @@ def _naive(value: datetime) -> datetime:
 
 def _optional(value: datetime | None) -> datetime | None:
     return _naive(value) if value is not None else None
+
+
+def _published_at(post_id: str) -> datetime:
+    return (_POST_ID_EPOCH + timedelta(milliseconds=int(post_id) >> 22)).replace(microsecond=0)
 
 
 class _TokenUsageReset(BaseModel):
@@ -170,6 +177,7 @@ class _NextResetEvent(BaseModel):
     expected_at: AwareDatetime | None = Field(default=None, alias="expectedAt")
     confirmed_at: AwareDatetime | None = Field(default=None, alias="confirmedAt")
     target_window_text: str | None = Field(default=None, alias="targetWindowText")
+    announcement_group_id: str | None = Field(default=None, alias="announcementGroupId")
     evidence: list[_NextResetEvidence]
 
 
@@ -182,6 +190,12 @@ _ANNOUNCING_EVIDENCE = ("announcement", "timing_update")
 _CONFIRMING_EVIDENCE = ("confirmation", "rollout")
 
 
+def _grouped_post(event: _NextResetEvent) -> tuple[str, datetime] | None:
+    """The post an event's group names, with its publication time."""
+    match = _ANNOUNCEMENT_GROUP.fullmatch(event.announcement_group_id or "")
+    return (match.group(1), _published_at(match.group(1))) if match is not None else None
+
+
 def parse_nextreset(body: bytes, now: datetime) -> FeedReport:
     """One report per post of each event for every account.
 
@@ -190,7 +204,9 @@ def parse_nextreset(body: bytes, now: datetime) -> FeedReport:
     are those of its latest announcing post. NextReset can file the next reset
     under the event of the last one and keep the old time, so a time that had
     passed when the latest post was made is left out. A confirmation can also
-    arrive as an event of its own, without an announcement.
+    arrive as an event of its own, without an announcement. So can a new time:
+    the event's group then names the post that announced the reset. The group of
+    an event with an announcement can name another post, so it is not used there.
     """
     data = _NextReset.model_validate_json(body)
     signals: list[Signal] = []
@@ -205,17 +221,27 @@ def parse_nextreset(body: bytes, now: datetime) -> FeedReport:
             ),
             key=lambda post: post[1].published_at,
         )
-        announcing = next(((post_id, evidence) for post_id, evidence in posts if evidence.role == "announcement"), None)
+        announcing = next(
+            (
+                (post_id, _naive(evidence.published_at))
+                for post_id, evidence in posts
+                if evidence.role == "announcement"
+            ),
+            None,
+        )
+        updated = announcing or _grouped_post(event)
         latest = next((post_id for post_id, evidence in reversed(posts) if evidence.role in _ANNOUNCING_EVIDENCE), None)
         confirmed_at = _optional(event.confirmed_at)
         live = event.lifecycle == "scheduled" or (
             event.lifecycle == "confirmed" and confirmed_at is not None and confirmed_at >= now - MATCH_AFTER
         )
         for post_id, evidence in posts:
-            if evidence.role in _ANNOUNCING_EVIDENCE and announcing is not None:
+            if evidence.role in _ANNOUNCING_EVIDENCE and updated is not None:
                 role: SourceRole = "announcement"
+                about = updated
             elif evidence.role in _CONFIRMING_EVIDENCE:
                 role = "confirmation"
+                about = announcing
             else:
                 continue
             current = role == "announcement" and post_id == latest
@@ -228,8 +254,8 @@ def parse_nextreset(body: bytes, now: datetime) -> FeedReport:
                     post_url=evidence.source_url,
                     posted_at=_naive(evidence.published_at),
                     live=live,
-                    announcing_post_id=announcing[0] if announcing is not None else None,
-                    announced_at=_naive(announcing[1].published_at) if announcing is not None else None,
+                    announcing_post_id=about[0] if about is not None else None,
+                    announced_at=about[1] if about is not None else None,
                     expected_at=_optional(event.expected_at) if current and ahead else None,
                     text=event.target_window_text if current else None,
                     expired=current and event.lifecycle == "expired_unconfirmed",

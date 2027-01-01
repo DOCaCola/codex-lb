@@ -168,6 +168,9 @@ class _Entries:
         if signal.role == "announcement":
             assert signal.announcing_post_id is not None and signal.announced_at is not None
             found = self._by_event(signal)
+            if found is None and signal.updates_time:
+                # The new time can name a later post of the announcement than the one the entry has.
+                found = self._linked(signal.announcing_post_id)
             if found is not None:
                 return await self._next_reset(signal, found) or found
             if (found := self._by_post(signal.post_id)) is not None:
