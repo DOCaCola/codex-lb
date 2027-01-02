@@ -9,7 +9,7 @@ from app.core.usage.pricing import ClaudeUsageTokens, ModelPrice, calculate_clau
 from app.db.models import ModelSource, ModelSourceModel, RequestLog
 from app.modules.api_keys.service import _reserve_cost_budget_microdollars
 from app.modules.claude.credentials import ClaudeError
-from app.modules.claude.native import NativeObserver
+from app.modules.claude.native import NativeObserver, usage_totals
 from app.modules.claude.request import cache_write_ttl
 from app.modules.claude.responses import Usage
 from app.modules.model_sources.catalog import source_model_cost_usd, source_model_is_priced
@@ -114,6 +114,68 @@ def test_cache_write_lifetime_of_a_request():
     }
     assert cache_write_ttl(mixed) is None
     assert cache_write_ttl({"messages": []}) is None
+
+
+_COMPACTION_PASS = {
+    "type": "compaction",
+    "input_tokens": 394,
+    "output_tokens": 362,
+    "cache_read_input_tokens": 8437,
+    "cache_creation_input_tokens": 0,
+}
+
+
+def test_on_demand_compaction_is_metered_from_its_iteration():
+    counts = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+    usage = usage_totals(Usage.model_validate({**counts, "iterations": [_COMPACTION_PASS]}))
+    assert (usage.input_tokens, usage.cached_input_tokens, usage.output_tokens) == (8831, 8437, 362)
+    assert usage.cache_creation_tokens == 0
+
+
+def test_threshold_compaction_adds_only_the_compaction_pass():
+    holder = SourceUsageHolder()
+    observer = NativeObserver(holder)
+    observer.consume({"type": "message_start", "message": {"usage": {"input_tokens": 23000, "output_tokens": 1}}})
+    delta = {
+        "type": "message_delta",
+        "delta": {"stop_reason": "end_turn"},
+        # A delta may omit a count that message_start already stated.
+        "usage": {
+            "output_tokens": 1000,
+            "iterations": [
+                {"type": "compaction", "input_tokens": 180000, "output_tokens": 3500},
+                {"type": "message", "input_tokens": 23000, "output_tokens": 1000},
+                {"type": "advisor_message", "input_tokens": 700, "output_tokens": 70},
+            ],
+        },
+    }
+    # Cumulative: a repeated update must not count the pass again.
+    observer.consume(delta)
+    observer.consume(delta)
+    assert (holder.usage.input_tokens, holder.usage.output_tokens) == (203000, 4500)
+    # The client's context is what the final message read, without the compaction pass.
+    assert observer.usage.responses()["input_tokens"] == 23000
+
+
+@pytest.mark.parametrize(
+    ("split", "expected"),
+    [
+        ({"cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 50}}, (0, 150)),
+        ({}, (None, None)),
+    ],
+)
+def test_compaction_cache_writes_keep_an_unknown_split_unknown(split, expected):
+    usage = usage_totals(
+        Usage.model_validate(
+            {
+                "cache_creation_input_tokens": 100,
+                "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 100},
+                "iterations": [{"type": "compaction", "cache_creation_input_tokens": 50, **split}],
+            }
+        )
+    )
+    assert usage.cache_creation_tokens == 150
+    assert (usage.cache_creation_5m_tokens, usage.cache_creation_1h_tokens) == expected
 
 
 def _native_stream(stop_reason: str, *, close_block: bool) -> NativeObserver:

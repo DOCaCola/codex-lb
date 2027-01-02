@@ -13,6 +13,7 @@ from app.modules.model_sources.forwarding import ModelSourceForwardingError, Sou
 
 
 def usage_totals(usage: Usage) -> SourceUsage:
+    usage = usage.billed()
     return SourceUsage(
         input_tokens=usage.input_tokens + usage.cache_read_input_tokens + (usage.cache_creation_input_tokens or 0),
         output_tokens=usage.output_tokens,

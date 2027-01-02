@@ -10,6 +10,7 @@ import time
 from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass, field
+from functools import reduce
 from typing import cast
 
 from pydantic import BaseModel, Field, model_validator
@@ -55,6 +56,9 @@ class Usage(BaseModel):
     cache_creation_5m_input_tokens: int | None = Field(default=None, ge=0)
     cache_creation_1h_input_tokens: int | None = Field(default=None, ge=0)
     reasoning_tokens: int | None = Field(default=None, ge=0)
+    # Server-side compaction passes. Anthropic bills them but leaves them out of the top-level counts,
+    # reporting them only as ``compaction`` entries of ``iterations``.
+    compaction: Usage | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -66,6 +70,15 @@ class Usage(BaseModel):
         output_details = value.get("output_tokens_details")
         if isinstance(output_details, dict) and "thinking_tokens" in output_details:
             result["reasoning_tokens"] = output_details["thinking_tokens"]
+        iterations = value.get("iterations")
+        if isinstance(iterations, list):
+            passes = [
+                Usage.model_validate(entry)
+                for entry in iterations
+                if isinstance(entry, dict) and entry.get("type") == "compaction"
+            ]
+            if passes:
+                result["compaction"] = reduce(Usage.plus, passes)
         if not isinstance(detail, dict):
             return result
         five = detail.get("ephemeral_5m_input_tokens")
@@ -102,6 +115,7 @@ class Usage(BaseModel):
         )
 
     def responses(self) -> dict[str, JsonValue]:
+        """The client's usage: the context it continues from, without compaction passes."""
         total_input = self.input_tokens + self.cache_read_input_tokens + (self.cache_creation_input_tokens or 0)
         details: dict[str, JsonValue] = {
             "cached_tokens": self.cache_read_input_tokens,
@@ -121,6 +135,39 @@ class Usage(BaseModel):
         if self.reasoning_tokens is not None:
             result["output_tokens_details"] = {"reasoning_tokens": self.reasoning_tokens}
         return result
+
+    def billed(self) -> Usage:
+        """Everything Anthropic charges the request for, compaction passes included."""
+        return self if self.compaction is None else self.plus(self.compaction)
+
+    def plus(self, other: Usage) -> Usage:
+        return Usage(
+            input_tokens=self.input_tokens + other.input_tokens,
+            output_tokens=self.output_tokens + other.output_tokens,
+            cache_read_input_tokens=self.cache_read_input_tokens + other.cache_read_input_tokens,
+            cache_creation_input_tokens=_reported_sum(
+                self.cache_creation_input_tokens, other.cache_creation_input_tokens
+            ),
+            cache_creation_5m_input_tokens=_split_sum(
+                (self, self.cache_creation_5m_input_tokens), (other, other.cache_creation_5m_input_tokens)
+            ),
+            cache_creation_1h_input_tokens=_split_sum(
+                (self, self.cache_creation_1h_input_tokens), (other, other.cache_creation_1h_input_tokens)
+            ),
+            reasoning_tokens=_reported_sum(self.reasoning_tokens, other.reasoning_tokens),
+        )
+
+
+def _reported_sum(*counts: int | None) -> int | None:
+    reported = [count for count in counts if count is not None]
+    return sum(reported) if reported else None
+
+
+def _split_sum(*parts: tuple[Usage, int | None]) -> int | None:
+    """Sum one cache lifetime's writes; unknown when any side wrote cache without stating its split."""
+    if any(count is None and usage.cache_creation_input_tokens for usage, count in parts):
+        return None
+    return _reported_sum(*(count for _, count in parts))
 
 
 def _tool_name_hash(name: str) -> str:
