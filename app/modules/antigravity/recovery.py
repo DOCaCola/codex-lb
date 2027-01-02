@@ -82,6 +82,12 @@ def client_error(failure: UpstreamFailure) -> tuple[int, dict[str, JsonValue]]:
             return 400, _error("invalid_request_error", "invalid_request", message)
         case "not_found":
             return 400, _error("invalid_request_error", "model_not_found", message)
+        case "transient_not_found":
+            return 503, _error(
+                "server_error",
+                "antigravity_temporarily_not_found",
+                "Antigravity temporarily could not find the requested model; try again",
+            )
         case _:
             return 502, _error("upstream_error", "upstream_error", message)
 
@@ -156,6 +162,9 @@ async def plan_retry(state: RecoveryState, error: ModelSourceForwardingError) ->
         return None
     source_id = state.source_id
     assert source_id is not None
+    if source_id in state.excluded:
+        # No account was bound since this one was given up: the pool is spent and the failure is final.
+        return None
     if not isinstance(error, AntigravityUpstreamError):
         # Only a connection that provably sent nothing may be replayed.
         if not error.pre_dispatch or state.same_account_retried:
@@ -179,7 +188,7 @@ async def plan_retry(state: RecoveryState, error: ModelSourceForwardingError) ->
         case "quota" | "verification" | "not_found" | "permission":
             state.excluded.add(source_id)
             delay = 0.0
-        case "rate_limit":
+        case "rate_limit" | "transient_not_found":
             wait = failure.retry_after
             if (wait is None or wait < MOVE_THRESHOLD) and not state.same_account_retried:
                 state.same_account_retried = True

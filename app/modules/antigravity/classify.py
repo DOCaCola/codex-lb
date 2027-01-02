@@ -28,6 +28,7 @@ FailureKind = Literal[
     "location",
     "signature",
     "not_found",
+    "transient_not_found",
     "context_length",
     "invalid_request",
     "upstream",
@@ -69,6 +70,9 @@ _TRANSIENT_WORDS = (
 )
 # Wording that, like transient-limit wording, is evidence a replay can succeed (opencodex #8897).
 _RETRY_WORDS = ("try again later",)
+# Cloud Code's generic answer for a model it serves again moments later; a missing model is named or carries a
+# reason (CLIProxyAPI #9450).
+_GENERIC_NOT_FOUND = "requested entity was not found"
 _GO_DURATION = re.compile(r"(\d+(?:\.\d+)?)(h|ms|m|s)")
 # "Individual quota reached. Resets in 1h19m6s." -- the reset stated only in words, in the message or in a
 # LocalizedMessage detail behind a generic "Resource exhausted" (CLIProxyAPI #8891).
@@ -89,7 +93,16 @@ class UpstreamFailure:
     @property
     def account_scoped(self) -> bool:
         """Failures that another account may not share; request defects fail identically everywhere."""
-        return self.kind in {"quota", "rate_limit", "overloaded", "transient", "auth", "banned", "verification"}
+        return self.kind in {
+            "quota",
+            "rate_limit",
+            "overloaded",
+            "transient",
+            "auth",
+            "banned",
+            "verification",
+            "transient_not_found",
+        }
 
 
 def go_duration(value: str) -> timedelta | None:
@@ -240,6 +253,8 @@ def classify(
             return failure("context_length")
         return failure("invalid_request")
     if status == 404 or rpc_status == "NOT_FOUND":
+        if lower.removesuffix(".") == _GENERIC_NOT_FOUND and not any(detail.get("reason") for detail in details):
+            return failure("transient_not_found")
         return failure("not_found")
     if status in (503, 529) or rpc_status == "UNAVAILABLE" or "overloaded" in lower:
         if retry_after is None:

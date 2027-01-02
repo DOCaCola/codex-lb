@@ -38,6 +38,16 @@ async def test_quota_moves_to_another_account() -> None:
     assert state.excluded == {"src-1"}
 
 
+@pytest.mark.parametrize("kind", ["quota", "verification", "permission", "not_found", "transient_not_found"])
+async def test_a_spent_pool_reports_the_failure_that_emptied_it(kind: FailureKind) -> None:
+    # Without another account to bind, the dispatcher hands the same failure back.
+    state = _state()
+    state.same_account_retried = True
+    error = _error(kind)
+    assert await plan_retry(state, error) == 0.0
+    assert await plan_retry(state, error) is None
+
+
 async def test_ban_ends_the_request() -> None:
     state = _state()
     error = _error("banned")
@@ -54,6 +64,18 @@ async def test_short_rate_limit_waits_once_in_place() -> None:
     assert not state.excluded
     state.bind("src-1", "token-1")
     assert await plan_retry(state, _error("rate_limit", retry_after=timedelta(seconds=2))) == 0.0
+    assert state.excluded == {"src-1"}
+
+
+async def test_transient_not_found_retries_once_in_place_then_moves() -> None:
+    state = _state()
+    error = _error("transient_not_found")
+    assert error.status_code == 503
+    assert await plan_retry(state, error) == 0.5
+    assert state.retry_source_id == "src-1"
+    assert not state.excluded
+    state.bind("src-1", "token-1")
+    assert await plan_retry(state, error) == 0.0
     assert state.excluded == {"src-1"}
 
 

@@ -241,12 +241,19 @@ def test_verification_trusts_only_google_account_links() -> None:
         (400, "INVALID_ARGUMENT", "The input token count exceeds the maximum.", "context_length"),
         (400, "INVALID_ARGUMENT", "Unknown field.", "invalid_request"),
         (404, "NOT_FOUND", "Model not found.", "not_found"),
+        (404, "NOT_FOUND", "Requested entity was not found.", "transient_not_found"),
+        (5, "NOT_FOUND", "Requested entity was not found", "transient_not_found"),
         (503, "UNAVAILABLE", "The model is overloaded.", "overloaded"),
         (500, "INTERNAL", "Internal error.", "transient"),
     ],
 )
 def test_status_classification(status: int, rpc: str, message: str, kind: str) -> None:
     assert classify(status, _error(rpc, message)).kind == kind
+
+
+def test_not_found_with_a_reason_is_not_transient() -> None:
+    body = _error("NOT_FOUND", "Requested entity was not found.", _info("MODEL_NOT_FOUND"))
+    assert classify(404, body).kind == "not_found"
 
 
 def test_request_defects_are_not_account_scoped() -> None:

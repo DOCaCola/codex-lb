@@ -37,3 +37,10 @@ async def test_a_moving_delay_cools_the_model_on_that_account(kind: FailureKind,
 @pytest.mark.parametrize("kind", ["overloaded", "rate_limit"])
 async def test_a_delay_waited_out_in_place_records_nothing(kind: FailureKind) -> None:
     assert await _record(kind, 2) == []
+
+
+async def test_only_a_named_missing_model_is_cooled_down() -> None:
+    assert await _record("not_found", 0) == [
+        ("src-1", "model:gemini-flash", NOW + timedelta(hours=1), "model_unavailable")
+    ]
+    assert await _record("transient_not_found", 0) == []

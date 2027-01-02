@@ -508,6 +508,47 @@ async def test_capacity_delay_cools_the_model_and_moves(async_client, pool, monk
     assert timedelta(seconds=10) < remaining <= timedelta(seconds=17)
 
 
+GENERIC_NOT_FOUND: dict[str, Any] = {
+    "error": {"code": 404, "status": "NOT_FOUND", "message": "Requested entity was not found."}
+}
+
+
+@pytest.mark.parametrize("in_stream", [False, True], ids=["http", "in-stream"])
+async def test_transient_not_found_retries_in_place_then_moves(async_client, pool, monkeypatch, in_stream):
+    from app.modules.antigravity import recovery
+
+    monkeypatch.setattr(recovery, "_jitter", lambda: 0.0)
+    captured = (
+        install_upstream(monkeypatch, rounds=[[GENERIC_NOT_FOUND], [GENERIC_NOT_FOUND], HELLO])
+        if in_stream
+        else install_upstream(monkeypatch, rejections=2, rejection=GENERIC_NOT_FOUND, rejection_status=404)
+    )
+
+    await ask(async_client, GEMINI, "conversation-not-found")
+
+    first, retried, moved = (source_id for source_id, _, _ in captured)
+    assert first == retried != moved
+    accounts = (await async_client.get("/api/antigravity-accounts")).json()["accounts"]
+    assert all(account["cooldowns"] == [] for account in accounts)
+
+
+async def test_persistent_transient_not_found_is_reported_retryable(async_client, pool, monkeypatch):
+    from app.modules.antigravity import recovery
+
+    monkeypatch.setattr(recovery, "_jitter", lambda: 0.0)
+    captured = install_upstream(monkeypatch, rejections=9, rejection=GENERIC_NOT_FOUND, rejection_status=404)
+
+    response = await async_client.post(
+        "/backend-api/codex/responses",
+        json={"model": GEMINI, "input": "Hi", "stream": False, "prompt_cache_key": "conversation-missing"},
+        headers={"session_id": "conversation-missing"},
+    )
+
+    assert response.status_code == 503, response.text
+    assert response.json()["error"]["code"] == "antigravity_temporarily_not_found"
+    assert len(captured) == 3
+
+
 async def test_explicit_zero_capacity_delay_retries_in_place(async_client, pool, monkeypatch):
     from app.modules.antigravity import recovery
 
