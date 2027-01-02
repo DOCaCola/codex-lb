@@ -9,16 +9,13 @@ mode only where operators read or configure policy.
 
 from __future__ import annotations
 
-import re
-
+from app.core.openai.client_version import parse_client_version
 from app.core.openai.model_registry import UpstreamModel
 from app.core.utils.json_guards import is_json_mapping
 
 PERSISTENT_EFFORT = "persistent"
 PERSISTENT_WIRE_EFFORT = "disabled"
 PERSISTENT_MIN_CLIENT_VERSION = (0, 177, 0)
-
-_CLIENT_VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
 
 
 def model_offers_persistent(model: UpstreamModel | None) -> bool:
@@ -34,8 +31,8 @@ def operator_reasoning_effort(model: UpstreamModel | None, effort: str | None) -
 
 def client_supports_persistent(client_version: str | None) -> bool:
     """Whether a Codex client (``client_version`` catalog query) has the Persistent harness."""
-    match = _CLIENT_VERSION_RE.match(client_version or "")
-    return match is not None and tuple(int(part) for part in match.groups()) >= PERSISTENT_MIN_CLIENT_VERSION
+    version = parse_client_version(client_version)
+    return version is not None and version >= PERSISTENT_MIN_CLIENT_VERSION
 
 
 def persistent_harness_complete(model: UpstreamModel) -> bool:

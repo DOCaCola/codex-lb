@@ -36,6 +36,7 @@ class CatalogScope:
 
     api_key_id: str | None
     persistent_client: bool
+    reads_instructions_template: bool
 
 
 class CatalogTagCache:

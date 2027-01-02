@@ -345,9 +345,11 @@ from app.modules.model_sources.forwarding import (
 )
 from app.modules.model_sources.image_parameters import native_image_description, published_image_description
 from app.modules.model_sources.instructions import (
+    client_reads_instructions_template,
     name_routed_identity,
     routed_base_instructions,
     source_base_instructions,
+    without_repeated_instructions,
 )
 from app.modules.model_sources.projection import strip_source_telemetry
 from app.modules.model_sources.repository import ModelSourcesRepository, SourceEndpointCapability
@@ -3893,6 +3895,7 @@ def _catalog_scope(api_key: ApiKeyData | None, client_version: str | None) -> Ca
     return CatalogScope(
         api_key_id=api_key.id if api_key is not None else None,
         persistent_client=client_supports_persistent(client_version),
+        reads_instructions_template=client_reads_instructions_template(client_version),
     )
 
 
@@ -4120,7 +4123,10 @@ async def _build_codex_models_response_body(
     # Codex sorts by priority, not response order. Keep native priorities intact.
     for priority, entry in enumerate(entries[source_entries_start:], start=source_priority_start):
         entry.priority = priority
-    return JSONResponse(content=CodexModelsResponse(models=entries, data=data).model_dump(mode="json"))
+    content = CodexModelsResponse(models=entries, data=data).model_dump(mode="json")
+    if client_reads_instructions_template(client_version):
+        content["models"] = [without_repeated_instructions(entry) for entry in content["models"]]
+    return JSONResponse(content=content)
 
 
 async def _build_models_response(api_key: ApiKeyData | None) -> Response:

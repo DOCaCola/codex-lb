@@ -15,10 +15,17 @@ destination model is named at request time instead, where it is known.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
+from app.core.openai.client_version import parse_client_version
 from app.core.openai.model_registry import UpstreamModel
+from app.core.types import JsonValue
 from app.core.utils.json_guards import is_json_mapping
+
+# Codex releases that read ``model_messages.instructions_template`` and consult the legacy
+# ``base_instructions`` only without one. Earlier releases require the legacy field. The desktop
+# app asks under its own 26.x version, and which field it reads is not known.
+_TEMPLATE_CLIENT_VERSIONS = ((0, 147, 0), (1, 0, 0))
 
 # Sub2API ``codexGPTIdentityPatterns``: covers "…an agent based on GPT-6.",
 # "…a coding agent based on GPT-5." and "You are GPT-5.5 …" phrasings.
@@ -43,6 +50,21 @@ def native_instructions_template(model: UpstreamModel) -> str:
         if isinstance(template, str):
             return template
     return model.base_instructions
+
+
+def client_reads_instructions_template(client_version: str | None) -> bool:
+    version = parse_client_version(client_version)
+    first, end = _TEMPLATE_CLIENT_VERSIONS
+    return version is not None and first <= version < end
+
+
+def without_repeated_instructions(entry: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
+    """The catalog entry without a ``base_instructions`` that only repeats its template."""
+    messages = entry.get("model_messages")
+    instructions = entry.get("base_instructions")
+    if not instructions or not is_json_mapping(messages) or messages.get("instructions_template") != instructions:
+        return dict(entry)
+    return {key: value for key, value in entry.items() if key != "base_instructions"}
 
 
 def neutralize_gpt_identity(instructions: str) -> str:

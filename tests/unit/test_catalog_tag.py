@@ -56,7 +56,7 @@ async def test_events_without_a_tag_stay_untouched(event_type, payload) -> None:
 async def test_tag_is_rebuilt_once_it_expires_and_follows_served_catalogs() -> None:
     clock = VirtualClock()
     cache = CatalogTagCache(clock=clock)
-    scope = CatalogScope(api_key_id="key", persistent_client=True)
+    scope = CatalogScope(api_key_id="key", persistent_client=True, reads_instructions_template=True)
     bodies = [b"first", b"second"]
 
     async def build() -> bytes:

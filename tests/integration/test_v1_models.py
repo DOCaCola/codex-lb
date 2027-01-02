@@ -451,6 +451,38 @@ async def test_v1_models_with_client_version_returns_codex_catalog(async_client)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("client_version", "repeated"),
+    [(None, True), ("0.146.0", True), ("0.147.0", False), ("0.180.0", False), ("26.1218.102019", True)],
+)
+async def test_codex_catalog_sends_repeated_instructions_only_to_clients_reading_them(
+    async_client, client_version, repeated
+):
+    def model(slug: str, base: str, template: str | None) -> UpstreamModel:
+        raw: dict[str, JsonValue] = {"shell_type": "shell_command", "visibility": "list"}
+        if template is not None:
+            raw["model_messages"] = {"instructions_template": template, "approvals": None}
+        return _make_upstream_model(slug, base_instructions=base, raw=raw)
+
+    models = [
+        model("gpt-repeated", "Same prompt.", "Same prompt."),
+        model("gpt-different", "Base prompt.", "Template prompt."),
+        model("gpt-base-only", "Base prompt.", None),
+    ]
+    await get_model_registry().update({"plus": models, "pro": models})
+
+    params = {"client_version": client_version} if client_version is not None else {}
+    response = await async_client.get("/backend-api/codex/models", params=params)
+
+    assert response.status_code == 200
+    entries = {entry["slug"]: entry for entry in response.json()["models"]}
+    assert entries["gpt-repeated"]["model_messages"]["instructions_template"] == "Same prompt."
+    assert ("base_instructions" in entries["gpt-repeated"]) is repeated
+    assert entries["gpt-different"]["base_instructions"] == "Base prompt."
+    assert entries["gpt-base-only"]["base_instructions"] == "Base prompt."
+
+
+@pytest.mark.asyncio
 async def test_v1_models_with_client_version_includes_model_messages(async_client):
     """The Codex model picker needs `model_messages` from the live catalog to
     display models absent from its bundled metadata; the catalog served on the
