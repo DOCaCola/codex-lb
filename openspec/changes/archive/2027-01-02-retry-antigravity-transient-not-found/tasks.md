@@ -8,4 +8,4 @@
 
 - [x] 2.1 Unit and integration coverage of HTTP and in-stream errors, failover and a persistent error
 - [x] 2.2 Test suite, linters, type checks and OpenSpec validation
-- [ ] 2.3 Archive after deployment
+- [x] 2.3 Archive after deployment

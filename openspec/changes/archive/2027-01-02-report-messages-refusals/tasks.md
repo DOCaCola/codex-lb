@@ -7,4 +7,4 @@
 
 - [x] 2.1 Unit coverage of refusals alone, after text, during a tool call, incomplete and empty
 - [x] 2.2 Test suite, linters, type checks and OpenSpec validation
-- [ ] 2.3 Archive after deployment
+- [x] 2.3 Archive after deployment

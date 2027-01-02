@@ -146,6 +146,7 @@ Translated output SHALL be a valid Messages stream:
 - `message_start` echoes the client-facing model;
 - each reasoning item becomes exactly one thinking block, closed with its signature;
 - text becomes text blocks;
+- refusal text becomes text blocks after all other content, including when the same message already produced text;
 - each function call becomes exactly one `tool_use` block, whose start waits until the name is known;
 - hosted web search becomes `server_tool_use` and `web_search_tool_result` blocks;
 - one `message_delta` and one `message_stop` end the stream.
@@ -156,7 +157,7 @@ when no tool block is open. A call that has already finished SHALL be emitted wh
 the response completes SHALL be emitted with the arguments received.
 
 Stop reasons SHALL map as follows: a function call to `tool_use`, the output limit to `max_tokens`, a content filter
-to `refusal`, and otherwise `end_turn`. `input_tokens` SHALL exclude
+or refusal text to `refusal`, and otherwise `end_turn`, in that order. `input_tokens` SHALL exclude
 cache reads and writes, which SHALL be reported separately. Reasoning tokens SHALL be included in output tokens.
 
 #### Scenario: Tool turn
@@ -175,6 +176,14 @@ cache reads and writes, which SHALL be reported separately. Reasoning tokens SHA
 #### Scenario: Cached usage
 - **WHEN** upstream reports 10,000 input tokens with 8,000 cached
 - **THEN** the client receives `input_tokens` 2,000 and `cache_read_input_tokens` 8,000
+
+#### Scenario: Model refusal
+- **WHEN** a completed response contains refusal text and no function call
+- **THEN** the client receives the refusal as a text block and stop reason `refusal`
+
+#### Scenario: Refusal during a tool call
+- **WHEN** refusal text arrives while a `tool_use` block is open
+- **THEN** the tool call's input stays complete, the refusal follows it as a text block, and the stop reason is `tool_use`
 
 ### Requirement: Messages error projection
 
