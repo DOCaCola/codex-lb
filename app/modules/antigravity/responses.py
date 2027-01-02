@@ -35,6 +35,8 @@ from app.modules.claude.responses import _declared_tools, _loggable_tool_name, _
 logger = logging.getLogger(__name__)
 
 _FILTERED = frozenset({"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY", "LANGUAGE"})
+# Gemini 4 ends an answer that reached its output cap with CONTINUATION (OmniRoute d64f310d79).
+_TRUNCATED = frozenset({"MAX_TOKENS", "CONTINUATION"})
 _MALFORMED = frozenset({"MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS"})
 
 
@@ -575,7 +577,7 @@ class GeminiProjection:
             events.extend(self._close_message("commentary" if self.round_calls else "final_answer"))
             return [*events, self.event("response.completed", response=self.envelope("completed"))]
         events.extend(self._abandon_searches())
-        if reason == "MAX_TOKENS":
+        if reason in _TRUNCATED:
             events.extend(self._close_message(None))
             return [
                 *events,

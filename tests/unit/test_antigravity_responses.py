@@ -121,7 +121,14 @@ def test_continued_round_usage_carries_the_earlier_rounds() -> None:
     assert (usage["input_tokens"], usage["output_tokens"]) == (200, 8)
 
 
-@pytest.mark.parametrize(("finish", "reason"), [("MAX_TOKENS", "max_output_tokens"), ("SAFETY", "content_filter")])
+@pytest.mark.parametrize(
+    ("finish", "reason"),
+    [
+        ("MAX_TOKENS", "max_output_tokens"),
+        ("CONTINUATION", "max_output_tokens"),
+        ("SAFETY", "content_filter"),
+    ],
+)
 def test_incomplete_finishes(finish: str, reason: str) -> None:
     events = _run(_projection(), _line({"text": "partial"}, finish=finish))
     assert events[-1]["type"] == "response.incomplete"
