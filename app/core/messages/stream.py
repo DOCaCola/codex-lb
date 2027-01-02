@@ -4,7 +4,8 @@ Based on agent-lb's projection with CLIProxyAPI's fixes: one thinking block per 
 commentary-phase messages as unsigned thinking, tool-call start deferred until the name is
 known, hosted web search blocks, and cache-adjusted usage. Parallel function calls are serialized
 (sub2api #9071): Messages blocks cannot interleave, so one tool_use block is open at a time and
-sibling calls queue in announcement order with their arguments buffered.
+sibling calls queue in announcement order with their arguments buffered. A refusal is held until the
+response completes, so it cannot interrupt an open tool call (opencodex #10687).
 """
 
 from __future__ import annotations
@@ -62,6 +63,7 @@ class MessagesStreamProjector:
         self._message_id: str | None = None
         self._items: dict[str, _Item] = {}
         self._tool_queue: list[str] = []
+        self._refusals: list[tuple[str, str]] = []
         self._open: _OpenBlock | None = None
         self._index = 0
         self._tool_used = False
@@ -200,9 +202,11 @@ class MessagesStreamProjector:
         if record.item_type == "reasoning":
             self._reasoning_done(item_id, item, record, out)
         elif record.item_type == "message":
-            if not record.streamed and (text := _message_text(item)):
+            if not record.streamed and (text := _message_part(item, "output_text", "text")):
                 self._message_text(item_id, record, text, out)
             self._close_item(item_id, out)
+            if refusal := _message_part(item, "refusal", "refusal"):
+                self._refusals.append((item_id, refusal))
         elif record.item_type == "function_call":
             self._function_call_done(item_id, item, record, out)
         elif record.item_type == "web_search_call":
@@ -337,6 +341,10 @@ class MessagesStreamProjector:
     def _complete(self, response: Mapping[str, JsonValue], out: list[dict[str, JsonValue]]) -> None:
         self._capture_id(response)
         self._drain_tools(out)
+        for item_id, refusal in self._refusals:
+            self._open_block("text", item_id, out)
+            out.append(self._delta({"type": "text_delta", "text": refusal}))
+            self._close(out)
         self.terminal = True
         out.append(
             {
@@ -354,7 +362,7 @@ class MessagesStreamProjector:
         reason = details.get("reason") if isinstance(details, dict) else None
         if reason == "max_output_tokens":
             return "max_tokens"
-        if reason == "content_filter":
+        if reason == "content_filter" or self._refusals:
             return "refusal"
         return "end_turn"
 
@@ -444,18 +452,16 @@ def _event_error(event: Mapping[str, JsonValue]) -> Mapping[str, JsonValue]:
     return {"type": "server_error", "message": "Upstream response failed"}
 
 
-def _message_text(item: Mapping[str, JsonValue]) -> str:
+def _message_part(item: Mapping[str, JsonValue], part_type: str, key: str) -> str:
+    """The joined text of a message item's parts of one type."""
     content = item.get("content")
     if not isinstance(content, list):
         return ""
-    texts: list[str] = []
-    for part in content:
-        if not isinstance(part, dict):
-            continue
-        text = part.get("text") if part.get("type") == "output_text" else part.get("refusal")
-        if isinstance(text, str):
-            texts.append(text)
-    return "".join(texts)
+    return "".join(
+        text
+        for part in content
+        if isinstance(part, dict) and part.get("type") == part_type and isinstance(text := part.get(key), str)
+    )
 
 
 def _reasoning_summary(item: Mapping[str, JsonValue]) -> str:

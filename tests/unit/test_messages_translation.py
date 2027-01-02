@@ -833,6 +833,67 @@ def test_text_web_search_and_incomplete_projection():
     assert message["stop_reason"] == "max_tokens"
 
 
+def _message(item_id: str, *parts: dict) -> dict:
+    return {"type": "response.output_item.done", "item": {"id": item_id, "type": "message", "content": list(parts)}}
+
+
+REFUSAL = {"type": "refusal", "refusal": "I can't help with that."}
+REFUSAL_BLOCK = {"type": "text", "text": "I can't help with that."}
+
+
+@pytest.mark.parametrize(
+    ("events", "terminal", "content", "stop_reason"),
+    [
+        (
+            [
+                {"type": "response.refusal.delta", "item_id": "m", "delta": "I can't help with that."},
+                _message("m", REFUSAL),
+            ],
+            {},
+            [REFUSAL_BLOCK],
+            "refusal",
+        ),
+        (
+            [
+                {"type": "response.output_text.delta", "item_id": "m", "delta": "Let me see."},
+                _message("m", {"type": "output_text", "text": "Let me see."}, REFUSAL),
+            ],
+            {},
+            [{"type": "text", "text": "Let me see."}, REFUSAL_BLOCK],
+            "refusal",
+        ),
+        (
+            [
+                {"type": "response.output_item.added", "item": _call("fc_a", "Read")},
+                _args("fc_a", '{"path":'),
+                _message("m", REFUSAL),
+                _args("fc_a", '"a"}'),
+                {"type": "response.output_item.done", "item": _call("fc_a", "Read", '{"path":"a"}')},
+            ],
+            {},
+            [{"type": "tool_use", "id": "call_fc_a", "name": "Read", "input": {"path": "a"}}, REFUSAL_BLOCK],
+            "tool_use",
+        ),
+        (
+            [_message("m", REFUSAL)],
+            {"incomplete_details": {"reason": "max_output_tokens"}},
+            [REFUSAL_BLOCK],
+            "max_tokens",
+        ),
+        ([_message("m", {"type": "refusal", "refusal": ""})], {}, [], "end_turn"),
+    ],
+    ids=["only", "after_text", "during_tool_call", "incomplete", "empty"],
+)
+def test_refusal_projection(events: list[dict], terminal: dict, content: list[dict], stop_reason: str):
+    projector = MessagesStreamProjector(model=MODEL, reported_model=MODEL, tool_names={}, envelope_key=KEY)
+    kind = "response.incomplete" if terminal else "response.completed"
+    out = _feed(projector, [*events, {"type": kind, "response": terminal}])
+    _assert_sequential_blocks(out)
+    message = aggregate_message(projector.message_start(), out)
+    assert message["content"] == content
+    assert message["stop_reason"] == stop_reason
+
+
 def test_failures_before_and_after_output():
     overflow = {"code": "context_length_exceeded", "message": "Input exceeds the context window"}
     projector = MessagesStreamProjector(model=MODEL, reported_model=MODEL, tool_names={}, envelope_key=KEY)
